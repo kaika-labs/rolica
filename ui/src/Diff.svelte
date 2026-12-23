@@ -1,0 +1,73 @@
+<script>
+  let { file, comments = null, onadd = null, onremove = null } = $props()
+  let open = $state('')
+  let text = $state('')
+  let limit = $state(1500)
+  const MAX = 2000
+  let total = $derived(file.hunks.reduce((n, h) => n + h.lines.length, 0))
+  let hunks = $derived.by(() => {
+    let left = limit
+    const out = []
+    for (const h of file.hunks) {
+      if (left <= 0) break
+      out.push({ at: h.at, lines: h.lines.slice(0, left) })
+      left -= h.lines.length
+    }
+    return out
+  })
+  const lineOf = (l) => l.b ?? l.a
+  function add(l) {
+    if (text.trim()) onadd({ file: file.path, line: lineOf(l), side: l.t === '-' ? 'old' : 'new', text: text.trim() })
+    open = ''
+    text = ''
+  }
+  const focus = (n) => n.focus()
+</script>
+
+{#if file.binary}
+  <p class="dim pad">Tệp nhị phân.</p>
+{:else if !file.hunks.length}
+  <p class="dim pad">Không có thay đổi nội dung.</p>
+{:else}
+  <div class="diff" class:can={onadd}>
+    {#each hunks as h, i}
+      <div class="at">{h.at || '…'}</div>
+      {#each h.lines as l, j}
+        {@const id = `${i}:${j}`}
+        <div class="l" class:add={l.t === '+'} class:del={l.t === '-'}>
+          {#if onadd}
+            <button class="n" onclick={() => (open = open === id ? '' : id)} aria-label="Góp ý dòng {lineOf(l)}">{lineOf(l)}</button>
+          {:else}<span class="n">{lineOf(l)}</span>{/if}
+          <span class="m">{l.t}</span><code>{l.s.length > MAX ? `${l.s.slice(0, MAX)}…` : l.s}</code>
+        </div>
+        {#each (comments ?? []).filter((c) => c.file === file.path && c.line === lineOf(l) && c.side === (l.t === '-' ? 'old' : 'new')) as c}
+          <div class="c"><span>{c.text}</span><button class="btn quiet" onclick={() => onremove(c)}>Xoá</button></div>
+        {/each}
+        {#if open === id}
+          <form class="c" onsubmit={(e) => { e.preventDefault(); add(l) }}>
+            <input class="field" bind:value={text} {@attach focus} placeholder="Góp ý cho dòng này" onkeydown={(e) => e.key === 'Escape' && (e.stopPropagation(), (open = ''))} />
+            <button class="btn">Thêm</button>
+          </form>
+        {/if}
+      {/each}
+    {/each}
+    {#if total > limit}<button class="btn quiet" onclick={() => (limit += 5000)}>Hiện thêm {total - limit} dòng</button>{/if}
+  </div>
+{/if}
+
+<style>
+  .diff { font: 12px/1.65 var(--mono); overflow-x: auto; padding-bottom: 4px; font-variant-ligatures: none; }
+  .at { color: var(--dim); padding: 3px 14px 3px 74px; font-size: 11px; background: var(--raise); white-space: pre; }
+  .l { display: flex; min-width: max-content; }
+  .n { width: 54px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); user-select: none; font: inherit; opacity: 0.75; }
+  button.n:hover { color: var(--you); opacity: 1; }
+  .m { width: 18px; flex: none; text-align: center; user-select: none; color: var(--dim); }
+  code { white-space: pre; tab-size: 4; padding-right: 16px; font-size: inherit; }
+  .add { background: var(--add); }
+  .add .m { color: var(--ok); }
+  .del { background: var(--del); }
+  .del .m { color: var(--bad); }
+  .c { position: sticky; left: 0; display: flex; gap: 8px; align-items: center; font: 13px/1.5 var(--sans); padding: 7px 14px 7px 74px; max-width: 760px; }
+  .c span { flex: 1; border: 1px solid rgb(255 180 84 / 0.45); border-radius: 8px; padding: 6px 11px; background: var(--panel); }
+  .pad { padding: 10px 14px; }
+</style>

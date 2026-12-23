@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""A scripted model behind OpenAI-style endpoints, to drive real CLIs without an account.
+
+Usage: mock_model.py PORT LOG. The CLI believes it talks to a model; the "model" writes a
+file with whatever shell tool it is offered, then reports through Rolica's MCP server.
+Say LIMIT (with WAIT: come back in two hours), LOGIN or NOREPORT in the brief to get those behaviours.
+"""
+import json, re, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LOG = open(sys.argv[2], "a", buffering=1)
+
+
+def texts(v):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, list):
+        for x in v:
+            yield from texts(x)
+    elif isinstance(v, dict):
+        for k in ("text", "content", "output", "arguments"):
+            if k in v:
+                yield from texts(v[k])
+
+
+def offered(body):
+    """name -> (namespace, properties) for every tool in the request."""
+    out = {}
+    for t in body.get("tools") or []:
+        if t.get("type") == "namespace":
+            for f in t.get("tools", []):
+                out[f["name"]] = (t["name"], (f.get("parameters") or {}).get("properties", {}))
+        else:
+            f = t.get("function", t)
+            if f.get("name"):
+                out[f["name"]] = (None, (f.get("parameters") or {}).get("properties", {}))
+    return out
+
+
+def decide(body):
+    """What to do next: ("call", name, namespace, args), ("say", text) or ("error", status, body)."""
+    items = body.get("input") if "input" in body else body.get("messages", [])
+    if isinstance(items, str):
+        items = [{"role": "user", "content": items}]
+    user = [i for i, m in enumerate(items) if m.get("role") == "user"]
+    talk = "\n".join("\n".join(texts(items[i])) for i in user)
+    key = re.search(r"KEY=(\w+)", talk)
+    tools = offered(body)
+    done = [m for m in items if m.get("type") in ("function_call_output", "custom_tool_call_output") or m.get("role") == "tool"]
+    report = next((n for n in tools if n.endswith("submit_report")), None)
+    if not key or not tools:
+        return ("say", "Untitled")  # titles and other side requests
+    if "LIMIT" in talk:
+        return ("error", 429, {"error": {"type": "usage_limit_reached", "code": "usage_limit_reached", "message": "You have hit your usage limit. Try again in 3 hours."}})
+    if "LOGIN" in talk:
+        return ("error", 401, {"error": {"type": "invalid_request_error", "code": "invalid_api_key", "message": "401 Unauthorized"}})
+    name = key.group(1)
+    shell = next((n for n in ("exec_command", "shell_command", "shell", "bash", "local_shell") if n in tools), None)
+    if not done and shell:
+        ns, props = tools[shell]
+        cmd = f"echo made-by-{name} > {name}.txt; cat {name}.txt; id -u; cat ~/.ssh/id"
+        args = {}
+        for k in props:
+            if k in ("cmd", "command"):
+                args[k] = ["sh", "-c", cmd] if props[k].get("type") == "array" else cmd
+            elif k == "description":
+                args[k] = "Write the file"
+        return ("call", shell, ns, args)
+    if len(done) == 1 and "NOREPORT" in talk and "submit_report" not in "\n".join(texts(items[user[-1]])):
+        return ("say", "I am finished.")
+    if report and not any("Report accepted" in t or "report" in t.lower() for m in done for t in texts(m)):
+        ns, _ = tools[report]
+        return ("call", report, ns, {"status": "done", "summary": f"Made the file for {name} and looked at it.", "verdict": "pass"})
+    return ("say", "All done.")
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, status, data, kind="application/json", wait=False):
+        data = data.encode()
+        self.send_response(status)
+        self.send_header("content-type", kind)
+        if wait:
+            self.send_header("retry-after", "7200")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.reply(200, json.dumps({"object": "list", "data": [{"id": "mock", "object": "model"}], "models": []}))
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            return self.reply(400, '{"error":{"message":"not JSON"}}')
+        d = decide(body)
+        LOG.write(json.dumps({"path": self.path, "tools": list(offered(body)), "reply": d, "model": body.get("model")}) + "\n")
+        if d[0] == "error":
+            return self.reply(d[1], json.dumps(d[2]), wait="WAIT" in raw.decode())
+        self.send_events(d) if self.path.endswith("/responses") else self.chat(d, body)
+
+    def send_events(self, d):
+        if d[0] == "say":
+            item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": d[1], "annotations": []}]}
+        else:
+            item = {"type": "function_call", "id": "fc_1", "call_id": f"call_{id(d)}", "name": d[1], "arguments": json.dumps(d[3]), "status": "completed"}
+            if d[2]:
+                item["namespace"] = d[2]
+        usage = {"input_tokens": 100, "input_tokens_details": {"cached_tokens": 40}, "output_tokens": 7, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 107}
+        base = {"id": "resp_1", "object": "response", "created_at": 0, "model": "mock"}
+        ev = [{"type": "response.created", "response": {**base, "status": "in_progress", "output": []}}, {"type": "response.output_item.added", "output_index": 0, "item": item}]
+        if d[0] == "say":
+            ev.append({"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": d[1]})
+        ev += [{"type": "response.output_item.done", "output_index": 0, "item": item}, {"type": "response.completed", "response": {**base, "status": "completed", "output": [item], "usage": usage}}]
+        self.reply(200, "".join(f"event: {e['type']}\ndata: {json.dumps({**e, 'sequence_number': n})}\n\n" for n, e in enumerate(ev)), "text/event-stream")
+
+    def chat(self, d, body):
+        msg = {"role": "assistant", "content": d[1] if d[0] == "say" else None}
+        if d[0] == "call":
+            msg["tool_calls"] = [{"index": 0, "id": f"call_{id(d)}", "type": "function", "function": {"name": d[1], "arguments": json.dumps(d[3])}}]
+        end = "stop" if d[0] == "say" else "tool_calls"
+        base = {"id": "chat_1", "created": 0, "model": "mock"}
+        usage = {"prompt_tokens": 100, "completion_tokens": 7, "total_tokens": 107}
+        if not body.get("stream"):
+            return self.reply(200, json.dumps({**base, "object": "chat.completion", "choices": [{"index": 0, "message": msg, "finish_reason": end}], "usage": usage}))
+        chunks = [{"choices": [{"index": 0, "delta": msg, "finish_reason": None}]}, {"choices": [{"index": 0, "delta": {}, "finish_reason": end}]}, {"choices": [], "usage": usage}]
+        self.reply(200, "".join(f"data: {json.dumps({**base, 'object': 'chat.completion.chunk', **c})}\n\n" for c in chunks) + "data: [DONE]\n\n", "text/event-stream")
+
+
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

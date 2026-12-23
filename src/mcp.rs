@@ -1,0 +1,683 @@
+//! MCP over HTTP: the only way agents act on Rolica. What a caller sees depends on its token.
+use crate::{
+    config::Access,
+    context,
+    engine::{Engine, Scope},
+    harness::clip,
+    mission::{TaskSpec, word},
+    model::*,
+    roles::Role,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{path::Path, sync::Arc, time::Duration};
+
+const EXTERNAL: &str = "Rolica runs teams of coding agents. When the user asks you to lead work through Rolica, call take_lead first and follow the instructions it returns. \
+The user approves plans and merges in the Rolica window; you cannot do that for them.";
+
+pub async fn handle(e: &Arc<Engine>, scope: &Scope, cwd: &str, req: Value) -> Option<Value> {
+    let id = req.get("id").cloned()?;
+    let ok = |r: Value| Some(json!({"jsonrpc":"2.0","id":id,"result":r}));
+    let err = |code: i64, m: &str| Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":m}}));
+    let p = &req["params"];
+    match req["method"].as_str().unwrap_or("") {
+        "initialize" => {
+            let v = p["protocolVersion"]
+                .as_str()
+                .filter(|v| ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"].contains(v))
+                .unwrap_or("2025-06-18");
+            let mut r = json!({"protocolVersion":v,"capabilities":{"tools":{}},"serverInfo":{"name":"rolica","version":env!("CARGO_PKG_VERSION")}});
+            if *scope == (Scope::Leader { project: None }) {
+                r["instructions"] = json!(EXTERNAL);
+            }
+            ok(r)
+        }
+        "ping" => ok(json!({})),
+        "tools/list" => ok(json!({"tools":tools(scope)})),
+        "tools/call" => {
+            let name = p["name"].as_str().unwrap_or("");
+            if !tools(scope).iter().any(|t| t["name"] == name) {
+                return err(-32602, &format!("unknown tool {name}"));
+            }
+            let r = call(e, scope, cwd, name, &p["arguments"]).await;
+            let (text, bad) = match r {
+                Ok(t) => (t, false),
+                Err(e) => (format!("{e:#}"), true),
+            };
+            ok(json!({"content":[{"type":"text","text":text}],"isError":bad}))
+        }
+        m => err(-32601, &format!("unknown method {m}")),
+    }
+}
+
+fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
+    json!({"name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":required}})
+}
+
+fn tools(scope: &Scope) -> Vec<Value> {
+    let s = |d: &str| json!({"type":"string","description":d});
+    let list = |d: &str| json!({"type":"array","items":{"type":"string"},"description":d});
+    let task = json!({"type":"object","properties":{
+        "key":s("Short unique name, a-z 0-9 and dashes"),
+        "title":s("What the user reads, in the user's language"),
+        "role":s("Name of a role from list_roles"),
+        "brief":s("Everything the agent needs to work alone: goal, constraints, where to look, what to leave alone"),
+        "depends_on":list("Keys of tasks that must finish first"),
+        "files":list("Files or folders the task is expected to change. Tasks that overlap never run together"),
+        "acceptance":list("Facts that can be checked when the task is done")
+    },"required":["key","title","role","brief"]});
+    let tasks = json!({"type":"array","items":task});
+    match scope {
+        Scope::User => vec![],
+        Scope::Worker { .. } => vec![tool(
+            "submit_report",
+            "Hand in your result. Call this exactly once, when the work is finished or you are truly blocked.",
+            json!({
+                "status":{"type":"string","enum":["done","blocked"],"description":"blocked: you cannot finish without a decision or a change outside your task"},
+                "summary":s("Result first: what you did or found, how you know it works, what remains uncertain. The next agents and the leader read this"),
+                "verdict":{"type":"string","enum":["pass","changes_requested"],"description":"Required for reviewing roles"},
+                "findings":{"type":"array","description":"Problems found. Required with changes_requested","items":{"type":"object","properties":{
+                    "severity":{"type":"string","enum":["high","medium","low"]},"title":s("One sentence"),"detail":s("How it goes wrong and how to see it"),
+                    "file":s("Path in the project"),"line":{"type":"integer"}},"required":["severity","title"]}},
+                "evidence":list("Commands you ran and what they showed"),
+                "learnings":{"type":"array","description":"Durable facts about this project that would have saved you time and are not obvious from the code. Not limits of your own environment or of this one task. Usually none","items":{"type":"object","properties":{
+                    "note":s("The fact"),"evidence":s("Where it can be verified"),"files":list("Files it is about")},"required":["note"]}}
+            }),
+            &["status", "summary"],
+        )],
+        Scope::Leader { project } => {
+            let mission = s("Mission id");
+            let mut v = vec![
+                tool(
+                    "project_overview",
+                    "Current state: project settings, missions, open questions, available CLIs with their quota, and recorded context.",
+                    json!({}),
+                    &[],
+                ),
+                tool("list_roles", "All roles with what they are for, their access and whether they are gates.", json!({}), &[]),
+                tool("get_role", "Full definition of one role.", json!({"name":s("Role name")}), &["name"]),
+                tool(
+                    "create_role",
+                    "Add a reusable role to the library, or propose a new version of an existing one (the user decides about changes to library roles). Write it as a professional job description that holds for any project; leave out anything about the current task.",
+                    json!({
+                        "name":s("a-z, 0-9 and dashes"),"title":s("Display name"),
+                        "description":s("When to use it and when not to"),
+                        "access":{"type":"string","enum":["read","verify","write"],"description":"read: look only. verify: build and run in a throwaway copy. write: changes are kept"},
+                        "gate":{"type":"boolean","description":"It judges other tasks and returns a verdict"},
+                        "instructions":s("Markdown with the sections ## Mission, ## Method, ## Quality bar and ## Limits"),
+                        "harnesses":list("CLIs in order of preference; empty for any"),
+                        "skills":list("Names of installed skills"),"mcps":list("Names of configured MCP servers"),
+                        "paths":list("Only paths it may change; empty for all")
+                    }),
+                    &["name", "title", "description", "access", "instructions"],
+                ),
+                tool(
+                    "propose_plan",
+                    "Propose a mission for the user to approve. Pass mission_id to revise a plan that is still waiting. End your turn afterwards.",
+                    json!({
+                        "title":s("Short name in the user's language"),"goal":s("What the user asked for and what done looks like"),
+                        "tasks":tasks,"mission_id":s("Only when revising")
+                    }),
+                    &["title", "goal", "tasks"],
+                ),
+                tool("mission_status", "Tasks, reports and problems of a mission.", json!({"mission_id":mission}), &["mission_id"]),
+                tool(
+                    "read_task",
+                    "Full brief, report and recent log of one task, optionally with its diff.",
+                    json!({"mission_id":mission,"task":s("Task key"),"diff":{"type":"boolean"}}),
+                    &["mission_id", "task"],
+                ),
+                tool("read_diff", "The whole change of a mission so far.", json!({"mission_id":mission}), &["mission_id"]),
+                tool(
+                    "add_tasks",
+                    "Add tasks to an approved mission, within its goal.",
+                    json!({"mission_id":mission,"tasks":tasks}),
+                    &["mission_id", "tasks"],
+                ),
+                tool(
+                    "retry_task",
+                    "Run a finished or blocked task again with new guidance. Reviews of it are repeated. New commits of the base branch are brought in first, so files the user committed meanwhile are there.",
+                    json!({"mission_id":mission,"task":s("Task key"),"guidance":s("What to do differently")}),
+                    &["mission_id", "task", "guidance"],
+                ),
+                tool(
+                    "cancel_task",
+                    "Drop a task that is not done. Tasks after it go ahead without it. The user sees the reason in review.",
+                    json!({"mission_id":mission,"task":s("Task key"),"reason":s("Why")}),
+                    &["mission_id", "task", "reason"],
+                ),
+                tool(
+                    "message_task",
+                    "Tell a running or waiting agent something new.",
+                    json!({"mission_id":mission,"task":s("Task key"),"text":s("Message")}),
+                    &["mission_id", "task", "text"],
+                ),
+                tool(
+                    "submit_for_review",
+                    "Hand a finished mission to the user.",
+                    json!({
+                        "mission_id":mission,"summary":s("For the user, in their language, about the whole mission and not only the latest round: what changed for them, what was checked and how, what was not verified or left out"),
+                        "how_to_test":s("Steps to try it")
+                    }),
+                    &["mission_id", "summary"],
+                ),
+                tool(
+                    "ask_user",
+                    "Ask the user one question that blocks progress. The answer arrives as a later event.",
+                    json!({"question":s("The question"),"options":list("Suggested answers, best first"),"mission_id":mission}),
+                    &["question"],
+                ),
+                tool(
+                    "configure_project",
+                    "Set how the project is prepared and checked. Omitted fields stay as they are.",
+                    json!({
+                        "checks":list("Shell commands that must pass before work is merged"),
+                        "setup":list("Shell commands that prepare a fresh checkout"),
+                        "links":list("Dependency folders outside version control to share with working copies, for example node_modules")
+                    }),
+                    &[],
+                ),
+                tool("read_context", "One note from the project context.", json!({"file":s("File name from the overview")}), &["file"]),
+                tool(
+                    "propose_preference",
+                    "Suggest a standing rule for all projects, when the user states a lasting preference. The user confirms it.",
+                    json!({"text":s("One sentence"),"reason":s("What the user said")}),
+                    &["text", "reason"],
+                ),
+            ];
+            if project.is_none() {
+                for t in &mut v {
+                    t["inputSchema"]["properties"]["project"] = s("Project name or id. Defaults to the project of the current folder");
+                }
+                let p = json!({"project":s("Project name or id. Defaults to the project of the current folder")});
+                v.insert(0, tool("list_projects", "Projects known to Rolica.", json!({}), &[]));
+                v.insert(1, tool("add_project", "Register a Git repository.", json!({"path":s("Absolute path")}), &["path"]));
+                v.insert(2, tool("take_lead", "Become the leader of a project. Returns your instructions and the current state.", p.clone(), &[]));
+                v.push(tool(
+                    "wait_for_updates",
+                    "Wait up to 50 seconds for messages from the user and news about missions. Call it again while work is running.",
+                    p.clone(),
+                    &[],
+                ));
+                v.push(tool("reply_user", "Write to the user in the Rolica chat.", json!({"text":s("Message"),"project":p["project"]}), &["text"]));
+                v.push(tool("release_lead", "Give the lead back to the built-in leader.", p, &[]));
+            }
+            v
+        }
+    }
+}
+
+fn arg<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
+    a[k].as_str().map(str::trim).filter(|s| !s.is_empty()).with_context(|| format!("{k} is required"))
+}
+fn texts(v: &Value) -> Option<Vec<String>> {
+    v.as_array().map(|a| a.iter().filter_map(|s| s.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+}
+
+async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) -> Result<String> {
+    if let Scope::Worker { task, run } = scope {
+        return submit_report(e, task, run, a);
+    }
+    let Scope::Leader { project } = scope else { bail!("not allowed") };
+    match name {
+        "list_projects" => {
+            let v: Vec<String> =
+                e.db.list::<Project>("", "")?.iter().filter(|p| !p.archived).map(|p| format!("- {} ({}) {}", p.name, p.id, p.path)).collect();
+            return Ok(if v.is_empty() { "No projects yet. Use add_project.".into() } else { v.join("\n") });
+        }
+        "add_project" => {
+            let p = e.add_project(Path::new(arg(a, "path")?)).await?;
+            return Ok(format!("Registered {} ({}).", p.name, p.id));
+        }
+        _ => {}
+    }
+    let p = match project {
+        Some(id) => e.project(id)?,
+        None => resolve(e, a["project"].as_str().unwrap_or(""), cwd)?,
+    };
+    if project.is_none() {
+        if name == "take_lead" {
+            e.db.update::<Project>(&p.id, |p| {
+                p.leader = LeaderMode::External;
+                p.leader_seen = Some(now());
+                p.leader_note.clear();
+            })?;
+            e.stop_runs(|l| l.project == p.id && l.task.is_empty());
+            e.say(&p.id, "", "system", "notice", "Một phiên bên ngoài đang làm leader.", Value::Null)?;
+            let repo = e.mission_repo(&p);
+            let notes = context::load(&repo, &format!("refs/heads/{}", p.base_branch)).await.unwrap_or_default();
+            return Ok(format!(
+                "You now lead this project.\n\n{}\n\nWhile missions run, call wait_for_updates in a loop. Use reply_user for messages that belong in the Rolica chat. Call release_lead when you stop leading.\n\n{}",
+                e.leader_system(&p, &notes, false)?,
+                overview(e, &p).await?
+            ));
+        }
+        // Looking is free; steering needs the lead, so that two leaders never pull in different directions.
+        let looking = ["project_overview", "list_roles", "get_role", "mission_status", "read_task", "read_diff", "read_context"].contains(&name);
+        if p.leader == LeaderMode::External {
+            e.db.update::<Project>(&p.id, |p| p.leader_seen = Some(now()))?;
+        } else if !looking {
+            bail!("call take_lead first");
+        }
+    }
+    let mission = || -> Result<Mission> {
+        let m = e.db.get::<Mission>(arg(a, "mission_id")?)?;
+        ensure!(m.project == p.id, "that mission belongs to another project");
+        Ok(m)
+    };
+    let task = || -> Result<Task> { e.task_by_key(&p, &mission()?.id, arg(a, "task")?) };
+    let specs = || -> Result<Vec<TaskSpec>> { serde_json::from_value(a["tasks"].clone()).context("tasks") };
+    Ok(match name {
+        "project_overview" => overview(e, &p).await?,
+        "list_roles" => {
+            let (roles, errors) = e.roles.all();
+            let mut s = String::new();
+            for r in roles.iter().filter(|r| !matches!(r.name.as_str(), "leader" | "context-keeper")) {
+                s.push_str(&format!(
+                    "- `{}` {} [{}{}{}]: {}\n",
+                    r.name,
+                    r.title,
+                    word(&r.access),
+                    if r.gate { ", gate" } else { "" },
+                    if r.status == "draft" { ", draft" } else { "" },
+                    r.description
+                ));
+            }
+            s.push_str(&format!(
+                "\nSkills available to new roles: {}\nMCP servers available to new roles: {}\n",
+                none(&e.roles.skills()),
+                none(&e.roles.mcps()?.into_keys().collect::<Vec<_>>())
+            ));
+            for x in errors {
+                s.push_str(&format!("Broken role file: {x}\n"));
+            }
+            s
+        }
+        "get_role" => e.roles.get(arg(a, "name")?)?.render()?,
+        "create_role" => {
+            let old = e.roles.get(arg(a, "name")?).ok();
+            let role = Role {
+                name: arg(a, "name")?.into(),
+                title: arg(a, "title")?.into(),
+                description: arg(a, "description")?.into(),
+                access: serde_json::from_value(a["access"].clone()).context("access")?,
+                gate: a["gate"].as_bool().unwrap_or(false),
+                harnesses: texts(&a["harnesses"]).unwrap_or_default(),
+                models: old.as_ref().map(|r| r.models.clone()).unwrap_or_default(),
+                skills: texts(&a["skills"]).unwrap_or_default(),
+                mcps: texts(&a["mcps"]).unwrap_or_default(),
+                paths: texts(&a["paths"]).unwrap_or_default(),
+                version: 1,
+                status: String::new(),
+                body: arg(a, "instructions")?.into(),
+            };
+            role.check()?;
+            if let Some(h) = role.harnesses.iter().find(|h| !e.cfg.harness.contains_key(*h)) {
+                bail!("no CLI named {h}; available: {}", none(&e.cfg.harness.keys().cloned().collect::<Vec<_>>()));
+            }
+            if old.is_some_and(|r| r.status != "draft") {
+                e.db.put(&Proposal {
+                    id: new_id("prp"),
+                    project: p.id.clone(),
+                    kind: "update_role".into(),
+                    title: role.name.clone(),
+                    body: role.render()?,
+                    reason: "Leader đề xuất cải tiến vai trò có sẵn.".into(),
+                    status: "open".into(),
+                    at: now(),
+                })?;
+                return Ok("This role is already in the library, so the new version was proposed to the user. The current version stays in use until they accept.".into());
+            }
+            let r = e.roles.save(role, "draft")?;
+            e.db.publish(json!({"type":"roles"}));
+            format!("Role `{}` is ready to use. The user will be asked to keep it once it has proved useful.", r.name)
+        }
+        "propose_plan" => {
+            let m = e.propose_plan(&p, a["mission_id"].as_str().filter(|s| !s.is_empty()), arg(a, "title")?, arg(a, "goal")?, specs()?).await?;
+            format!("Plan version {} is with the user (mission_id {}). Work starts when they approve it.", m.plan_version, m.id)
+        }
+        "mission_status" => e.describe(&mission()?)?,
+        "read_task" => {
+            let t = task()?;
+            let mut s = format!(
+                "# `{}` {} [{}] {}\nAttempts: {}, rounds: {}, last CLI: {}\n{}\n\n## Brief\n{}\n",
+                t.key,
+                t.title,
+                t.role,
+                word(&t.status),
+                t.attempts,
+                t.rounds,
+                t.last_harness,
+                t.waiting,
+                t.brief
+            );
+            if let Some(r) = &t.report {
+                s.push_str(&format!("\n## Report\n{}\n", serde_json::to_string_pretty(r)?));
+            }
+            if let Some(r) = e.db.list::<Run>(&p.id, &t.mission)?.iter().rfind(|r| r.task == t.id) {
+                s.push_str(&format!("\n## Last run: {} {}\n", word(&r.status), r.error));
+                for l in e.db.logs(&r.id, i64::MAX, 40)?.iter().filter(|l| l.kind != "prompt" && l.kind != "tool_end") {
+                    s.push_str(&format!("[{}] {}\n", l.kind, clip(&l.text, 500)));
+                }
+            }
+            if a["diff"].as_bool() == Some(true) {
+                s.push_str(&format!("\n## Diff\n{}", clip(&e.task_diff(&p, &t).await?, 60_000)));
+            }
+            s
+        }
+        "read_diff" => clip(&e.mission_diff(&p, &mission()?).await?, 120_000),
+        "add_tasks" => format!("Added: {}", e.add_tasks(&p, &mission()?.id, specs()?)?.join(", ")),
+        "retry_task" => {
+            e.retry_task(&task()?, arg(a, "guidance")?)?;
+            "It will run again.".into()
+        }
+        "cancel_task" => {
+            e.cancel_task(&task()?, arg(a, "reason")?)?;
+            "Cancelled.".into()
+        }
+        "message_task" => e.message_task(&task()?, arg(a, "text")?)?.into(),
+        "submit_for_review" => {
+            e.submit(&mission()?.id, arg(a, "summary")?, a["how_to_test"].as_str().unwrap_or("")).await?;
+            "The user sees your summary on the review card. Do not repeat it: end your turn with NOOP unless something important is missing from it."
+                .into()
+        }
+        "ask_user" => {
+            let mission = a["mission_id"].as_str().unwrap_or("").to_string();
+            let q = Question {
+                id: new_id("ask"),
+                project: p.id.clone(),
+                mission: mission.clone(),
+                question: arg(a, "question")?.into(),
+                options: texts(&a["options"]).unwrap_or_default(),
+                answer: None,
+                at: now(),
+            };
+            e.db.put(&q)?;
+            e.say(&p.id, &mission, "leader", "question", &q.question, json!({"question":q.id}))?;
+            "Asked. End your turn; the answer will reach you as an event.".into()
+        }
+        "configure_project" => {
+            let links = texts(&a["links"]);
+            for l in links.iter().flatten() {
+                let path = Path::new(&p.path).join(l);
+                ensure!(!l.starts_with('/') && !l.split('/').any(|c| c == ".." || c == ".git"), "links must be relative paths inside the project");
+                ensure!(
+                    path.is_dir() && path.canonicalize()?.starts_with(&p.path),
+                    "{l} is not a folder in the user's checkout; only dependency folders can be linked"
+                );
+                let name = l.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                ensure!(
+                    DEPENDENCIES.contains(&name),
+                    "{l} does not look like a dependency folder ({}); only the user can share it, in the project's settings",
+                    DEPENDENCIES.join(", ")
+                );
+                ensure!(e.mission_repo(&p).try_git(&["check-ignore", "-q", "--", l]).await?.ok, "{l} is not ignored by Git, so it needs no link");
+            }
+            let old = e.project(&p.id)?;
+            let n = e.db.update::<Project>(&p.id, |p| {
+                if let Some(c) = texts(&a["checks"]) {
+                    p.checks = c;
+                }
+                if let Some(c) = texts(&a["setup"]) {
+                    p.setup = c;
+                }
+                if let Some(c) = links {
+                    p.links = c;
+                }
+            })?;
+            let mut news = vec![];
+            for (what, a, b) in
+                [("kiểm tra", &old.checks, &n.checks), ("lệnh cài đặt", &old.setup, &n.setup), ("thư mục dùng chung", &old.links, &n.links)]
+            {
+                if a != b {
+                    let list = |v: &[String]| if v.is_empty() { "không có".into() } else { format!("`{}`", v.join("`, `")) };
+                    news.push(if a.is_empty() {
+                        format!("{what}: {}", list(b))
+                    } else {
+                        format!("{what}: {} (trước đó: {})", list(b), list(a))
+                    });
+                }
+            }
+            if !news.is_empty() {
+                e.say(&p.id, "", "system", "notice", &format!("Leader đổi cài đặt dự án. {}", news.join("; ")), Value::Null)?;
+            }
+            format!("Checks: {}\nSetup: {}\nLinks: {}", none(&n.checks), none(&n.setup), none(&n.links))
+        }
+        "read_context" => {
+            let f = arg(a, "file")?;
+            let notes = context::load(&e.mission_repo(&p), &format!("refs/heads/{}", p.base_branch)).await?;
+            notes.into_iter().find(|n| n.file == f).with_context(|| format!("no note named {f}"))?.body
+        }
+        "propose_preference" => {
+            e.db.put(&Proposal {
+                id: new_id("prp"),
+                project: p.id.clone(),
+                kind: "app_context".into(),
+                title: "Quy tắc chung mới".into(),
+                body: arg(a, "text")?.into(),
+                reason: arg(a, "reason")?.into(),
+                status: "open".into(),
+                at: now(),
+            })?;
+            "Proposed to the user.".into()
+        }
+        "wait_for_updates" => {
+            // What the previous call returned has been received by now.
+            e.settle_inbox(&p.id, "external")?;
+            for _ in 0..50 {
+                if let Some(t) = e.take_inbox(&p.id, "external")? {
+                    return Ok(t);
+                }
+                ensure!(e.project(&p.id)?.leader == LeaderMode::External, "you no longer lead this project; call take_lead to lead it again");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            let active: Vec<String> =
+                e.db.list::<Mission>(&p.id, "")?.iter().filter(|m| m.status.is_open()).map(|m| format!("{}: {}", m.title, word(&m.status))).collect();
+            format!("Nothing new. {}", if active.is_empty() { "No mission is open.".into() } else { active.join("; ") })
+        }
+        "reply_user" => {
+            e.say(&p.id, "", "leader", "text", arg(a, "text")?, Value::Null)?;
+            "Sent.".into()
+        }
+        "release_lead" => {
+            e.settle_inbox(&p.id, "external")?;
+            e.release_lead(&p.id, "Leader tích hợp đã nhận lại dự án.")?;
+            "Released.".into()
+        }
+        _ => bail!("unknown tool {name}"),
+    })
+}
+
+/// Folders a leader may share from the user's checkout without asking.
+const DEPENDENCIES: &[&str] =
+    &["node_modules", "vendor", ".venv", "venv", "deps", "Pods", ".bundle", "bower_components", "elm-stuff", "third_party", ".yarn"];
+
+fn none(v: &[String]) -> String {
+    if v.is_empty() { "none".into() } else { v.join(", ") }
+}
+
+fn resolve(e: &Engine, name: &str, cwd: &str) -> Result<Project> {
+    let all: Vec<Project> = e.db.list::<Project>("", "")?.into_iter().filter(|p| !p.archived).collect();
+    if name.is_empty() {
+        return all
+            .into_iter()
+            .filter(|p| !cwd.is_empty() && Path::new(cwd).starts_with(&p.path))
+            .max_by_key(|p| p.path.len())
+            .context("the current folder is not a Rolica project; pass project, or register it with add_project");
+    }
+    let hits: Vec<&Project> = all.iter().filter(|p| p.id == name || p.name == name || p.path == name).collect();
+    match hits.as_slice() {
+        [p] => Ok((*p).clone()),
+        [] => bail!("no project named {name}"),
+        _ => bail!("several projects are named {name}; use the id from list_projects"),
+    }
+}
+
+async fn overview(e: &Engine, p: &Project) -> Result<String> {
+    let mut s = format!(
+        "# {} ({})\nPath: {}\nBase branch: {}\nChecks: {}\nSetup: {}\nLinks: {}\n",
+        p.name,
+        p.id,
+        p.path,
+        p.base_branch,
+        none(&p.checks),
+        none(&p.setup),
+        none(&p.links)
+    );
+    s.push_str("\n## Missions\n");
+    let ms = e.db.list::<Mission>(&p.id, "")?;
+    for m in ms[ms.len().saturating_sub(15)..].iter().rev() {
+        let t = e.db.list::<Task>(&p.id, &m.id)?;
+        s.push_str(&format!(
+            "- {} \"{}\": {} ({}/{} tasks done)\n",
+            m.id,
+            m.title,
+            word(&m.status),
+            t.iter().filter(|t| t.status == TaskStatus::Done).count(),
+            t.len()
+        ));
+    }
+    if ms.is_empty() {
+        s.push_str("None yet.\n");
+    }
+    for q in e.db.list::<Question>(&p.id, "")?.iter().filter(|q| q.answer.is_none()) {
+        s.push_str(&format!("Unanswered question: {}\n", q.question));
+    }
+    s.push_str("\n## CLIs\n");
+    for h in e.db.list::<HarnessState>("", "")?.iter().filter(|h| h.installed && h.status != "disabled") {
+        let q: Vec<String> = h.windows.iter().map(|w| format!("{} {:.0}% used", w.name, w.used_percent)).collect();
+        s.push_str(&format!(
+            "- {}: {}, up to {} access{}\n",
+            h.name,
+            h.status,
+            word(&h.max_access),
+            if q.is_empty() { String::new() } else { format!(", {}", q.join(", ")) }
+        ));
+    }
+    let notes = context::load(&e.mission_repo(p), &format!("refs/heads/{}", p.base_branch)).await.unwrap_or_default();
+    s.push_str(&format!("\n## Context\n{}", context::brief(&e.app_context(), &notes)));
+    Ok(s)
+}
+
+/// A report as models really write it: empty strings and nulls for fields they mean to leave
+/// out, lists and numbers in quotes, "High" or "critical" for a severity.
+fn tidy(mut v: Value) -> Value {
+    let Some(o) = v.as_object_mut() else { return v };
+    o.retain(|_, v| !v.is_null() && v != "");
+    for k in ["findings", "evidence", "learnings", "files"] {
+        let Some(v) = o.get_mut(k) else { continue };
+        if let Some(s) = v.as_str() {
+            *v = match serde_json::from_str::<Value>(s) {
+                Ok(l @ Value::Array(_)) => l,
+                _ if k == "evidence" || k == "files" => json!([s]),
+                _ => continue,
+            };
+        }
+        if let Some(l) = v.as_array_mut() {
+            l.iter_mut().for_each(|v| *v = tidy(v.take()));
+        }
+    }
+    for k in ["status", "verdict", "severity"] {
+        if let Some(Value::String(s)) = o.get_mut(k) {
+            *s = s.trim().to_lowercase().replace([' ', '-'], "_");
+        }
+    }
+    if let Some(Value::String(s)) = o.get_mut("severity") {
+        *s = match s.as_str() {
+            "low" | "minor" | "info" | "nit" | "trivial" => "low",
+            "medium" | "moderate" => "medium",
+            _ => "high", // critical, blocker, major: better taken too seriously than overlooked
+        }
+        .into();
+    }
+    if let Some(l) = o.get_mut("line") {
+        let first = |s: &str| s.split(|c: char| !c.is_ascii_digit()).find(|s| !s.is_empty())?.parse::<u64>().ok();
+        *l = json!(l.as_u64().or_else(|| first(l.as_str()?)).unwrap_or(0).min(u32::MAX.into()));
+    }
+    v
+}
+
+fn submit_report(e: &Arc<Engine>, task: &str, run: &str, a: &Value) -> Result<String> {
+    let t = e.db.get::<Task>(task)?;
+    ensure!(t.status == TaskStatus::Running, "this task is no longer running");
+    ensure!(!e.db.get::<Run>(run)?.reported, "you already submitted your report");
+    let clean = tidy(a.clone());
+    let mut r: Report = serde_json::from_value(clean).context("the report does not match the schema")?;
+    ensure!(r.summary.trim().len() >= 10, "the summary is empty; the leader and later agents depend on it");
+    if t.gate && r.status == ReportStatus::Done {
+        ensure!(r.verdict.is_some(), "your role must give a verdict: pass or changes_requested");
+        if r.verdict == Some(Verdict::ChangesRequested) {
+            ensure!(!r.findings.is_empty(), "list at least one finding so the author knows what to change");
+        } else if r.findings.iter().any(|f| f.severity == "high") {
+            bail!("a high severity finding and a pass contradict each other");
+        }
+    } else if !t.gate {
+        r.verdict = None;
+    }
+    r.summary = clip(&r.summary, 20_000);
+    r.findings.truncate(50);
+    r.learnings.truncate(20);
+    e.db.update::<Task>(task, |t| {
+        for l in &r.learnings {
+            if !t.learned.iter().any(|o| o.note == l.note) {
+                t.learned.push(l.clone());
+            }
+        }
+        t.report = Some(r);
+    })?;
+    e.db.update::<Run>(run, |r| r.reported = true)?;
+    Ok("Report received. You are finished; end your turn now without further work.".into())
+}
+
+impl Engine {
+    pub async fn mission_diff(&self, p: &Project, m: &Mission) -> Result<String> {
+        let repo = self.mission_repo(p);
+        if m.approved_version == 0 {
+            return Ok(String::new());
+        }
+        let (from, to) = match m.status {
+            MissionStatus::Merged => (format!("{}^1", m.merge_commit), m.merge_commit.clone()),
+            MissionStatus::InReview if !m.review_commit.is_empty() => (m.base_commit.clone(), m.review_commit.clone()),
+            _ => (m.base_commit.clone(), m.branch.clone()),
+        };
+        repo.diff(&from, &to).await
+    }
+
+    pub async fn task_diff(&self, p: &Project, t: &Task) -> Result<String> {
+        if t.access != Access::Write || t.worktree.is_empty() {
+            return Ok(String::new());
+        }
+        let repo = self.mission_repo(p);
+        let m = self.db.get::<Mission>(&t.mission)?;
+        let wt = Path::new(&t.worktree);
+        let done = if t.commit.is_empty() {
+            String::new()
+        } else {
+            repo.git(&["show", "-m", "--first-parent", "--no-ext-diff", "--no-textconv", "--format=", &t.commit]).await.unwrap_or_default()
+        };
+        if !m.status.is_open() || !wt.join(".git").exists() {
+            return Ok(done);
+        }
+        let live = repo.wt_diff(wt).await.unwrap_or_default();
+        Ok(if live.is_empty() { done } else { live })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reports_as_models_write_them() {
+        let r: Report = serde_json::from_value(tidy(json!({
+            "status":"Done","summary":"Found something.","verdict":"changes requested","evidence":"cargo test: ok","learnings":null,
+            "findings":[{"severity":"Critical","title":"a","detail":null,"file":"","line":null},{"severity":"minor","title":"b","line":"L12-14"},{"severity":"Medium","title":"c","line":7}]
+        })))
+        .unwrap();
+        assert!(r.verdict == Some(Verdict::ChangesRequested) && r.evidence == ["cargo test: ok"]);
+        let f: Vec<_> = r.findings.iter().map(|f| (f.severity.as_str(), f.line)).collect();
+        assert_eq!(f, [("high", 0), ("low", 12), ("medium", 7)]);
+        let r: Report =
+            serde_json::from_value(tidy(json!({"status":"done","summary":"x","findings":"[{\"severity\":\"low\",\"title\":\"t\"}]"}))).unwrap();
+        assert_eq!(r.findings.len(), 1);
+    }
+}
