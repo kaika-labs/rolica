@@ -31,7 +31,9 @@ struct Ui;
 type S = State<Arc<Engine>>;
 
 /// Own host name, so that the login cookie is never sent to other local servers.
-pub const HOST: &str = "rolica.localhost";
+pub const NAME: &str = "rolica.localhost";
+/// The same where the system does not know such names. Chrome and Firefox do not ask it, but Safari does.
+pub const NUMBER: &str = "[::1]";
 const COOKIE: &str = "rolica";
 
 struct Fail(StatusCode, String);
@@ -83,7 +85,7 @@ async fn local_only(State(e): State<Arc<Engine>>, req: Request, next: Next) -> R
     if req.uri().path().starts_with("/view/") {
         heads.remove(header::ORIGIN); // its address is the secret
     }
-    if !from_here(port(&e), &heads) {
+    if !from_here(&e.host, port(&e), &heads) {
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     }
     let mut r = next.run(req).await;
@@ -103,10 +105,10 @@ async fn local_only(State(e): State<Arc<Engine>>, req: Request, next: Next) -> R
     r
 }
 
-fn from_here(port: &str, headers: &HeaderMap) -> bool {
+fn from_here(name: &str, port: &str, headers: &HeaderMap) -> bool {
     let h = |n: header::HeaderName| headers.get(n).and_then(|v| v.to_str().ok()).unwrap_or("");
     let (host, origin) = (h(header::HOST), h(header::ORIGIN));
-    [HOST, "127.0.0.1", "localhost"].iter().any(|n| host == format!("{n}:{port}")) && (origin.is_empty() || origin == format!("http://{HOST}:{port}"))
+    [name, "127.0.0.1", "localhost"].iter().any(|n| host == format!("{n}:{port}")) && (origin.is_empty() || origin == format!("http://{name}:{port}"))
 }
 
 fn session_value(e: &Engine) -> String {
@@ -140,7 +142,7 @@ async fn ticket(State(e): S) -> R {
     let mut g = e.tickets.lock().unwrap();
     g.retain(|_, at| at.elapsed() < Duration::from_secs(120));
     g.insert(t.clone(), Instant::now());
-    Ok(Json(json!({"url":format!("http://{HOST}:{}/login?ticket={t}", port(&e))})))
+    Ok(Json(json!({"url":format!("http://{}:{}/login?ticket={t}", e.host, port(&e))})))
 }
 
 async fn login(State(e): S, Query(q): Query<HashMap<String, String>>) -> Response {

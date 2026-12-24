@@ -67,10 +67,17 @@ fn one() -> u32 {
     1
 }
 
+/// As editors on Windows write it, in the form that everything here reads.
+pub fn plain_text(text: &str) -> std::borrow::Cow<'_, str> {
+    let text = text.trim_start_matches('\u{feff}');
+    if text.contains('\r') { text.replace("\r\n", "\n").into() } else { text.into() }
+}
+
 pub const SECTIONS: [&str; 4] = ["## Mission", "## Method", "## Quality bar", "## Limits"];
 
 impl Role {
     pub fn parse(text: &str) -> Result<Role> {
+        let text = plain_text(text);
         let rest = text.strip_prefix("+++\n").context("a role file starts with +++")?;
         let (head, body) = rest.split_once("\n+++\n").context("the role header is not closed with +++")?;
         let mut r: Role = toml::from_str(head).context("role header")?;
@@ -237,6 +244,13 @@ mod tests {
         let paths = Paths { home: t.path().into(), config: t.path().join("c"), data: t.path().join("d") };
         std::fs::create_dir_all(paths.roles()).unwrap();
         (t, Library::new(&paths))
+    }
+    #[test]
+    fn as_an_editor_on_windows_saves_it() {
+        let (_t, l) = lib();
+        let text = l.get("dev").unwrap().render().unwrap();
+        let there = Role::parse(&format!("\u{feff}{}", text.replace('\n', "\r\n"))).unwrap();
+        assert_eq!(there.render().unwrap(), text);
     }
     #[test]
     fn builtins_are_valid() {

@@ -981,7 +981,10 @@ mod tests {
             assert!(refusal(&yes, &[], &sh(bad)).is_some(), "every command has to be allowed as the rule has it: {bad}");
         }
         assert_eq!(bare("/usr/bin/zsh -lc 'rm -f \"a b\"'"), "rm -f \"a b\"");
-        assert_eq!(bare("bash -lc 'rm x'"), "bash -lc 'rm x'", "the agent's own words stay as they are");
+        // On Windows Codex names its shell without a folder, so there it cannot be told apart.
+        if cfg!(not(windows)) {
+            assert_eq!(bare("bash -lc 'rm x'"), "bash -lc 'rm x'", "the agent's own words stay as they are");
+        }
         assert!(refusal(&yes, &[], &Use::named("Edit", &json!({}))).is_some());
         assert!(refusal(&yes, &[], &Use::named("Read", &json!({}))).is_none());
         assert!(refusal(&yes, &[], &Use::named("mcp__db__drop", &json!({}))).is_some());

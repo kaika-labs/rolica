@@ -421,7 +421,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                 }
             };
             Ok(
-                json!({"url":format!("{}/view/{token}/{}", e.base_url.replace("127.0.0.1", crate::api::HOST), a.opt("path").unwrap_or("").split('/').map(crate::oauth::enc).collect::<Vec<_>>().join("/"))}),
+                json!({"url":format!("{}/view/{token}/{}", e.base_url.replace("127.0.0.1", &e.host), a.opt("path").unwrap_or("").split('/').map(crate::oauth::enc).collect::<Vec<_>>().join("/"))}),
             )
         }
         "mission.accept" => {

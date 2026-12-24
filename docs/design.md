@@ -72,7 +72,7 @@ Ba điều rút ra từ thử tải và thử CLI thật:
 | `Leader` | Trưởng nhóm có sẵn (một dự án) hoặc phiên bên ngoài | Lập kế hoạch, thêm việc, gửi review |
 | `Worker` | Một lượt chạy | Nộp báo cáo, trao đổi với đội, gọi MCP server được giao |
 
-Giao diện đăng nhập bằng liên kết dùng một lần, sau đó dùng cookie `HttpOnly; SameSite=Strict`. Máy chủ chỉ nghe trên 127.0.0.1 và kiểm tra `Host` cùng `Origin`.
+Giao diện đăng nhập bằng liên kết dùng một lần, sau đó dùng cookie `HttpOnly; SameSite=Strict`. Máy chủ chỉ nghe trên máy này và kiểm tra `Host` cùng `Origin`. Trang có tên máy riêng, `rolica.localhost`, để cookie không tới các máy chủ khác trên cùng máy. Chrome và Firefox tự hiểu tên này, còn Safari hỏi hệ điều hành; hệ nào không trả lời thì trang nằm ở `http://[::1]:4747`, cũng là một tên riêng.
 
 ## Giới hạn
 

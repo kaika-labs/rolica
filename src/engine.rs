@@ -65,7 +65,10 @@ pub struct Engine {
     pub roles: Library,
     /// What this machine enforces on agents.
     pub strength: Strength,
+    /// Where agents find this server.
     pub base_url: String,
+    /// The host name of the page, see `api::NAME`.
+    pub host: String,
     pub user_token: String,
     pub leader_token: String,
     wake: Notify,
@@ -134,7 +137,7 @@ pub fn overlap(a: &[String], b: &[String]) -> bool {
 }
 
 impl Engine {
-    pub fn new(cfg: Config, paths: Paths, base_url: String) -> Result<Arc<Self>> {
+    pub fn new(cfg: Config, paths: Paths, base_url: String, host: String) -> Result<Arc<Self>> {
         let db = Db::open(&paths.db())?;
         let token = |name: &str| -> Result<String> {
             let f = paths.token(name);
@@ -155,6 +158,7 @@ impl Engine {
             paths,
             db,
             base_url,
+            host,
             user_token,
             leader_token,
             wake: Notify::new(),

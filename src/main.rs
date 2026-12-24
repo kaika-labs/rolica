@@ -186,6 +186,12 @@ fn restore(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+/// Whether the system finds this machine under a name. A slow answer is as good as none.
+async fn knows(name: &str) -> bool {
+    let ask = tokio::time::timeout(std::time::Duration::from_secs(1), tokio::net::lookup_host((name, 80)));
+    ask.await.is_ok_and(|r| r.is_ok_and(|all| all.into_iter().all(|a| a.ip().is_loopback())))
+}
+
 #[tokio::main]
 async fn serve(paths: Paths) -> Result<()> {
     let cfg = Config::load(&paths)?;
@@ -197,8 +203,14 @@ async fn serve(paths: Paths) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port))
         .await
         .with_context(|| format!("cổng {} đang bận; đổi `port` trong config.toml", cfg.port))?;
-    let url = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
-    let e = engine::Engine::new(cfg, paths.clone(), url.clone())?;
+    let port = listener.local_addr()?.port();
+    let url = format!("http://127.0.0.1:{port}");
+    let mut second = None;
+    if !knows(api::NAME).await {
+        second = tokio::net::TcpListener::bind(("::1", port)).await.ok();
+    }
+    let host = if second.is_some() { api::NUMBER } else { api::NAME };
+    let e = engine::Engine::new(cfg, paths.clone(), url.clone(), host.into())?;
     git::use_program(os::which("git", &e.path()));
     // Half a download from a check that was cut short.
     let _ = std::fs::remove_dir_all(paths.data.join("check"));
@@ -215,7 +227,11 @@ async fn serve(paths: Paths) -> Result<()> {
         std::process::exit(0);
     };
     tokio::spawn(signals);
-    axum::serve(listener, api::router(e)).await?;
+    let app = api::router(e);
+    if let Some(l) = second {
+        tokio::spawn(axum::serve(l, app.clone()).into_future());
+    }
+    axum::serve(listener, app).await?;
     drop(lock);
     Ok(())
 }

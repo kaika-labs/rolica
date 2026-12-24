@@ -418,7 +418,7 @@ fn the_door_is_locked() {
     assert_eq!(status(&[("authorization", &auth), ("host", "evil.example")], "/api/state"), 403);
     assert_eq!(status(&[("authorization", &auth), ("origin", "http://evil.example")], "/api/state"), 403);
     let url = w.post("/api/ticket", json!({})).unwrap()["url"].as_str().unwrap().to_string();
-    let path = url.split_once(".localhost").unwrap().1.split_once('/').unwrap().1.to_string();
+    let path = url.splitn(4, '/').nth(3).unwrap().to_string();
     let no_follow: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).http_status_as_error(false).build().into();
     let r = no_follow.get(format!("{}/{path}", w.url)).call().unwrap();
     let cookie = r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();

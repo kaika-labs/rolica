@@ -1,7 +1,6 @@
 //! The commands of the terminal. All but a few are made from the list in `actions`.
 use crate::{
     actions::{ACTIONS, Action, K},
-    api,
     config::{Config, Paths},
     engine::Engine,
     os,
@@ -774,7 +773,7 @@ pub fn up(paths: &Paths, no_open: bool) -> Result<()> {
         return Ok(());
     }
     match os::open_page(url) {
-        Ok(()) => println!("Rolica đang chạy tại http://{}:{}", api::HOST, c.url.rsplit(':').next().unwrap_or("")),
+        Ok(()) => println!("Rolica đang chạy tại {}", url.split("/login").next().unwrap_or(url)),
         Err(_) => println!("Mở liên kết này trong trình duyệt:\n{url}"),
     }
     Ok(())
@@ -811,7 +810,7 @@ pub fn doctor(paths: &Paths) -> Result<()> {
     let v = match Client::connect(paths) {
         Some(c) => c.act("doctor.run", json!({}))?,
         None => {
-            let e = Engine::new(Config::load(paths)?, paths.clone(), String::new())?;
+            let e = Engine::new(Config::load(paths)?, paths.clone(), String::new(), String::new())?;
             tokio::runtime::Runtime::new()?.block_on(crate::actions::run(&e, "doctor.run", &json!({})))?
         }
     };
@@ -898,7 +897,7 @@ impl Client {
 /// Run the CLI's own sign-in, confined like an agent. Where the keyring is out of
 /// reach the CLI keeps its login in its own folder, and agents can use it there.
 pub fn login(paths: &Paths, cli: &str) -> Result<()> {
-    let e = Engine::new(Config::load(paths)?, paths.clone(), String::new())?;
+    let e = Engine::new(Config::load(paths)?, paths.clone(), String::new(), String::new())?;
     let Some(h) = e.cfg.harness.get(cli).filter(|h| !h.login_args.is_empty()) else {
         bail!("không có CLI tên {cli}; chọn: {}", e.cfg.harness.keys().cloned().collect::<Vec<_>>().join(", "));
     };
