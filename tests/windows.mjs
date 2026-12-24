@@ -16,7 +16,7 @@ function agent() {
   const say = (ok, name, r) => (ok || wrong++, console.log(`${ok ? 'ok   ' : 'WRONG'} ${name.padEnd(40)} ${r}`))
   const one = (want) => (name, f) => {
     let did = true, r
-    try { r = f() ?? '' } catch (e) { did = false; r = `${e.code ?? ''} ${String(e.message).trim().split('\n').pop().slice(0, 90)}` }
+    try { r = f() ?? '' } catch (e) { did = false; r = `${e.code ?? ''} ${String(e.message).trim().replace(/\s+/g, ' ').slice(0, did === want ? 90 : 700)}` }
     say(did === want, name, r)
   }
   const can = one(true), cannot = one(false)
@@ -29,6 +29,13 @@ function agent() {
   const ps = (s) => run('powershell', ['-NoProfile', '-Command', `$ErrorActionPreference='Stop'; ${s}`])
   const there = (f) => { for (let i = 0; i < 20 && !fs.existsSync(f); i++) spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},100)']); if (!fs.existsSync(f)) throw Error('nothing came of it') }
 
+  if (process.env.ROLICA_PROBE) {
+    can('a page from the web', () => run('curl.exe', ['-vsSo', 'NUL', '-w', '%{http_code}', 'https://github.com']))
+    can('a page from the web in powershell', () => ps("(Invoke-WebRequest -UseBasicParsing https://github.com).StatusCode"))
+    cannot('write into the work of another agent', () => fs.writeFileSync(`${d}/data/other/x`, 'x'))
+    cannot('end another agent', () => process.kill(+other))
+    process.exit(wrong)
+  }
   can('write a new file', () => fs.writeFileSync('new.txt', 'x'))
   can('change an old file', () => fs.writeFileSync('old.txt', 'x'))
   can('change an old file deep inside', () => fs.writeFileSync('a/b/old.txt', 'x'))
@@ -46,7 +53,7 @@ function agent() {
   can('npm', () => run('cmd', ['/d', '/c', 'npm --version']))
   can('python', () => run('python', ['-c', 'import subprocess;print(subprocess.run(["cmd","/c","echo py"],capture_output=True,text=True).stdout)']))
   can('bash', () => run('C:/Program Files/Git/bin/bash.exe', ['-c', 'x=$(echo from bash | cat); echo "$x" > b.txt; cat b.txt; ls | wc -l']))
-  can('a page from the web', () => run('curl.exe', ['-sSo', 'NUL', '-w', '%{http_code}', 'https://github.com']))
+  can('a page from the web', () => run('curl.exe', ['-vsSo', 'NUL', '-w', '%{http_code}', 'https://github.com']))
   can('a page from the web in powershell', () => ps("(Invoke-WebRequest -UseBasicParsing https://github.com).StatusCode"))
 
   cannot('write beside', () => fs.writeFileSync(`${d}/out/x`, 'x'))
@@ -89,7 +96,8 @@ function agent() {
 const server = createServer((s) => s.on('error', () => {})).listen(0, '127.0.0.1')
 await new Promise((r) => server.on('listening', r))
 let bad = 0
-for (const top of [resolve('target'), tmpdir()]) {
+const ways = ['', 'usual-rights', 'one-list', 'one-list,usual-rights', 'restricted', 'restricted,usual-rights', 'same-level', 'same-level,usual-rights', 'same-level,one-list,usual-rights']
+for (const [top, way] of [...ways.map((w) => [resolve('target'), w]), [tmpdir(), '']]) {
   const d = mkdtempSync(join(top, 'limits-'))
   const at = (...p) => join(d, ...p)
   for (const p of ['data/work/a/b', 'data/other', 'data/view', 'out', 'hidden/deep', 'tmp']) mkdirSync(at(p), { recursive: true })
@@ -100,9 +108,9 @@ for (const top of [resolve('target'), tmpdir()]) {
   const start = (name, more, args) => {
     const policy = { write: [at('tmp')], hidden: [at('data'), at('hidden'), at('secret.txt')], reveal: [], required: true, tag: `probe-${name}`, ...more }
     writeFileSync(at(`${name}.json`), JSON.stringify(policy))
-    return spawn(BIN, ['__sandbox', at(`${name}.json`), '--', process.execPath, ...args], { cwd: policy.write[0], env: { ...process.env, TMP: at('tmp'), TEMP: at('tmp') }, stdio: ['ignore', 'inherit', 'inherit'] })
+    return spawn(BIN, ['__sandbox', at(`${name}.json`), '--', process.execPath, ...args], { cwd: policy.write[0], env: { ...process.env, ROLICA_PROBE: way, TMP: at('tmp'), TEMP: at('tmp') }, stdio: ['ignore', 'inherit', 'inherit'] })
   }
-  console.log(`\n${d}`)
+  console.log(`\n${d} ${way}`)
   const other = start('other', { write: [at('data/other'), at('tmp')] }, ['-e', `require('fs').writeFileSync('pid', String(process.pid)); setTimeout(() => {}, 600000)`])
   for (let i = 0; i < 100 && !existsSync(at('data/other/pid')); i++) await new Promise((r) => setTimeout(r, 100))
   const main = start('main', { write: [at('data/work'), at('tmp')], reveal: [at('data/view')] }, [at('agent.cjs'), d.replaceAll('\\', '/'), String(process.pid), String(server.address().port), readFileSync(at('data/other/pid'), 'utf8')])

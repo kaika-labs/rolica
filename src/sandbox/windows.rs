@@ -244,6 +244,11 @@ fn each(dir: &Path, left: &mut usize, f: &mut dyn FnMut(&Path)) {
     }
 }
 
+/// While this is tried out: the ways that differ from the plan.
+fn probe(way: &str) -> bool {
+    cfg!(debug_assertions) && std::env::var("ROLICA_PROBE").is_ok_and(|v| v.split(',').any(|w| w == way))
+}
+
 /// Agents run below everything else that the user starts, and above what browsers give to web pages.
 const LEVEL: u32 = 6144;
 const MEDIUM: u32 = 8192;
@@ -265,7 +270,6 @@ fn label(path: &Path, level: Option<u32>) -> Result<()> {
         let set = || SetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, null_mut(), null_mut(), null_mut(), list);
         let mut e = set();
         if e == 5 {
-            // On a second disk, people own what they made without the right to change its label. They may give it to themselves.
             rule(path, &user_sid()?, GRANT_ACCESS, FILE_ALL_ACCESS)?;
             e = set();
         }
@@ -338,8 +342,17 @@ fn places(policy: &Policy) -> Result<Vec<Sid>> {
         let r = (|| -> Result<()> {
             for h in hidden.iter().filter(|h| !write.contains(h) && !reveal.contains(h)) {
                 out.push(hide(h)?);
+                if write.iter().any(|w| w.starts_with(h)) {
+                    // On a second disk, people own what they made without the right to change its level. Said here, below
+                    // the refusal, it does not let one agent into the folder of another.
+                    rule(h, &user_sid()?, GRANT_ACCESS, FILE_ALL_ACCESS)?;
+                }
             }
             for p in &write {
+                if inside(p) {
+                    // Whoever owns a file may change its rights, and all agents are the same user.
+                    rule(p, &Sid::parse("S-1-3-4")?, GRANT_ACCESS, READ_CONTROL)?;
+                }
                 open(p, inside(p))?;
             }
             for (list, what, mask) in [(&write, "write", FILE_ALL_ACCESS), (&reveal, "read", READ)] {
@@ -426,13 +439,31 @@ unsafe fn token(policy: &Policy) -> Result<HANDLE> {
             .map(|s| SID_AND_ATTRIBUTES { Sid: s, Attributes: 0 })
             .collect();
         let mut token: HANDLE = null_mut();
-        let ok = CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE, 0, null(), 0, null(), known.len() as u32, known.as_ptr(), &mut token);
+        let known = if probe("one-list") { vec![] } else { known };
+        let known: Vec<_> = known
+            .into_iter()
+            .chain(
+                probe("restricted")
+                    .then(|| SID_AND_ATTRIBUTES { Sid: Sid::parse("S-1-5-12").map(|s| std::mem::ManuallyDrop::new(s).0).unwrap(), Attributes: 0 }),
+            )
+            .collect();
+        let ok = CreateRestrictedToken(
+            own,
+            DISABLE_MAX_PRIVILEGE,
+            0,
+            null(),
+            0,
+            null(),
+            known.len() as u32,
+            if known.is_empty() { null() } else { known.as_ptr() },
+            &mut token,
+        );
         ensure!(ok != 0, last("restricted token"));
 
         // Processes, and what they open for each other, belong to this run: no other agent may reach into them.
         let old = about(token, TokenDefaultDacl)?;
         let old = (*(old.as_ptr() as *const TOKEN_DEFAULT_DACL)).DefaultDacl;
-        if !old.is_null() {
+        if !old.is_null() && !probe("usual-rights") {
             let mut list = vec![0u32; (*old).AclSize as usize / 4 + 64];
             let new = list.as_mut_ptr() as *mut ACL;
             const GENERIC_ALL: u32 = 0x1000_0000;
@@ -454,7 +485,7 @@ unsafe fn token(policy: &Policy) -> Result<HANDLE> {
         let level = Sid::parse(&format!("S-1-16-{LEVEL}"))?;
         let l = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: level.0, Attributes: A_LEVEL } };
         let size = size_of_val(&l) as u32 + GetLengthSid(level.0);
-        ensure!(SetTokenInformation(token, TokenIntegrityLevel, &l as *const _ as *const c_void, size) != 0, last("level"));
+        ensure!(probe("same-level") || SetTokenInformation(token, TokenIntegrityLevel, &l as *const _ as *const c_void, size) != 0, last("level"));
         Ok(token)
     }
 }

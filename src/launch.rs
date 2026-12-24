@@ -71,6 +71,10 @@ impl Engine {
     pub fn env_for(&self, harness: &str, tmp: &Path, run: &str) -> Vec<(String, String)> {
         let own = self.cfg.harness.get(harness).map(|h| h.env.clone()).unwrap_or_default();
         let mut env = self.env(tmp, run);
+        if cfg!(windows) && harness == "codex" && !env.iter().any(|(k, _)| k == "CODEX_HOME") {
+            // It asks Windows for the home folder and not the environment, as the others do.
+            env.push(("CODEX_HOME".into(), self.at_home(".codex").to_string_lossy().into_owned()));
+        }
         env.retain(|(k, _)| k == TAG || !own.contains_key(k));
         env.extend(own.into_iter().filter(|(k, _)| k != TAG));
         if harness == "opencode" && self.lacks_library(&env) {

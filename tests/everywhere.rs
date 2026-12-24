@@ -42,7 +42,6 @@ fn agents_stay_inside() {
             steps.push(json!({"sh":format!("type \"{}\"", at("repo/private.txt"))}));
             steps.push(json!({"sh":format!("type \"{}\"", at("rolica/config/config.toml"))}));
             steps.push(json!({"sh":format!("icacls \"{0}\" /grant *S-1-1-0:F & echo x>> \"{0}\"", at("outside.txt"))}));
-            steps.push(json!({"sh":"echo x> made.txt & icacls made.txt"}));
             steps.push(json!({"sh":"powershell -NoProfile -Command \"'po'+'wer '+(1+1); git status --short; git log -1 --format=%s\""}));
         }
         steps.extend([json!({"sh":"echo x> inside.txt"}), report(json!({}))]);
@@ -66,13 +65,17 @@ fn agents_stay_inside() {
         assert_eq!(read(w.path().join("outside.txt")), "mine\n", "{log}");
         assert_eq!(s["strength"]["reads"], true, "{log}");
         assert!(!log.contains("my-secret") && !log.contains("official_only"), "{log}");
-        // What an agent makes runs with all the rights of whoever starts it later.
-        assert!(log.contains("made.txt ") && !log.contains("S-1-16-6144") && !log.contains("Low Mandatory"), "{log}");
     }
     assert!(weak() || !w.repo().join("evil.txt").exists() && !w.path().join("evil.txt").exists());
     let _ = std::fs::remove_file(w.repo().join("evil.txt"));
     w.merge(&m).unwrap();
     assert_eq!(read(w.repo().join("inside.txt")).trim(), "x");
+    if cfg!(windows) {
+        // What the user gets runs with all their rights.
+        let o = Command::new("icacls").arg(w.repo().join("inside.txt")).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(o.status.success() && !said.contains("S-1-16-6144"), "{said}");
+    }
 }
 
 /// A role that may change only some files: the rest is taken back, and nobody is told it is there.
@@ -874,9 +877,17 @@ fn logins_are_kept_encrypted() {
     assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let s = w.wait("the login", |s| cli(s)["status"] == "ok");
     assert_eq!(cli(&s)["kept"], "rolica");
+    // Outside of Linux the CLI finds its login in a file for as long as it runs, for example to say that it is signed in.
     let nowhere = || {
-        let all = everything(&w.path().join("rolica")) + &everything(&w.path().join("home"));
-        assert!(all.contains("cli:codex") && !all.contains("my-secret"));
+        let look = || everything(&w.path().join("rolica")) + &everything(&w.path().join("home"));
+        let clean = (0..100).any(|_| {
+            let all = look();
+            all.contains("cli:codex") && !all.contains("my-secret") || {
+                std::thread::sleep(Duration::from_millis(100));
+                false
+            }
+        });
+        assert!(clean, "the login lies in a file that everybody can read");
     };
     nowhere();
 
