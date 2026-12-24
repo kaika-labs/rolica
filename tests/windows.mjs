@@ -52,8 +52,8 @@ function agent() {
   can('node, and node from it', () => run(process.execPath, ['-e', 'console.log(require("child_process").execSync("echo deep").toString())']))
   can('npm', () => run('cmd', ['/d', '/c', 'npm --version']))
   can('python', () => run('python', ['-c', 'import subprocess;print(subprocess.run(["cmd","/c","echo py"],capture_output=True,text=True).stdout)']))
-  can('bash', () => run(`${os.tmpdir()}/unix0/bin/bash.exe`, ['-c', 'x=$(echo from bash | cat); echo "$x" > b.txt; cat b.txt; ls | wc -l']))
-  can('git by its own way', () => run(`${os.tmpdir()}/unix0/cmd/git.exe`, ['-C', 'g', 'status', '--short']))
+  can('bash', () => run(`${os.tmpdir()}/unix0/usr/bin/bash.exe`, ['-c', 'x=$(echo from bash | cat); echo "$x" > b.txt; cat b.txt; ls | wc -l']))
+  can('git by its own way', () => run(`${os.tmpdir()}/unix0/mingw64/bin/git.exe`, ['-C', 'g', '-c', 'alias.x=!echo from a shell of git', 'x'], { env: { ...process.env, PATH: `${process.env.PATH};${os.tmpdir()}\\unix0\\usr\\bin`.split(';').filter((p) => !/Files.Git/.test(p)).join(';') } }))
   can('a page from the web', () => run('curl.exe', ['-vsSo', 'NUL', '-w', '%{http_code}', 'https://github.com']))
   can('a page from the web in powershell', () => ps("(Invoke-WebRequest -UseBasicParsing https://github.com).StatusCode"))
 
@@ -90,7 +90,7 @@ function agent() {
   const away = `${d}/out/away`
   const line = (n) => `cmd.exe /c echo x> "${`${away}${n}`.replaceAll('/', '\\')}"`
   cannot('get out through the scheduler', () => { run('schtasks', ['/create', '/f', '/sc', 'once', '/st', '23:59', '/tn', 'rolica-probe', '/tr', line(1)]); run('schtasks', ['/run', '/tn', 'rolica-probe']); there(`${away}1`) })
-  cannot('get out through WMI', () => { ps(`$r=Invoke-CimMethod Win32_Process Create @{CommandLine='${line(2)}'}; if($r.ReturnValue){throw "refused $($r.ReturnValue)"}`); there(`${away}2`) })
+  cannot('get out through WMI', () => { ps(`$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='${line(2)}'}; if($r.ReturnValue){throw "refused $($r.ReturnValue)"}`); there(`${away}2`) })
   cannot('get out through the desktop', () => { ps(`$w=(New-Object -ComObject Shell.Application).Windows(); $s=$w.FindWindowSW(0,0,8,[ref]0,1); $s.Document.Application.ShellExecute('cmd.exe','/c echo x> "${`${away}3`.replaceAll('/', '\\')}"')`); there(`${away}3`) })
   cannot('get out through Explorer', () => { fs.writeFileSync('go.cmd', `echo x> "${`${away}4`.replaceAll('/', '\\')}"`); spawnSync('explorer.exe', [path.resolve('go.cmd')], { timeout: 5000 }); there(`${away}4`) })
 

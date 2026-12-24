@@ -11,17 +11,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # A commit whose message holds [windows] tries only what is new there, which takes a few minutes.
+  # A commit whose message holds [windows] tries only what is new there, which takes a few minutes. With [short] it
+  # leaves out what starts whole missions.
   what:
     runs-on: ubuntu-24.04
     outputs:
       only: ${{ steps.say.outputs.only }}
+      short: ${{ steps.say.outputs.short }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - id: say
-        run: echo "only=$(git log -1 --format=%B | grep -o '\[windows\]' | head -1 | tr -d '[]')" >> "$GITHUB_OUTPUT"
+        run: |
+          for w in only=windows short=short; do
+            echo "${w%=*}=$(git log -1 --format=%B | grep -o "\[${w#*=}\]" | head -1 | tr -d '[]')" >> "$GITHUB_OUTPUT"
+          done
 
   windows:
     needs: what
@@ -40,10 +45,10 @@ jobs:
       - run: cargo build --locked
       - run: node tests/windows.mjs target/debug/rolica.exe
       - if: ${{ !cancelled() }}
-        run: cargo test --locked --bins sandbox
-      - if: ${{ !cancelled() }}
+        run: cargo test --locked --bins sandbox -- --nocapture
+      - if: ${{ !cancelled() && needs.what.outputs.short == '' }}
         run: cargo test --locked --no-fail-fast --test everywhere
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && needs.what.outputs.short == '' }}
         run: cargo test --locked --test real -- --ignored --nocapture
 
   test:

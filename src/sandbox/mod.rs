@@ -40,6 +40,9 @@ pub struct Policy {
     /// Places in there that are the same for all agents, and whether they may write to them.
     #[serde(default)]
     pub common: Vec<(PathBuf, bool)>,
+    /// Folders of the user in `write` that nobody gives back when the work is done.
+    #[serde(default)]
+    pub kept: Vec<PathBuf>,
     /// Refuse to start when the system cannot enforce this.
     pub required: bool,
     /// Marks the process tree, so that all of it can be ended.
@@ -126,6 +129,7 @@ fn attempt(home: &Path, dir: &Path) -> Result<Strength> {
         reveal: vec![],
         home: home.into(),
         common: vec![],
+        kept: vec![],
         required: true,
         tag: format!("limits-{}", std::process::id()),
         other_way: false,

@@ -140,32 +140,62 @@ pub fn has_developer_tools() -> bool {
 
 /// A junction needs no special right, unlike a symbolic link.
 pub fn link_dir(src: &Path, dst: &Path) -> Result<()> {
+    // It takes a slash for the start of an option.
+    let [src, dst] = [src, dst].map(|p| p.to_string_lossy().replace('/', "\\"));
     let o = Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(dst).arg(src).creation_flags(CREATE_NO_WINDOW).output()?;
     ensure!(o.status.success(), "mklink: {}", String::from_utf8_lossy(&o.stderr));
     Ok(())
 }
 /// The programs of Git for Windows, MSYS2 and Cygwin share a place in memory, named after the folder they lie in. Agents
 /// do not get into the one that a shell of the user made, and then theirs would not even start. So each agent goes to
-/// these folders by a way of its own, in `tmp`. Returns its PATH, and where its Bash is.
-pub fn apart(path: &str, tmp: &Path) -> (String, Option<PathBuf>) {
+/// these folders by a way of its own, in `tmp`. Returns its PATH, and what else its Bash wants to know.
+///
+/// The programs in `cmd` and `bin` of Git only start others, and by the usual way; those are named here directly. The
+/// small Unix programs come last, as `find` and `sort` mean something else on Windows.
+pub fn apart(path: &str, tmp: &Path) -> (String, Vec<(&'static str, String)>) {
     let mut ways: Vec<(PathBuf, PathBuf)> = vec![];
-    let mut dirs: Vec<PathBuf> = vec![];
+    let (mut dirs, mut last): (Vec<PathBuf>, Vec<PathBuf>) = (vec![], vec![]);
+    let mut more = vec![];
     for d in std::env::split_paths(path) {
         let shares = |r: &&Path| r.join("usr/bin/msys-2.0.dll").is_file() || r.join("bin/cygwin1.dll").is_file();
         let Some(root) = d.ancestors().take(4).find(shares) else {
             dirs.push(d);
             continue;
         };
-        if !ways.iter().any(|w| w.0 == root) {
-            let way = tmp.join(format!("unix{}", ways.len()));
-            let there = way.exists() || link_dir(root, &way).is_ok();
-            ways.push((root.into(), if there { way } else { root.into() }));
+        let rest = d.strip_prefix(root).unwrap();
+        let mut way = ways.iter().find(|w| w.0 == root).map(|w| w.1.clone());
+        if way.is_none() {
+            let new = tmp.join(format!("unix{}", ways.len()));
+            if new.exists() || link_dir(root, &new).is_ok() {
+                ways.push((root.into(), new.clone()));
+                way = Some(new);
+            }
         }
-        let way = &ways.iter().find(|w| w.0 == root).unwrap().1;
-        dirs.push(way.join(d.strip_prefix(root).unwrap()));
+        let Some(way) = way else {
+            dirs.push(d);
+            continue;
+        };
+        let native = ["mingw64", "clangarm64", "mingw32"].into_iter().find(|m| root.join(m).join("bin").join("git.exe").is_file());
+        let starts = rest.as_os_str().eq_ignore_ascii_case("cmd") || rest.as_os_str().eq_ignore_ascii_case("bin");
+        let (Some(native), true) = (native, starts) else {
+            dirs.push(way.join(rest));
+            continue;
+        };
+        dirs.push(way.join(native).join("bin"));
+        let unix = way.join("usr").join("bin");
+        let bash = unix.join("bash.exe");
+        if more.is_empty() && bash.is_file() {
+            more.push(("MSYSTEM", native.to_uppercase()));
+            more.extend(["CLAUDE_CODE_GIT_BASH_PATH", "OPENCODE_GIT_BASH_PATH"].map(|k| (k, bash.to_string_lossy().into_owned())));
+        }
+        last.push(unix);
     }
-    let bash = ways.iter().map(|w| w.1.join("bin").join("bash.exe")).find(|b| b.is_file());
-    (std::env::join_paths(dirs).map_or(path.into(), |p| p.to_string_lossy().into_owned()), bash)
+    for d in last {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    (std::env::join_paths(dirs).map_or(path.into(), |p| p.to_string_lossy().into_owned()), more)
 }
 pub fn link_program(src: &Path, dst: &Path) -> Result<()> {
     let _ = std::fs::remove_file(dst);

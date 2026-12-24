@@ -279,14 +279,19 @@ fn say(path: &Path, text: &str) -> Result<()> {
         // On a second disk, people own what they made without the right to change its level. They may give it to themselves.
         let r = Rights::of(path)?;
         if !r.open {
-            let own: String = r.own().cloned().collect();
-            say(path, &format!("D:{}{own}(A;OICI;FA;;;{})", if r.alone { "P" } else { "" }, me()?.user))?;
+            allow(path, &r, &me()?.user)?;
             e = set();
         }
     }
     // Disks without rights, such as a memory stick, refuse nothing to anybody.
     ensure!(matches!(e, 0 | 1 | 50), "rights of {}: error {e}", path.display());
     Ok(())
+}
+
+/// The user may do everything in `path`, in addition to what is said there.
+fn allow(path: &Path, r: &Rights, user: &str) -> Result<()> {
+    let own: String = r.own().cloned().collect();
+    say(path, &format!("D:{}{own}(A;OICI;FA;;;{user})", if r.alone { "P" } else { "" }))
 }
 
 /// Everything below a folder, but not what is only linked there, nor what is in a folder for which `f` says no.
@@ -339,14 +344,19 @@ fn hide(path: &Path, open: &[&PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// Open a folder of the user for writing. A program with a lower level than usual would run with fewer rights for the
-/// user, too, so those that are there already keep theirs.
-fn lend(path: &Path) -> Result<()> {
-    if Rights::of(path)?.lowered() {
+/// Open a folder of the user for writing. A program on a lower level would run with fewer rights for the user, too; in
+/// folders that stay open, those that are there already keep theirs, and agents cannot change them.
+fn lend(path: &Path, kept: bool, me: &Me) -> Result<()> {
+    let r = Rights::of(path)?;
+    if me.groups.iter().any(|g| g == ADMINISTRATORS[0]) && !r.open && !r.who.iter().any(|e| e.ends_with(&format!(";FA;;;{})", me.user))) {
+        // Started as an administrator, Rolica sees folders that are open to nobody else, and no agent is one.
+        allow(path, &r, &me.user)?;
+    }
+    if r.lowered() {
         return Ok(());
     }
     say(path, LOWERED)?;
-    if path.is_dir() {
+    if kept && path.is_dir() {
         each(path, &mut 200_000, &mut |p| {
             let ends = |e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
             if ["exe", "com", "scr"].iter().any(|e| ends(e)) {
@@ -613,7 +623,7 @@ fn places(policy: &Policy, stay: bool) -> Result<Mark> {
         if p.starts_with(&home) {
             book.write(p, &user)?;
         } else if *w {
-            lend(p)?;
+            lend(p, policy.kept.iter().any(|k| crate::os::real(k).is_ok_and(|k| k == *p)), &me)?;
         } else if Rights::of(p)?.hidden() {
             say(p, READABLE)?;
         }
@@ -785,13 +795,34 @@ mod tests {
             std::fs::write(t.join(f), "x").unwrap();
         }
         crate::os::link_dir(&t.join("link"), &t.join("lent/link")).unwrap();
-        lend(&t.join("lent")).unwrap();
+        let me = me().unwrap();
+        lend(&t.join("lent"), true, &me).unwrap();
         std::fs::write(t.join("lent/in/new"), "x").unwrap();
         assert!(level("lent/in/f").lowered() && level("lent/in/new").lowered());
         assert!(!level("lent/tool.exe").lowered() && !level("link/f").lowered() && !level("link").lowered());
         take_back(&t.join("lent"));
         assert!(!level("lent").lowered() && !level("lent/in/f").lowered() && level("lent/in/new").level.is_empty(), "{:?}", level("lent/in/new"));
 
+        for (n, outer, inner) in [
+            ("io", "S:(ML;OICIIO;NWNRNX;;;ME)", ""),
+            ("both", "S:(ML;OICIIO;NWNRNX;;;ME)", "S:(ML;OICIIO;NWNRNX;;;ME)"),
+            ("turned", "S:(ML;OICIIO;NWNRNX;;;ME)(ML;;NW;;;ME)", "S:(ML;OICIIO;NWNRNX;;;ME)(ML;;NW;;;ME)"),
+            ("in hidden", HIDDEN, "S:(ML;OICIIO;NWNRNX;;;ME)"),
+            ("plain in hidden", HIDDEN, "S:(ML;;NW;;;ME)"),
+        ] {
+            let at = t.join(n);
+            std::fs::create_dir_all(at.join("a/b")).unwrap();
+            std::fs::write(at.join("a/f"), "x").unwrap();
+            println!("== {n}: {:?}", say(&at, outer));
+            if !inner.is_empty() {
+                println!("inner: {:?}", say(&at.join("a"), inner));
+            }
+            std::fs::write(at.join("a/new"), "x").unwrap();
+            std::fs::write(at.join("new"), "x").unwrap();
+            for p in ["", "new", "a", "a/f", "a/new", "a/b"] {
+                println!("{p:6} {:?}", Rights::of(&at.join(p)).unwrap().level);
+            }
+        }
         let open = t.join("shut/a/open");
         hide(&t.join("shut"), &[&open]).unwrap();
         say(&open, READABLE).unwrap();
@@ -810,7 +841,6 @@ mod tests {
         take_back(&open);
         assert!(level("shut/a/open/in/f").hidden());
 
-        let me = me().unwrap();
         let signs = vec!["S-1-2-0".to_string(), "S-1-2-1".to_string()];
         let text = format!("D:(XA;OICI;FA;;;{};{})(A;OICI;RC;;;OW){LOWERED}", me.user, only(&signs, 1));
         for p in ["lent", "lent/in/f"] {

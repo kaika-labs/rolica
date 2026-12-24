@@ -102,6 +102,7 @@ impl Engine {
                 pol.hidden.push(at);
             } else {
                 std::fs::create_dir_all(&at)?;
+                pol.kept.push(at.clone());
                 pol.write.push(at);
             }
         }
@@ -523,11 +524,9 @@ impl Engine {
         env.insert("PATH".into(), self.path());
         #[cfg(windows)]
         {
-            let (path, bash) = os::apart(&self.path(), tmp);
+            let (path, more) = os::apart(&self.path(), tmp);
             env.insert("PATH".into(), path);
-            for k in bash.iter().flat_map(|_| ["CLAUDE_CODE_GIT_BASH_PATH", "OPENCODE_GIT_BASH_PATH"]) {
-                env.insert(k.into(), bash.as_ref().unwrap().to_string_lossy().into_owned());
-            }
+            env.extend(more.into_iter().map(|(k, v)| (k.to_string(), v)));
             // No agent is an administrator, to whom belongs what Rolica makes when it was started as one.
             let n = env.get("GIT_CONFIG_COUNT").and_then(|n| n.parse().ok()).unwrap_or(0);
             env.insert(format!("GIT_CONFIG_KEY_{n}"), "safe.directory".into());
