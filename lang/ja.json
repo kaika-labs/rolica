@@ -753,6 +753,7 @@
  "The maker's own choice": "メーカーのデフォルト設定",
  "The members have not needed to talk to each other yet.": "メンバー同士でやり取りする必要はまだありません。",
  "The missions": "ミッション一覧",
+ "The notes about the project were not updated this time. {0} The result of the mission is not affected.": "今回、プロジェクトに関するメモは更新されませんでした。{0} ミッションの結果に影響はありません。",
  "The outside leader has gone quiet, so Rolica's own leader takes over.": "外部リーダーからの応答がなくなったため、Rolica自身のリーダーが引き継ぎます。",
  "The page is busy or refused (code {0}). Please try again in a few minutes.": "ページが混雑しているか拒否されました（コード {0}）。数分後にもう一度お試しください。",
  "The path, your personal folder if left out": "パス（省略時は個人フォルダー）",

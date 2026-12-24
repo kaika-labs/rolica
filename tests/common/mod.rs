@@ -133,6 +133,11 @@ impl World {
             // Rolica makes a copy of Git for the agents on Windows, which takes too long to do it for each test.
             c.env("ROLICA_SHARED_GIT", "1");
         }
+        // Where a CLI looks for its settings and which account it uses may be set on this computer, too.
+        let theirs = ["XDG_", "CLAUDE", "ANTHROPIC_", "CODEX_", "OPENAI_", "OPENCODE", "COPILOT_"];
+        for (k, _) in std::env::vars_os().filter(|(k, _)| k != "XDG_RUNTIME_DIR" && theirs.iter().any(|t| k.to_string_lossy().starts_with(t))) {
+            c.env_remove(k);
+        }
         let c = c
             .arg("serve")
             .env("ROLICA_HOME", d.join("rolica"))

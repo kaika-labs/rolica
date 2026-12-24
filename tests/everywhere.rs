@@ -932,3 +932,23 @@ fn work_after_the_report_is_cut_short() {
     assert_eq!(World::runs(&s, "one")[0]["status"], "completed");
     assert_eq!(World::runs(&s, "one").len(), 1);
 }
+
+/// Notes about the project are for later missions. When nobody manages to write them, the result does not wait.
+#[test]
+fn notes_do_not_hold_up_the_result() {
+    let mut rules = leader(json!([task("one", "dev", &[], &[]), task("check", "verifier", &["one"], &[])]));
+    let learned = json!({"learnings":[{"note":"The bell rings at noon.","evidence":"bell.txt, line 1","files":["bell.txt"]}]});
+    rules.extend([
+        json!({"match":"KEY=one","steps":[{"write":["bell.txt","ding"]}, report(learned)]}),
+        json!({"match":"KEY=check","steps":[pass()]}),
+        json!({"match":"Update the project context","steps":[report(json!({"status":"blocked","summary":"This cannot be done."}))]}),
+    ]);
+    let w = World::new(vec![rules], "");
+    w.begin();
+    let m = w.review();
+    let s = w.get("/api/state");
+    assert_eq!(World::task(&s, "context-1")["status"], "cancelled");
+    let said = |t: &str| s["message"].as_array().unwrap().iter().any(|m| m["text"].as_str().unwrap().contains(t));
+    assert!(said("ngữ cảnh dự án chưa được cập nhật") && !said("It is blocked."), "{}", s["message"]);
+    w.merge(&m).unwrap();
+}

@@ -753,6 +753,7 @@
  "The maker's own choice": "厂商默认选择",
  "The members have not needed to talk to each other yet.": "成员之间暂时还不需要交流。",
  "The missions": "任务列表",
+ "The notes about the project were not updated this time. {0} The result of the mission is not affected.": "这次没有更新项目说明。{0} 任务结果不受影响。",
  "The outside leader has gone quiet, so Rolica's own leader takes over.": "外部组长无响应，由 Rolica 自己的组长接管。",
  "The page is busy or refused (code {0}). Please try again in a few minutes.": "页面繁忙或拒绝访问（代码 {0}）。请几分钟后再试。",
  "The path, your personal folder if left out": "路径，留空则为个人文件夹",

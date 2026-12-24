@@ -1318,6 +1318,21 @@ impl Engine {
 
     /// Hand a task to the leader, who is told `why`; the user reads `said`.
     pub fn block(&self, t: &Task, why: &str, said: &str) -> Result<()> {
+        if t.role == crate::mission::KEEPER {
+            // What the user asked for is done by then, and does not wait for notes.
+            let left = self.unless_cancelled(&t.id, |t| {
+                t.status = TaskStatus::Cancelled;
+                t.waiting = clip(said, 600);
+                t.reason = clip(why, 1200);
+                t.finished = Some(now());
+            })?;
+            if left.is_some() {
+                let text = tr!("The notes about the project were not updated this time. {0} The result of the mission is not affected.", said);
+                self.say(&t.project, &t.mission, "system", "notice", &text, Value::Null)?;
+                self.poke();
+            }
+            return Ok(());
+        }
         let blocked = self.unless_cancelled(&t.id, |t| {
             t.status = TaskStatus::Blocked;
             t.waiting = clip(said, 600);

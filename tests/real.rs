@@ -104,9 +104,11 @@ fn the_real_programs_work() {
             let ok =
                 hidden && runs.len() == 1 && runs[0]["harness"] == *c && runs[0]["status"] == "completed" && log.contains(&format!("made-by-{c}"));
             let ok = ok && w.diff(&id).contains(&format!("+made-by-{c}"));
+            // Said by the scripted model, and not by one that the program found elsewhere.
+            let ok = ok && World::task(&s, c)["report"]["summary"] == format!("Made the file for {c} and looked at it.");
             println!("{c}: {}", if ok { "ok" } else { "FAILED" });
             if !ok {
-                println!("{runs:?}\n{log}\n");
+                println!("{runs:?}\n{}\n{log}\n", World::task(&s, c)["report"]);
                 wrong.push(*c);
             }
         }
