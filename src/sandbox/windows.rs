@@ -92,7 +92,7 @@ fn other_session() -> Result<u32> {
             wide(line).as_mut_ptr(),
             CREATE_UNICODE_ENVIRONMENT,
             env.as_ptr() as *const c_void,
-            null(),
+            wide(std::env::current_dir()?).as_ptr(),
             &si,
             &mut pi,
         );

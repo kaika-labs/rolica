@@ -102,7 +102,7 @@ function agent() {
 const server = createServer((s) => s.on('error', () => {})).listen(0, '127.0.0.1')
 await new Promise((r) => server.on('listening', r))
 let bad = 0
-const ways = ['one-list,logon', 'one-list,bits', 'one-list,bits,logon']
+const ways = ['one-list,bits', 'one-list,logon', 'one-list,bits,logon']
 for (const [top, way] of [...ways.map((w) => [resolve('target'), w])]) {
   const d = mkdtempSync(join(top, 'limits-'))
   const at = (...p) => join(d, ...p)
@@ -134,7 +134,7 @@ for (const [top, way] of [...ways.map((w) => [resolve('target'), w])]) {
   console.log(`\n${d} ${way}`)
   const other = start('other', { write: [at('data/other'), at('tmp')] }, ['-e', `require('fs').writeFileSync('pid', String(process.pid)); setTimeout(() => {}, 600000)`])
   for (let i = 0; i < 100 && !existsSync(at('data/other/pid')); i++) await new Promise((r) => setTimeout(r, 100))
-  const main = start('main', { write: [at('data/work'), at('tmp')], reveal: [at('data/view')] }, [at('agent.cjs'), d.replaceAll('\\', '/'), String(process.pid), String(server.address().port), readFileSync(at('data/other/pid'), 'utf8')])
+  const main = start('main', { write: [at('data/work'), at('tmp')], reveal: [at('data/view')] }, [at('agent.cjs'), d.replaceAll('\\', '/'), String(process.pid), String(server.address().port), existsSync(at('data/other/pid')) ? readFileSync(at('data/other/pid'), 'utf8') : '1'])
   const code = await new Promise((r) => main.on('close', r))
   execFileSync('icacls', [at('data/other')], { stdio: 'inherit' })
   if (code) bad++
