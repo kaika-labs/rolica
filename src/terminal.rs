@@ -1044,9 +1044,10 @@ pub fn login(paths: &Paths, cli: &str) -> Result<()> {
         e.logins.vault.start_over()?;
     }
     // The user finishes it, however long that takes, and what comes of it goes into the vault at the end.
-    let Confined { command, seat } = e.confined_as(cli, &h.login_args, true)?;
+    let Confined { command, seat } = e.sign_in(cli)?;
     let ok = command.into_std().status().with_context(|| tr!("running {0}", h.command))?.success();
-    let kept = seat.is_some();
+    // On the other systems it may have used the system's own store.
+    let kept = seat.is_some() && cfg!(target_os = "linux");
     drop(seat);
     ensure!(!ok || !kept || e.logins.has(cli) || cli == "opencode", tr!("{0} did not leave a login where Rolica looks for it", cli));
     if !ok {

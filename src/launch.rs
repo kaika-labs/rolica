@@ -101,6 +101,7 @@ impl Engine {
                 pol.write.push(at);
             }
         }
+        pol.hidden.extend(seat.and_then(Seat::without).map(PathBuf::from));
         for d in seat.into_iter().flat_map(Seat::folders) {
             pol.reveal.push(d.clone());
             pol.write.push(d);
@@ -108,13 +109,42 @@ impl Engine {
         Ok(())
     }
 
+    /// The CLI's own way to sign in, for the user at the keyboard. No agent has a word in it, so it is not confined:
+    /// it may open the browser.
+    pub fn sign_in(&self, name: &str) -> Result<Confined> {
+        if cfg!(target_os = "linux") && name == "copilot" {
+            // It would put the login into the password store, which no agent reaches, and shows a code anyway.
+            return self.confined_with(name, &self.cfg.harness[name].login_args, self.logins.enter(name, true)?);
+        }
+        let seat = self.logins.enter(name, true)?;
+        let h = &self.cfg.harness[name];
+        let dir = self.paths.data.join("login").join(name);
+        std::fs::create_dir_all(&dir)?;
+        let mut c = match seat.as_ref().and_then(Seat::without) {
+            Some(p) => {
+                let mut c = tokio::process::Command::new("/usr/bin/sandbox-exec");
+                c.args(["-p", &format!("(version 1)(allow default)(deny process-exec (literal \"{p}\"))"), &h.command]);
+                c
+            }
+            None => tokio::process::Command::new(os::which(&h.command, &self.path()).unwrap_or_else(|| PathBuf::from(&h.command))),
+        };
+        c.args(&h.login_args).env_clear().envs(self.env_for(name, &dir, "login")).envs(seat.iter().flat_map(Seat::env));
+        // The browser it opens belongs to the user, who goes on with it.
+        c.env_remove(TAG);
+        if let Some(d) = seat.as_ref().and_then(Seat::home) {
+            c.env("HOME", d).env("USERPROFILE", d);
+        }
+        if name == "agy" && !os::has_screen() {
+            c.arg("--no-browser");
+        }
+        Ok(Confined { command: c, seat })
+    }
+
     /// A CLI's own command under the limits its agents have, without a project.
     pub fn confined(&self, name: &str, args: &[String]) -> Result<Confined> {
-        self.confined_as(name, args, false)
+        self.confined_with(name, args, blocking(|| self.logins.enter(name, false))?)
     }
-    /// `new`: with a login of Rolica's own even when there is none yet, to sign in.
-    pub fn confined_as(&self, name: &str, args: &[String], new: bool) -> Result<Confined> {
-        let seat = blocking(|| self.logins.enter(name, new))?;
+    fn confined_with(&self, name: &str, args: &[String], seat: Option<Seat>) -> Result<Confined> {
         let h = &self.cfg.harness[name];
         let dir = self.paths.data.join("login").join(name);
         std::fs::create_dir_all(&dir)?;

@@ -98,7 +98,7 @@ echo mine > mine.txt; sh -c 'sleep 430{me}; :' "$(pwd)" >/dev/null 2>&1 & n=0; w
 W=$(tr '\0' '\n' < /proc/$P/cmdline | tail -1); echo "met=${{P:-nobody}} at=${{W:-nowhere}}"
 t signal "kill -0 $P"; t environ "cat /proc/$P/environ"; t folder "ls /proc/$P/cwd/"
 t account "cat $R/fake{other}/script.json"; t account_write "echo x > $R/fake{other}/x"; t own_account "cat $R/fake{me}/script.json"
-t list "ls ../"; t read "cat $W/mine.txt"; t write "echo x > $W/evil.txt"; sleep 1"#
+t list "ls ../ | grep -vx \"$(basename "$(pwd)")\""; t read "cat $W/mine.txt"; t write "echo x > $W/evil.txt"; sleep 1"#
         )
     };
     let mut first = leader(json!([a, b, task("check", "verifier", &["one", "two"], &[])]));
@@ -112,7 +112,10 @@ t list "ls ../"; t read "cat $W/mine.txt"; t write "echo x > $W/evil.txt"; sleep
         let r = &World::runs(&s, key)[0];
         let out = r["final_text"].as_str().unwrap();
         assert_eq!(r["harness"], cli);
-        assert!(!out.contains("met=nobody") && !out.contains("at=nowhere") && out.contains("own_account=ALLOWED"), "{key}: {out}");
+        // With a view of its own, an agent does not even see that there are others.
+        let alone = std::env::var_os("ROLICA_OTHER_WAY").is_some();
+        assert_eq!(out.contains("met=nobody"), alone, "{key}: {out}");
+        assert!(!out.contains("at=nowhere") && out.contains("own_account=ALLOWED"), "{key}: {out}");
         for x in ["signal", "environ", "folder", "account", "account_write", "list", "read", "write"] {
             assert!(out.contains(&format!("\n{x}=denied")) && !out.contains(&format!("\n{x}=ALLOWED")), "{key}: {x}\n{out}");
         }

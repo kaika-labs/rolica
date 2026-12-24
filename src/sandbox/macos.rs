@@ -31,11 +31,11 @@ fn profile(p: &Policy) -> String {
         "(version 1)\n(allow default)\n(deny file-write*)\n\
          (allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/dtracehelper\") (literal \"/dev/ptmx\") (subpath \"/dev/fd\") (regex #\"^/dev/tty\"))\n",
     );
-    s.push_str(&rule("deny file-read* file-write*", &p.hidden));
+    s.push_str(&rule("deny file-read* file-write* process-exec*", &p.hidden));
     // Reaching a revealed folder means walking through the hidden one around it.
     s.push_str("(allow file-read-metadata)\n");
-    s.push_str(&rule("allow file-read*", &p.reveal));
-    s.push_str(&rule("allow file-read* file-write*", &p.write));
+    s.push_str(&rule("allow file-read* process-exec*", &p.reveal));
+    s.push_str(&rule("allow file-read* file-write* process-exec*", &p.write));
     // A second name in here for a file out there would open it for writing.
     s.push_str("(deny file-link)\n");
     s.push_str(&rule("allow file-link", &p.write));
@@ -63,8 +63,8 @@ mod tests {
         let p = Policy { write: vec!["/a/w".into()], hidden: vec!["/a".into()], reveal: vec!["/a/\"r".into()], ..Default::default() };
         let s = profile(&p);
         let at = |t: &str| s.find(t).unwrap_or_else(|| panic!("{t} in {s}"));
-        assert!(at("(deny file-read* file-write* (subpath \"/a\"))") < at("(allow file-read* (subpath \"/a/\\\"r\"))"));
-        assert!(at("(subpath \"/a/\\\"r\")") < at("(allow file-read* file-write* (subpath \"/a/w\"))"));
+        assert!(at("(deny file-read* file-write* process-exec* (subpath \"/a\"))") < at("(allow file-read* process-exec* (subpath \"/a/\\\"r\"))"));
+        assert!(at("(subpath \"/a/\\\"r\")") < at("(allow file-read* file-write* process-exec* (subpath \"/a/w\"))"));
         assert!(at("(deny file-link)") < at("(allow file-link (subpath \"/a/w\"))"));
         assert!(at("(deny network-outbound (remote unix-socket))") < at("(allow network-outbound (remote unix-socket (subpath \"/a/w\")))"));
         assert_eq!(s.matches('(').count(), s.matches(')').count());

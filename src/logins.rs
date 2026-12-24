@@ -25,10 +25,11 @@ struct Kind {
 fn kind(cli: &str) -> Option<Kind> {
     let k = |files, folders, replaces| Some(Kind { files, folders, replaces });
     match cli {
-        // On a Mac it uses the keychain by itself.
-        "claude" if !cfg!(target_os = "macos") => k(&[".credentials.json"], &[], &[]),
+        // On a Mac it would use the keychain, but writes a file where that is out of reach; see `without`.
+        "claude" => k(&[".credentials.json"], &[], &[]),
         "codex" => k(&["auth.json"], &["sessions", "archived_sessions", "log"], &[".codex"]),
-        "copilot" => k(&["config.json"], &["session-state", "logs", "pkg"], &[".copilot"]),
+        // Elsewhere it uses the system's own store by itself.
+        "copilot" if cfg!(target_os = "linux") => k(&["config.json"], &["session-state", "logs", "pkg"], &[".copilot"]),
         "opencode" => k(
             &["share/opencode/auth.json", "share/opencode/mcp-auth.json"],
             &["share/opencode/log", "share/opencode/storage", "share/opencode/snapshot", "share/opencode/bin", "share/opencode/tool-output"],
@@ -51,6 +52,10 @@ fn kind(cli: &str) -> Option<Kind> {
     }
 }
 
+/// The program that Claude Code uses for the macOS keychain. An agent's limits let it read there but not write, so
+/// a renewed login would be lost.
+pub const KEYCHAIN: &str = "/usr/bin/security";
+
 /// Where CLIs leave a login unencrypted when they are used without Rolica.
 pub fn plain_file(home: &Path, cli: &str) -> bool {
     let has = |f: &str| {
@@ -58,7 +63,7 @@ pub fn plain_file(home: &Path, cli: &str) -> bool {
         f.metadata().is_ok_and(|m| m.len() > 2) && (!f.ends_with(".copilot/config.json") || secret_inside(&f))
     };
     match cli {
-        "claude" => !cfg!(target_os = "macos") && has(".claude/.credentials.json"),
+        "claude" => has(".claude/.credentials.json"),
         "codex" => has(".codex/auth.json"),
         "copilot" => has(".copilot/config.json"),
         "opencode" => has(".local/share/opencode/auth.json"),
@@ -123,6 +128,10 @@ impl Seat {
     /// ...and in its short commands only from where home is.
     pub fn home(&self) -> Option<&Path> {
         (self.cli == "agy").then_some(&*self.dir)
+    }
+    /// What it must not reach, so that the login goes where Rolica looks for it.
+    pub fn without(&self) -> Option<&'static str> {
+        (cfg!(target_os = "macos") && self.cli == "claude").then_some(KEYCHAIN)
     }
     /// Folders to read and write.
     pub fn folders(&self) -> Vec<PathBuf> {

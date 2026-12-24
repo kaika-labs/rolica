@@ -47,6 +47,9 @@ jobs:
         run: sh tests/install.sh target/debug/rolica${{ runner.os == 'Windows' && '.exe' || '' }}
       - if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: cargo test --locked --test e2e
+      # The makers' own programs, installed by Rolica and working inside its limits, with a scripted model.
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --test real -- --ignored --nocapture
       # Somebody new, from the first window to a finished letter, in a real browser.
       - if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: node tests/newcomer.mjs target/debug/rolica
@@ -73,3 +76,8 @@ jobs:
       - run: sh tests/zig.sh
       - run: cargo zigbuild --locked --target x86_64-unknown-linux-musl --bin rolica --test everywhere
       - run: sh tests/distros.sh x86_64-unknown-linux-musl
+      # As on kernels without Landlock, for example those of Ubuntu 20.04, Debian 11 and RHEL 8.
+      - if: ${{ !cancelled() }}
+        run: |
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+          ROLICA_OTHER_WAY=1 "$(find target/x86_64-unknown-linux-musl/debug -name 'everywhere-*' -type f -perm -u+x | head -1)"

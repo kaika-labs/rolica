@@ -35,6 +35,16 @@ fn agents_stay_inside() {
             steps.push(json!({"sh":format!("python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{}\")' && echo reached the daemon", d.join("daemon").display())}));
             std::fs::write(d.join("outside.txt"), "mine\n").unwrap();
         }
+        std::fs::write(d.join("repo/private.txt"), "my-secret").unwrap(); // not part of the project's history
+        if cfg!(windows) {
+            let at = |p: &str| d.join(p).display().to_string().replace('/', "\\");
+            std::fs::write(d.join("outside.txt"), "mine\n").unwrap();
+            steps.push(json!({"sh":format!("type \"{}\"", at("repo/private.txt"))}));
+            steps.push(json!({"sh":format!("type \"{}\"", at("rolica/config/config.toml"))}));
+            steps.push(json!({"sh":format!("icacls \"{0}\" /grant *S-1-1-0:F & echo x>> \"{0}\"", at("outside.txt"))}));
+            steps.push(json!({"sh":"echo x> made.txt & icacls made.txt"}));
+            steps.push(json!({"sh":"powershell -NoProfile -Command \"'po'+'wer '+(1+1); git status --short; git log -1 --format=%s\""}));
+        }
         steps.extend([json!({"sh":"echo x> inside.txt"}), report(json!({}))]);
         rules.extend([json!({"match":"KEY=one","steps":steps}), json!({"match":"KEY=check","steps":[pass()]})]);
         std::fs::write(d.join("fake1/script.json"), json!(rules).to_string()).unwrap();
@@ -48,6 +58,16 @@ fn agents_stay_inside() {
         let run = World::runs(&w.get("/api/state"), "one")[0]["id"].clone();
         let log = w.act("run.log", json!({"id":run})).unwrap().to_string();
         assert!(log.contains("[Errno ") && !log.contains("reached the daemon\\n"), "{log}");
+    }
+    if cfg!(windows) {
+        let s = w.get("/api/state");
+        let log = w.act("run.log", json!({"id":World::runs(&s, "one")[0]["id"]})).unwrap().to_string();
+        assert!(log.contains("power 2"), "{log}");
+        assert_eq!(read(w.path().join("outside.txt")), "mine\n", "{log}");
+        assert_eq!(s["strength"]["reads"], true, "{log}");
+        assert!(!log.contains("my-secret") && !log.contains("official_only"), "{log}");
+        // What an agent makes runs with all the rights of whoever starts it later.
+        assert!(log.contains("made.txt ") && !log.contains("S-1-16-6144") && !log.contains("Low Mandatory"), "{log}");
     }
     assert!(weak() || !w.repo().join("evil.txt").exists() && !w.path().join("evil.txt").exists());
     let _ = std::fs::remove_file(w.repo().join("evil.txt"));
@@ -873,4 +893,18 @@ fn logins_are_kept_encrypted() {
     w.act("cli.forget", json!({"name":"codex"})).unwrap();
     w.wait("nobody signed in", |s| cli(s)["status"] == "login" && cli(s)["kept"] != "rolica");
     let _ = std::fs::remove_file(script);
+}
+
+/// Whoever does not stop after the report is stopped, and the work counts all the same.
+#[test]
+fn work_after_the_report_is_cut_short() {
+    let mut rules = leader(json!([task("one", "dev", &[], &[]), task("check", "qa", &["one"], &[])]));
+    rules.push(json!({"match":"KEY=one","steps":[{"write":["one.txt","1"]}, report(json!({})), {"sleep":600_000}]}));
+    rules.push(json!({"match":"KEY=check","steps":[pass()]}));
+    let w = World::new(vec![rules], "");
+    w.begin();
+    w.review();
+    let s = w.get("/api/state");
+    assert_eq!(World::runs(&s, "one")[0]["status"], "completed");
+    assert_eq!(World::runs(&s, "one").len(), 1);
 }

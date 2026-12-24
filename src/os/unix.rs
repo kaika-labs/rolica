@@ -95,6 +95,12 @@ pub fn is_admin() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
+/// Whether a browser that is started now would be seen by the user.
+pub fn has_screen() -> bool {
+    let set = |v: &str| std::env::var_os(v).is_some_and(|v| !v.is_empty());
+    if cfg!(target_os = "macos") { !set("SSH_CONNECTION") } else { set("DISPLAY") || set("WAYLAND_DISPLAY") }
+}
+
 pub fn has_developer_tools() -> bool {
     Command::new("xcode-select").arg("-p").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
@@ -330,7 +336,7 @@ pub fn open_terminal(exe: &Path, args: &[&str], title: &str, dir: &Path) -> Resu
         return Ok(quiet("open", &[&file])?);
     }
     // Without a screen, as over SSH, a window would be promised that never comes.
-    ensure!(["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some()), tr!("this computer has no screen to open a window on"));
+    ensure!(has_screen(), tr!("this computer has no screen to open a window on"));
     let path = std::env::var("PATH").unwrap_or_default();
     let own = std::env::var("TERMINAL").unwrap_or_default();
     let own = TERMINALS.iter().find(|(t, _)| !own.is_empty() && Path::new(&own).file_name().is_some_and(|n| n == *t));

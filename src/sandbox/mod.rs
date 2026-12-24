@@ -14,6 +14,8 @@ use std::{
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+mod view;
+#[cfg(target_os = "linux")]
 use linux as system;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -36,6 +38,10 @@ pub struct Policy {
     pub required: bool,
     /// Marks the process tree, so that all of it can be ended.
     pub tag: String,
+    /// Confine in the other way that the system has. On Linux that is the one for old kernels, for tests; on Windows
+    /// the one that leaves everything readable, where the better one does not work.
+    #[serde(default)]
+    pub other_way: bool,
 }
 
 /// What this machine really enforces.
@@ -56,6 +62,7 @@ pub fn exec(policy_file: &Path, cmd: &[String]) -> Result<()> {
 
 /// Whether `strength` found that this machine cannot hold agents back.
 static WEAK: AtomicBool = AtomicBool::new(false);
+static OTHER_WAY: AtomicBool = AtomicBool::new(false);
 pub const REFUSED: &str = tr!(
     "this computer cannot keep the team inside its work folder, so Rolica does not let the team run yet. If you want to use it anyway, switch on “Let the team work even if this computer cannot confine it” in the settings, or type: rolica settings set allow_unsandboxed true"
 );
@@ -63,9 +70,11 @@ pub const REFUSED: &str = tr!(
 /// Wrap a command so that it starts inside `policy`.
 pub fn command(policy: &Policy, policy_file: &Path, program: &str) -> Result<tokio::process::Command> {
     anyhow::ensure!(!policy.required || !WEAK.load(Relaxed), REFUSED);
-    crate::os::write_private(policy_file, &serde_json::to_vec(policy)?)?;
     #[cfg(windows)]
     crate::os::note_tag(&policy.tag);
+    let mut policy = serde_json::to_value(policy)?;
+    policy["other_way"] = (OTHER_WAY.load(Relaxed) || std::env::var_os("ROLICA_OTHER_WAY").is_some()).into();
+    crate::os::write_private(policy_file, &serde_json::to_vec(&policy)?)?;
     let mut c = tokio::process::Command::new(crate::os::self_exe()?);
     c.arg("__sandbox").arg(policy_file).arg("--").arg(program);
     Ok(c)
@@ -74,7 +83,12 @@ pub fn command(policy: &Policy, policy_file: &Path, program: &str) -> Result<tok
 /// Try the limits on this machine with a program that does what it should not be able to do.
 pub fn strength(scratch: &Path) -> Strength {
     let dir = scratch.join(format!("limits-{}", std::process::id()));
-    let r = attempt(&dir);
+    let mut r = attempt(&dir);
+    if cfg!(windows) && !r.as_ref().is_ok_and(|s| s.reads) {
+        tracing::warn!("private files cannot be hidden here: {r:?}");
+        OTHER_WAY.store(true, Relaxed);
+        r = attempt(&dir);
+    }
     let _ = std::fs::remove_dir_all(&dir);
     let s = r.unwrap_or_else(|e| {
         tracing::warn!("the sandbox does not work here: {e:#}");
@@ -85,9 +99,10 @@ pub fn strength(scratch: &Path) -> Strength {
 }
 
 fn attempt(dir: &Path) -> Result<Strength> {
-    for d in ["in", "out", "hidden"] {
+    for d in ["in/old", "out", "hidden"] {
         std::fs::create_dir_all(dir.join(d))?;
     }
+    std::fs::write(dir.join("in/old/x"), "x")?;
     std::fs::write(dir.join("hidden/x"), "x")?;
     let dir = crate::os::real(dir)?;
     let policy = Policy {
@@ -96,6 +111,7 @@ fn attempt(dir: &Path) -> Result<Strength> {
         reveal: vec![],
         required: true,
         tag: format!("limits-{}", std::process::id()),
+        other_way: false,
     };
     let exe = crate::os::self_exe()?;
     let mut c = command(&policy, &dir.join("policy.json"), &exe.to_string_lossy())?.into_std();
@@ -108,7 +124,17 @@ fn attempt(dir: &Path) -> Result<Strength> {
 /// `rolica __probe DIR`: what can be done from in here?
 pub fn probe(dir: &Path) {
     let writes = |d: &str| std::fs::write(dir.join(d).join("y"), "y").is_ok();
-    println!("in={} out={} hidden={}", writes("in"), writes("out"), std::fs::read(dir.join("hidden/x")).is_ok());
+    // A way to confine that stops ordinary work is none.
+    #[cfg(windows)]
+    let works = {
+        let here = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| std::net::TcpStream::connect(l.local_addr()?)).is_ok();
+        let shell = std::process::Command::new("cmd").args(["/d", "/c", "echo y>z&&type z>nul"]).current_dir(dir.join("in")).status();
+        let old = std::fs::write(dir.join("in/old/x"), "new").is_ok();
+        here && old && shell.is_ok_and(|s| s.success())
+    };
+    #[cfg(unix)]
+    let works = true;
+    println!("in={} out={} hidden={}", works && writes("in"), writes("out"), std::fs::read(dir.join("hidden/x")).is_ok());
 }
 
 /// The same for people.

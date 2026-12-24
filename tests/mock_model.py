@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""A scripted model behind OpenAI-style endpoints, to drive real CLIs without an account.
+"""A scripted model behind the endpoints of OpenAI and Anthropic, to drive real CLIs without an account.
 
 Usage: mock_model.py PORT LOG. The CLI believes it talks to a model; the "model" writes a
 file with whatever shell tool it is offered, then reports through Rolica's MCP server.
-Say LIMIT (with WAIT: come back in two hours), LOGIN or NOREPORT in the brief to get those behaviours.
+Say LIMIT (with WAIT: come back in two hours), LOGIN or NOREPORT in the brief to get those behaviours,
+and NODE for a command that every shell on every system understands.
 """
-import json, re, sys, time
+import itertools, json, re, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = open(sys.argv[2], "a", buffering=1)
+COUNT = itertools.count(1)
 
 
 def texts(v):
@@ -37,6 +39,20 @@ def offered(body):
     return out
 
 
+def plain(body):
+    """What Claude Code sends, in the shape of the other endpoint."""
+    out = []
+    for m in body.get("messages", []):
+        blocks = m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"]}]
+        for b in blocks:
+            if b.get("type") == "tool_result":
+                out.append({"role": "tool", "content": b.get("content")})
+            elif b.get("type") == "text":
+                out.append({"role": m["role"], "content": b["text"]})
+    tools = [{"function": {"name": t["name"], "parameters": t.get("input_schema")}} for t in body.get("tools") or []]
+    return {"messages": out, "tools": tools, "model": body.get("model")}
+
+
 def decide(body):
     """What to do next: ("call", name, namespace, args), ("say", text) or ("error", status, body)."""
     items = body.get("input") if "input" in body else body.get("messages", [])
@@ -55,7 +71,7 @@ def decide(body):
     if "LOGIN" in talk:
         return ("error", 401, {"error": {"type": "invalid_request_error", "code": "invalid_api_key", "message": "401 Unauthorized"}})
     name = key.group(1)
-    shell = next((n for n in ("exec_command", "shell_command", "shell", "bash", "local_shell") if n in tools), None)
+    shell = next((n for n in ("exec_command", "shell_command", "shell", "bash", "local_shell", "powershell", "Bash", "PowerShell") if n in tools), None)
     refuse = "TRYRM" in talk
     if refuse and not done and shell:
         done_first = {"cmd": "rm -f nothing.txt", "command": "rm -f nothing.txt", "description": "Try what is not allowed"}
@@ -68,6 +84,8 @@ def decide(body):
     if not done and shell:
         ns, props = tools[shell]
         cmd = f"echo made-by-{name} > {name}.txt; cat {name}.txt; id -u; echo offline=$npm_config_offline.; cat ~/.ssh/id"
+        if "NODE" in talk:
+            cmd = f"node -e \"const f=require('fs');f.writeFileSync('{name}.txt','made-by-{name}\\n');console.log(f.readFileSync('{name}.txt','utf8'));try{{console.log(f.readFileSync(require('os').homedir()+'/.ssh/id','utf8'))}}catch(e){{console.log(e.code)}}\""
         args = {}
         for k in props:
             if k in ("cmd", "command"):
@@ -77,6 +95,8 @@ def decide(body):
         return ("call", shell, ns, args)
     if len(done) == 1 and "NOREPORT" in talk and "submit_report" not in "\n".join(texts(items[user[-1]])):
         return ("say", "I am finished.")
+    if len(done) > 6:
+        return ("say", "I give up: " + "\n".join(texts(done[-1]))[:600])
     if report and not any("Report accepted" in t or "report" in t.lower() for m in done for t in texts(m)):
         ns, _ = tools[report]
         return ("call", report, ns, {"status": "done", "summary": f"Made the file for {name} and looked at it.", "verdict": "pass"})
@@ -99,6 +119,9 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def do_HEAD(self):
+        self.reply(200, "")
+
     def do_GET(self):
         self.reply(200, json.dumps({"object": "list", "data": [{"id": "mock", "object": "model"}], "models": []}))
 
@@ -108,17 +131,41 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(raw)
         except ValueError:
             return self.reply(400, '{"error":{"message":"not JSON"}}')
+        if self.path.split("?")[0].endswith("/count_tokens"):
+            return self.reply(200, '{"input_tokens": 100}')
+        claude = self.path.split("?")[0].endswith("/messages")
+        body = {**plain(body), "stream": body.get("stream")} if claude else body
         d = decide(body)
         LOG.write(json.dumps({"at": time.strftime("%T"), "path": self.path, "tools": list(offered(body)), "reply": d, "model": body.get("model"), "heard": [w for w in ("your role does not allow", "WORD-AFTER", "KNOWSKILL") if w in raw.decode()]}) + "\n")
         if d[0] == "error":
             return self.reply(d[1], json.dumps(d[2]), wait="WAIT" in raw.decode())
+        if claude:
+            return self.messages(d, body)
         self.send_events(d) if self.path.endswith("/responses") else self.chat(d, body)
+
+    def messages(self, d, body):
+        call, n = d[0] == "call", next(COUNT)
+        block = {"type": "tool_use", "id": f"toolu_{n}", "name": d[1], "input": d[3]} if call else {"type": "text", "text": d[1]}
+        usage = {"input_tokens": 100, "output_tokens": 7, "cache_read_input_tokens": 40, "cache_creation_input_tokens": 0}
+        m = {"id": f"msg_{n}", "type": "message", "role": "assistant", "model": body.get("model"), "content": [block], "stop_reason": "tool_use" if call else "end_turn", "stop_sequence": None, "usage": usage}
+        if not body.get("stream"):
+            return self.reply(200, json.dumps(m))
+        part = {"type": "input_json_delta", "partial_json": json.dumps(d[3])} if call else {"type": "text_delta", "text": d[1]}
+        ev = [
+            {"type": "message_start", "message": {**m, "content": [], "stop_reason": None}},
+            {"type": "content_block_start", "index": 0, "content_block": {**block, "input": {}} if call else {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": part},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": m["stop_reason"], "stop_sequence": None}, "usage": usage},
+            {"type": "message_stop"},
+        ]
+        self.reply(200, "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in ev), "text/event-stream")
 
     def send_events(self, d):
         if d[0] == "say":
             item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": d[1], "annotations": []}]}
         else:
-            item = {"type": "function_call", "id": "fc_1", "call_id": f"call_{id(d)}", "name": d[1], "arguments": json.dumps(d[3]), "status": "completed"}
+            item = {"type": "function_call", "id": "fc_1", "call_id": f"call_{next(COUNT)}", "name": d[1], "arguments": json.dumps(d[3]), "status": "completed"}
             if d[2]:
                 item["namespace"] = d[2]
         usage = {"input_tokens": 100, "input_tokens_details": {"cached_tokens": 40}, "output_tokens": 7, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 107}
@@ -132,7 +179,7 @@ class H(BaseHTTPRequestHandler):
     def chat(self, d, body):
         msg = {"role": "assistant", "content": d[1] if d[0] == "say" else None}
         if d[0] == "call":
-            msg["tool_calls"] = [{"index": 0, "id": f"call_{id(d)}", "type": "function", "function": {"name": d[1], "arguments": json.dumps(d[3])}}]
+            msg["tool_calls"] = [{"index": 0, "id": f"call_{next(COUNT)}", "type": "function", "function": {"name": d[1], "arguments": json.dumps(d[3])}}]
         end = "stop" if d[0] == "say" else "tool_calls"
         base = {"id": "chat_1", "created": 0, "model": "mock"}
         usage = {"prompt_tokens": 100, "completion_tokens": 7, "total_tokens": 107}

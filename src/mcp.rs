@@ -813,6 +813,9 @@ fn tidy_part(mut v: Value, lists: &[&str], texts: &[&str]) -> Value {
     v
 }
 
+/// How long an agent may take to end its turn once its report is in.
+const AFTER_REPORT: std::time::Duration = std::time::Duration::from_secs(if cfg!(debug_assertions) { 8 } else { 90 });
+
 fn submit_report(e: &Arc<Engine>, task: &str, run: &str, a: &Value) -> Result<String> {
     let t = e.db.get::<Task>(task)?;
     ensure!(t.status == TaskStatus::Running, "this task is no longer running");
@@ -858,6 +861,14 @@ fn submit_report(e: &Arc<Engine>, task: &str, run: &str, a: &Value) -> Result<St
         t.report = Some(r);
     })?;
     e.db.update::<Run>(run, |r| r.reported = true)?;
+    // Whoever goes on after this only spends the user's quota.
+    let (me, run) = (e.clone(), run.to_string());
+    tokio::spawn(async move {
+        tokio::time::sleep(AFTER_REPORT).await;
+        if let Some(l) = me.live.lock().unwrap().get(&run) {
+            let _ = l.ctl.send(crate::harness::Ctl::Stop);
+        }
+    });
     Ok("Report received. You are finished; end your turn now without further work.".into())
 }
 

@@ -1,5 +1,7 @@
-//! A job object that holds the whole process tree, and a token that may write only where a
-//! folder names it. Reading is not limited: Windows offers no simple way to do that.
+//! A job object that holds the whole process tree, a token that may write only where a folder names it, and an
+//! integrity level below that of everything else the user runs. Folders can refuse to be read from below, and
+//! processes always do, so passwords, Rolica's own data and the memory of other programs stay closed. All of this
+//! has been in Windows since Vista and needs no administrator.
 use super::Policy;
 use crate::os::{job_name, wide};
 use anyhow::{Context, Result, bail, ensure};
@@ -14,14 +16,15 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation},
     Security::{
-        ACL,
+        ACL, AddMandatoryAce, AdjustTokenPrivileges,
         Authorization::{
-            ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW,
-            TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+            ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, SE_FILE_OBJECT, SetEntriesInAclW,
+            SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
         },
-        CreateRestrictedToken, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, EqualSid, GetAce, GetTokenInformation, PSID, SID_AND_ATTRIBUTES,
-        SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetTokenInformation, TOKEN_ALL_ACCESS, TOKEN_DEFAULT_DACL, TOKEN_GROUPS, TokenDefaultDacl, TokenGroups,
-        WRITE_RESTRICTED,
+        CreateRestrictedToken, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, EqualSid, GetAce, GetLengthSid, GetTokenInformation, InitializeAcl,
+        LABEL_SECURITY_INFORMATION, LookupPrivilegeValueW, PSID, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetTokenInformation,
+        TOKEN_ALL_ACCESS, TOKEN_DEFAULT_DACL, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_USER, TokenDefaultDacl, TokenGroups,
+        TokenIntegrityLevel, TokenUser, WRITE_RESTRICTED,
     },
     Storage::FileSystem::FILE_ALL_ACCESS,
     System::{
@@ -32,8 +35,8 @@ use windows_sys::Win32::{
             JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
         },
         Threading::{
-            CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken,
-            PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+            CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess,
+            OpenProcessToken, PROCESS_INFORMATION, ReleaseMutex, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
         },
     },
 };
@@ -179,6 +182,144 @@ fn grant(path: &Path, sid: &Sid) -> Result<()> {
     Ok(())
 }
 
+/// Below everything the user starts, and above what browsers give to web pages.
+const LEVEL: &str = "S-1-16-6144";
+const MEDIUM: &str = "S-1-16-8192";
+/// What a label refuses to those below it.
+const NO_WRITE_UP: u32 = 1;
+const NO_READ_UP: u32 = 2;
+const NO_EXECUTE_UP: u32 = 4; // for a folder: nor a way through it
+
+/// Say what processes below the ordinary level are refused at `path`. The level itself stays the ordinary one: a
+/// program from a folder with a lower one would run with fewer rights for the user, too.
+fn label(path: &Path, refuse: u32, all_below: bool) -> Result<()> {
+    if labelled(path) == Some(refuse) {
+        return Ok(());
+    }
+    let (name, level) = (wide(path), Sid::parse(MEDIUM)?);
+    let mut room = [0u32; 32];
+    let list = room.as_mut_ptr() as *mut ACL;
+    let inherit = if all_below && path.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { 0 };
+    // SAFETY: the list has room for one short entry and outlives the calls.
+    unsafe {
+        ensure!(InitializeAcl(list, size_of_val(&room) as u32, 2) != 0, last("a label"));
+        ensure!(AddMandatoryAce(list, 2, inherit, refuse, level.0) != 0, last("a label"));
+        let set = || SetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, null_mut(), null_mut(), null_mut(), list);
+        let mut e = set();
+        if e == 5 {
+            // On a second disk, people own what they made without the right to change its label. They may give it to themselves.
+            grant(path, &user_sid()?)?;
+            e = set();
+        }
+        ensure!(e == 0, "label of {}: error {e}", path.display());
+    }
+    Ok(())
+}
+
+/// What was said about `path` itself, not about a folder around it.
+fn labelled(path: &Path) -> Option<u32> {
+    let name = wide(path);
+    let (mut list, mut desc): (*mut ACL, *mut c_void) = (null_mut(), null_mut());
+    // SAFETY: the list lies in `desc`, which is freed after the last look at it. In this kind of entry (0x11), the
+    // flags are the second byte and the mask follows after four.
+    unsafe {
+        let what = LABEL_SECURITY_INFORMATION;
+        if GetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, what, null_mut(), null_mut(), null_mut(), &mut list, &mut desc) != 0 {
+            return None;
+        }
+        let mut found = None;
+        for i in 0..if list.is_null() { 0 } else { (*list).AceCount as u32 } {
+            let mut ace: *mut c_void = null_mut();
+            if GetAce(list, i, &mut ace) != 0 && *(ace as *const u8) == 0x11 && *(ace as *const u8).add(1) & 0x10 == 0 {
+                found = Some(*(ace as *const u32).add(1));
+            }
+        }
+        LocalFree(desc as _);
+        found
+    }
+}
+
+/// Close `path` to agents, except for the places in `open`. What another run has opened stays open for it.
+fn hide(path: &Path, open: &[PathBuf]) {
+    if open.iter().any(|o| o == path) {
+        return;
+    }
+    if !open.iter().any(|o| o.starts_with(path)) {
+        if labelled(path).is_none_or(|l| l & NO_READ_UP != 0) {
+            let _ = label(path, NO_WRITE_UP | NO_READ_UP | NO_EXECUTE_UP, false);
+        }
+        return;
+    }
+    let _ = label(path, NO_WRITE_UP | NO_READ_UP, false);
+    for e in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| !t.is_symlink()) {
+            hide(&e.path(), open);
+        }
+    }
+}
+
+/// Prepare the folders for a process of a lower level. An error means that it could not work in one of its own.
+fn levels(policy: &Policy) -> Result<()> {
+    let real = |v: &[PathBuf]| -> Vec<PathBuf> { v.iter().filter_map(|p| crate::os::real(p).ok()).collect() };
+    let (write, reveal) = (real(&policy.write), real(&policy.reveal));
+    // SAFETY: the handle is checked, and closed after the last use.
+    unsafe {
+        // Two runs that begin at the same moment must not undo what the other one says.
+        let turn = CreateMutexW(null(), 0, wide("Local\\rolica-labels").as_ptr());
+        let mine = !turn.is_null() && WaitForSingleObject(turn, 60_000) == 0;
+        let r = write.iter().try_for_each(|p| label(p, 0, true));
+        if r.is_ok() {
+            reveal.iter().filter(|p| !write.contains(p)).for_each(|p| drop(label(p, NO_WRITE_UP, false)));
+            let open = [write, reveal].concat();
+            real(&policy.hidden).iter().for_each(|h| hide(h, &open));
+        }
+        if mine {
+            ReleaseMutex(turn);
+        }
+        if !turn.is_null() {
+            CloseHandle(turn);
+        }
+        r
+    }
+}
+
+/// Take a token down to the lower level, and take away the right to pass through folders that refuse it.
+unsafe fn lower(token: HANDLE) -> Result<()> {
+    let level = Sid::parse(LEVEL)?;
+    // SAFETY: the structures live through the calls and their sizes are true.
+    unsafe {
+        let mut p: TOKEN_PRIVILEGES = std::mem::zeroed();
+        p.PrivilegeCount = 1;
+        p.Privileges[0].Attributes = 4; // removed
+        ensure!(LookupPrivilegeValueW(null(), wide("SeChangeNotifyPrivilege").as_ptr(), &mut p.Privileges[0].Luid) != 0, last("rights"));
+        ensure!(AdjustTokenPrivileges(token, 0, &p, 0, null_mut(), null_mut()) != 0, last("rights"));
+        let l = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: level.0, Attributes: 0x20 } };
+        let size = size_of_val(&l) as u32 + GetLengthSid(level.0);
+        ensure!(SetTokenInformation(token, TokenIntegrityLevel, &l as *const _ as *const c_void, size) != 0, last("level"));
+    }
+    Ok(())
+}
+
+/// The user's own identity.
+fn user_sid() -> Result<Sid> {
+    let (mut token, mut n, mut buf): (HANDLE, u32, Vec<u64>) = (null_mut(), 0, vec![]);
+    // SAFETY: the buffer is as large as asked for, and the identity is copied out of it as text.
+    unsafe {
+        ensure!(OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut token) != 0, last("own token"));
+        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut n);
+        buf.resize(n as usize / 8 + 1, 0);
+        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr() as _, n, &mut n);
+        CloseHandle(token);
+        ensure!(ok != 0, last("own identity"));
+        let mut text = null_mut();
+        ensure!(ConvertSidToStringSidW((*(buf.as_ptr() as *const TOKEN_USER)).User.Sid, &mut text) != 0, last("own identity"));
+        let len = (0..).take_while(|i| *text.add(*i) != 0).count();
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        LocalFree(text as _);
+        Sid::parse(&s)
+    }
+}
+
 /// The identity of this sign-in; the console and the desktop belong to it.
 unsafe fn logon_sid(token: HANDLE, buf: &mut Vec<u64>) -> PSID {
     const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
@@ -244,6 +385,14 @@ fn confined(policy: &Policy, exe: &Path, args: &[String]) -> Result<u32> {
         }
     }
     ensure!(!sids.is_empty() || policy.write.is_empty(), "no folder could be opened for writing");
+    let lowered = !policy.other_way
+        && match levels(policy) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("rolica: private files are not hidden: {e:#}");
+                false
+            }
+        };
     // Without this one not even the NUL device could be written to. What everybody on the
     // computer may change therefore stays open to agents as well.
     let everyone = Sid::parse("S-1-1-0")?;
@@ -274,6 +423,9 @@ fn confined(policy: &Policy, exe: &Path, args: &[String]) -> Result<u32> {
         );
         ensure!(ok != 0, last("restricted token"));
         open_own_objects(token, &run)?;
+        if lowered {
+            lower(token)?;
+        }
 
         let mut si: STARTUPINFOW = std::mem::zeroed();
         si.cb = size_of::<STARTUPINFOW>() as u32;

@@ -325,9 +325,7 @@ impl Engine {
                 }
                 // The system asks for the password in a window of its own; Rolica never sees it.
                 let mut c = match os::which("pkexec", &path) {
-                    Some(p) if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() => {
-                        std::process::Command::new(p)
-                    }
+                    Some(p) if os::has_screen() => std::process::Command::new(p),
                     _ => bail!(tr!("installing Git needs administrator rights; please run: {0}", by_hand)),
                 };
                 let o = c.arg(m).args(*args).output()?;

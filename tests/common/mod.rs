@@ -83,8 +83,9 @@ impl World {
         // Settings come before tables in TOML.
         let (config, tables) = config.split_at(config.find('[').unwrap_or(config.len()));
         let mut cfg = format!(
-            "port = 0\nnotify = false\nofficial_only = false\nkey_in_file = true\nlearn_roles = false\n{}{config}\nleader_harnesses = [{}]\n{tables}",
-            if config.contains("max_agents") { "" } else { "max_agents = 4\n" },
+            "port = 0\nnotify = false\nkey_in_file = true\nlearn_roles = false\n{}{config}\nleader_harnesses = [{}]\n{tables}",
+            if config.contains("official_only") { "" } else { "official_only = false\n" }.to_string()
+                + if config.contains("max_agents") { "" } else { "max_agents = 4\n" },
             (1..=scripts.len()).map(|i| format!("\"fake{i}\"")).collect::<Vec<_>>().join(",")
         );
         for h in ["claude", "codex", "opencode", "copilot", "agy"].iter().filter(|h| !tables.contains(&format!("[harness.{h}]"))) {

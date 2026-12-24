@@ -130,6 +130,10 @@ pub fn memory_dir() -> Option<PathBuf> {
 pub fn is_admin() -> bool {
     false
 }
+pub fn has_screen() -> bool {
+    std::env::var_os("SSH_CONNECTION").is_none()
+}
+
 pub fn has_developer_tools() -> bool {
     true
 }
