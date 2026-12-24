@@ -11,7 +11,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A commit whose message holds [windows] tries only what is new there, which takes a few minutes.
+  what:
+    runs-on: ubuntu-24.04
+    outputs:
+      only: ${{ steps.say.outputs.only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - id: say
+        run: echo "only=$(git log -1 --format=%B | grep -o '\[windows\]' | head -1 | tr -d '[]')" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: what
+    if: needs.what.outputs.only == 'windows'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+      - run: mkdir -p ui/dist && echo x > ui/dist/index.html
+        shell: bash
+      - run: cargo build --locked
+      - run: node tests/windows.mjs target/debug/rolica.exe
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast --test everywhere
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --test real -- --ignored --nocapture
+
   test:
+    needs: what
+    if: needs.what.outputs.only == ''
     strategy:
       fail-fast: false
       matrix:
@@ -61,6 +96,8 @@ jobs:
 
   # The very program that a release holds, on the distributions people use, old and new.
   linux:
+    needs: what
+    if: needs.what.outputs.only == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

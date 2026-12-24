@@ -196,7 +196,11 @@ fn label(path: &Path, refuse: u32, all_below: bool) -> Result<()> {
     if labelled(path) == Some(refuse) {
         return Ok(());
     }
-    let (name, level) = (wide(path), Sid::parse(MEDIUM)?);
+    let (name, mut level) = (wide(path), Sid::parse(MEDIUM)?);
+    let mut refuse = refuse;
+    if refuse == 8 {
+        (refuse, level) = (NO_WRITE_UP, Sid::parse(LEVEL)?);
+    }
     let mut room = [0u32; 32];
     let list = room.as_mut_ptr() as *mut ACL;
     let inherit = if all_below && path.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { 0 };
@@ -267,7 +271,8 @@ fn levels(policy: &Policy) -> Result<()> {
         // Two runs that begin at the same moment must not undo what the other one says.
         let turn = CreateMutexW(null(), 0, wide("Local\\rolica-labels").as_ptr());
         let mine = !turn.is_null() && WaitForSingleObject(turn, 60_000) == 0;
-        let r = write.iter().try_for_each(|p| label(p, 0, true));
+        let open_label = if cfg!(debug_assertions) && std::env::var_os("ROLICA_PROBE_LOW").is_some() { 8 } else { 0 };
+        let r = write.iter().try_for_each(|p| label(p, open_label, true));
         if r.is_ok() {
             reveal.iter().filter(|p| !write.contains(p)).for_each(|p| drop(label(p, NO_WRITE_UP, false)));
             let open = [write, reveal].concat();
@@ -291,6 +296,9 @@ unsafe fn lower(token: HANDLE) -> Result<()> {
         let mut p: TOKEN_PRIVILEGES = std::mem::zeroed();
         p.PrivilegeCount = 1;
         p.Privileges[0].Attributes = 4; // removed
+        if cfg!(debug_assertions) && std::env::var_os("ROLICA_PROBE_PASS").is_some() {
+            p.Privileges[0].Attributes = 2; // kept, to see what changes
+        }
         ensure!(LookupPrivilegeValueW(null(), wide("SeChangeNotifyPrivilege").as_ptr(), &mut p.Privileges[0].Luid) != 0, last("rights"));
         ensure!(AdjustTokenPrivileges(token, 0, &p, 0, null_mut(), null_mut()) != 0, last("rights"));
         let l = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: level.0, Attributes: 0x20 } };
@@ -374,7 +382,22 @@ unsafe fn open_own_objects(token: HANDLE, run: &Sid) -> Result<()> {
     }
 }
 
-fn confined(policy: &Policy, exe: &Path, args: &[String]) -> Result<u32> {
+/// A token of the lower level. Everything on this computer that says nothing else refuses to be changed from there.
+unsafe fn lower_token(policy: &Policy, own: HANDLE) -> Result<HANDLE> {
+    levels(policy)?;
+    let mut token: HANDLE = null_mut();
+    // SAFETY: the results are checked.
+    unsafe {
+        let ok = CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE, 0, null(), 0, null(), 0, null(), &mut token);
+        ensure!(ok != 0, last("restricted token"));
+        lower(token)?;
+    }
+    Ok(token)
+}
+
+/// A token that may only write where it is named. It leaves everything readable, and programs that talk to their
+/// children through named pipes, as Node.js does, cannot start any.
+unsafe fn write_token(policy: &Policy, own: HANDLE) -> Result<HANDLE> {
     let mut sids = vec![];
     for p in &policy.write {
         let Ok(p) = crate::os::real(p) else { continue };
@@ -385,23 +408,13 @@ fn confined(policy: &Policy, exe: &Path, args: &[String]) -> Result<u32> {
         }
     }
     ensure!(!sids.is_empty() || policy.write.is_empty(), "no folder could be opened for writing");
-    let lowered = !policy.other_way
-        && match levels(policy) {
-            Ok(()) => true,
-            Err(e) => {
-                eprintln!("rolica: private files are not hidden: {e:#}");
-                false
-            }
-        };
     // Without this one not even the NUL device could be written to. What everybody on the
     // computer may change therefore stays open to agents as well.
     let everyone = Sid::parse("S-1-1-0")?;
     let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
     let run = Sid::made_from(&format!("run {} {} {when}", policy.tag, std::process::id()))?;
-    // SAFETY: handles are checked before use, and what they point to outlives the calls.
+    // SAFETY: what the pointers lead to outlives the calls.
     unsafe {
-        let mut own: HANDLE = null_mut();
-        ensure!(OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own) != 0, last("own token"));
         let mut buf = vec![];
         let logon = logon_sid(own, &mut buf);
         let mut limits: Vec<SID_AND_ATTRIBUTES> =
@@ -423,9 +436,26 @@ fn confined(policy: &Policy, exe: &Path, args: &[String]) -> Result<u32> {
         );
         ensure!(ok != 0, last("restricted token"));
         open_own_objects(token, &run)?;
-        if lowered {
-            lower(token)?;
-        }
+        Ok(token)
+    }
+}
+
+fn confined(policy: &Policy, exe: &Path, args: &[String]) -> Result<u32> {
+    // SAFETY: handles are checked before use, and what they point to outlives the calls.
+    unsafe {
+        let mut own: HANDLE = null_mut();
+        ensure!(OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own) != 0, last("own token"));
+        let token = if policy.other_way {
+            write_token(policy, own)?
+        } else {
+            match lower_token(policy, own) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("rolica: private files are not hidden: {e:#}");
+                    write_token(policy, own)?
+                }
+            }
+        };
 
         let mut si: STARTUPINFOW = std::mem::zeroed();
         si.cb = size_of::<STARTUPINFOW>() as u32;
