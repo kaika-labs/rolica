@@ -190,6 +190,11 @@ const NO_WRITE_UP: u32 = 1;
 const NO_READ_UP: u32 = 2;
 const NO_EXECUTE_UP: u32 = 4; // for a folder: nor a way through it
 
+/// While this is tried out: the ways that differ from the plan.
+fn probe(way: &str) -> bool {
+    cfg!(debug_assertions) && std::env::var("ROLICA_PROBE").is_ok_and(|v| v.split(',').any(|w| w == way))
+}
+
 /// Say what processes below the ordinary level are refused at `path`. The level itself stays the ordinary one: a
 /// program from a folder with a lower one would run with fewer rights for the user, too.
 fn label(path: &Path, refuse: u32, all_below: bool) -> Result<()> {
@@ -254,7 +259,9 @@ fn hide(path: &Path, open: &[PathBuf]) {
         }
         return;
     }
-    let _ = label(path, NO_WRITE_UP | NO_READ_UP, false);
+    if !probe("around") {
+        let _ = label(path, NO_WRITE_UP | NO_READ_UP, false);
+    }
     for e in std::fs::read_dir(path).into_iter().flatten().flatten() {
         if e.file_type().is_ok_and(|t| !t.is_symlink()) {
             hide(&e.path(), open);
@@ -271,12 +278,14 @@ fn levels(policy: &Policy) -> Result<()> {
         // Two runs that begin at the same moment must not undo what the other one says.
         let turn = CreateMutexW(null(), 0, wide("Local\\rolica-labels").as_ptr());
         let mine = !turn.is_null() && WaitForSingleObject(turn, 60_000) == 0;
-        let open_label = if cfg!(debug_assertions) && std::env::var_os("ROLICA_PROBE_LOW").is_some() { 8 } else { 0 };
-        let r = write.iter().try_for_each(|p| label(p, open_label, true));
+        let open_label = if probe("low") { 8 } else { 0 };
+        let r = if probe("unlabelled") { Ok(()) } else { write.iter().try_for_each(|p| label(p, open_label, true)) };
         if r.is_ok() {
             reveal.iter().filter(|p| !write.contains(p)).for_each(|p| drop(label(p, NO_WRITE_UP, false)));
             let open = [write, reveal].concat();
-            real(&policy.hidden).iter().for_each(|h| hide(h, &open));
+            if !probe("bare") {
+                real(&policy.hidden).iter().for_each(|h| hide(h, &open));
+            }
         }
         if mine {
             ReleaseMutex(turn);
@@ -296,7 +305,7 @@ unsafe fn lower(token: HANDLE) -> Result<()> {
         let mut p: TOKEN_PRIVILEGES = std::mem::zeroed();
         p.PrivilegeCount = 1;
         p.Privileges[0].Attributes = 4; // removed
-        if cfg!(debug_assertions) && std::env::var_os("ROLICA_PROBE_PASS").is_some() {
+        if probe("pass") {
             p.Privileges[0].Attributes = 2; // kept, to see what changes
         }
         ensure!(LookupPrivilegeValueW(null(), wide("SeChangeNotifyPrivilege").as_ptr(), &mut p.Privileges[0].Luid) != 0, last("rights"));
