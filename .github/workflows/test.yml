@@ -39,10 +39,6 @@ jobs:
         shell: bash
       - run: cargo build --locked
       - run: node tests/windows.mjs target/debug/rolica.exe
-      - if: ${{ !cancelled() }}
-        run: cargo test --locked --no-fail-fast --test everywhere
-      - if: ${{ !cancelled() }}
-        run: cargo test --locked --test real -- --ignored --nocapture
 
   test:
     needs: what

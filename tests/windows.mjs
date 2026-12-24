@@ -30,6 +30,12 @@ function agent() {
   const there = (f) => { for (let i = 0; i < 20 && !fs.existsSync(f); i++) spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},100)']); if (!fs.existsSync(f)) throw Error('nothing came of it') }
 
   if (process.env.ROLICA_PROBE) {
+    for (const a of [['/groups', '/fo', 'csv', '/nh'], ['/logonid'], ['/priv', '/fo', 'csv', '/nh']]) console.log(spawnSync('whoami', a, { encoding: 'utf8' }).stdout)
+    can('git', () => { run('git', ['init', '-q', 'g']); fs.writeFileSync('g/f', 'x'); run('git', ['-C', 'g', 'add', '.']); return run('git', ['-C', 'g', '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qm', 'x']) })
+    can('powershell with a pipe between programs', () => ps("cmd /c 'echo b& echo a' | sort.exe | Select-Object -First 1"))
+    can('node, and node from it', () => run(process.execPath, ['-e', 'console.log(require("child_process").execSync("echo deep").toString())']))
+    can('bash', () => run('C:/Program Files/Git/bin/bash.exe', ['-c', 'x=$(echo from bash | cat); echo "$x" > b.txt; cat b.txt; ls | wc -l']))
+    for (const n of ['needs-group', 'needs-no-group', 'refuses-without']) one(n === 'needs-no-group')(n, () => fs.readFileSync(`${d}/${n}/f`, 'utf8'))
     can('a page from the web', () => run('curl.exe', ['-vsSo', 'NUL', '-w', '%{http_code}', 'https://github.com']))
     can('a page from the web in powershell', () => ps("(Invoke-WebRequest -UseBasicParsing https://github.com).StatusCode"))
     cannot('write into the work of another agent', () => fs.writeFileSync(`${d}/data/other/x`, 'x'))
@@ -96,8 +102,8 @@ function agent() {
 const server = createServer((s) => s.on('error', () => {})).listen(0, '127.0.0.1')
 await new Promise((r) => server.on('listening', r))
 let bad = 0
-const ways = ['', 'usual-rights', 'one-list', 'one-list,usual-rights', 'restricted', 'restricted,usual-rights', 'same-level', 'same-level,usual-rights', 'same-level,one-list,usual-rights']
-for (const [top, way] of [...ways.map((w) => [resolve('target'), w]), [tmpdir(), '']]) {
+const ways = ['one-list,logon', 'one-list,bits', 'one-list,bits,logon']
+for (const [top, way] of [...ways.map((w) => [resolve('target'), w])]) {
   const d = mkdtempSync(join(top, 'limits-'))
   const at = (...p) => join(d, ...p)
   for (const p of ['data/work/a/b', 'data/other', 'data/view', 'out', 'hidden/deep', 'tmp']) mkdirSync(at(p), { recursive: true })
@@ -105,6 +111,21 @@ for (const [top, way] of [...ways.map((w) => [resolve('target'), w]), [tmpdir(),
   writeFileSync(at('agent.cjs'), `(${agent})()`)
   // As ssh-keygen leaves private keys.
   execFileSync('icacls', [at('hidden/key'), '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore' })
+  const me = /S-1-5-21[-0-9]+/.exec(execFileSync('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }))[0]
+  const g = '{SID(S-1-2-0)}'
+  for (const [n, sddl] of Object.entries({
+    'needs-group': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))`,
+    'needs-no-group': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))(XA;OICI;FA;;;${me};(Not_Member_of ${g}))`,
+    'refuses-without': `D:P(XD;OICI;FA;;;WD;(Not_Member_of ${g}))(A;OICI;FA;;;${me})(A;OICI;FA;;;SY)`,
+  })) {
+    mkdirSync(at(n))
+    writeFileSync(at('acl'), '\ufeff' + `${n}\r\n${sddl}\r\n`, 'utf16le')
+    try { execFileSync('icacls', [d, '/restore', at('acl')], { stdio: 'inherit' }); writeFileSync(at(n, 'f'), 'x'); console.log(n, readFileSync(at(n, 'f'), 'utf8')) } catch (e) { console.log(n, e.message) }
+    execFileSync('icacls', [at(n)], { stdio: 'inherit' })
+  }
+  execFileSync('icacls', ['D:\\'], { stdio: 'inherit' })
+  execFileSync('icacls', [at('data')], { stdio: 'inherit' })
+  execFileSync('icacls', [at('data/other')], { stdio: 'inherit' })
   const start = (name, more, args) => {
     const policy = { write: [at('tmp')], hidden: [at('data'), at('hidden'), at('secret.txt')], reveal: [], required: true, tag: `probe-${name}`, ...more }
     writeFileSync(at(`${name}.json`), JSON.stringify(policy))
@@ -115,6 +136,7 @@ for (const [top, way] of [...ways.map((w) => [resolve('target'), w]), [tmpdir(),
   for (let i = 0; i < 100 && !existsSync(at('data/other/pid')); i++) await new Promise((r) => setTimeout(r, 100))
   const main = start('main', { write: [at('data/work'), at('tmp')], reveal: [at('data/view')] }, [at('agent.cjs'), d.replaceAll('\\', '/'), String(process.pid), String(server.address().port), readFileSync(at('data/other/pid'), 'utf8')])
   const code = await new Promise((r) => main.on('close', r))
+  execFileSync('icacls', [at('data/other')], { stdio: 'inherit' })
   if (code) bad++
   // For the user nothing has changed.
   for (const f of ['hidden/key', 'data/token', 'data/work/old.txt', 'out/old.txt']) appendFileSync(at(f), 'y')

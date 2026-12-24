@@ -48,6 +48,9 @@ fn last(what: &str) -> anyhow::Error {
 }
 
 pub fn exec(policy: &Policy, program: &str, args: &[String]) -> Result<()> {
+    if probe("logon") && std::env::var_os("ROLICA_STAGE").is_none() {
+        std::process::exit(other_session()? as i32);
+    }
     let path = std::env::var("PATH").unwrap_or_default();
     let exe = crate::os::which(program, &path).with_context(|| format!("no program named {program}"))?;
     let job = hold_together(&policy.tag)?;
@@ -61,6 +64,44 @@ pub fn exec(policy: &Policy, program: &str, args: &[String]) -> Result<()> {
     // SAFETY: the job is ours; ending it also ends this process.
     unsafe { TerminateJobObject(job, code) };
     std::process::exit(code as i32)
+}
+
+/// While this is tried out: the same again, in a logon session of its own.
+fn other_session() -> Result<u32> {
+    use windows_sys::Win32::System::Threading::{CreateProcessWithLogonW, LOGON_NETCREDENTIALS_ONLY};
+    let mut env: Vec<u16> = vec![];
+    for (k, v) in std::env::vars().chain([("ROLICA_STAGE".to_string(), "2".to_string())]) {
+        env.extend(wide(format!("{k}={v}")));
+    }
+    env.push(0);
+    let line = std::env::args().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ");
+    // SAFETY: a probe; the pointers outlive the call.
+    unsafe {
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = size_of::<STARTUPINFOW>() as u32;
+        si.dwFlags = STARTF_USESTDHANDLES;
+        (si.hStdInput, si.hStdOutput, si.hStdError) =
+            (GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE));
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let ok = CreateProcessWithLogonW(
+            wide("agent").as_ptr(),
+            wide("rolica").as_ptr(),
+            wide("x").as_ptr(),
+            LOGON_NETCREDENTIALS_ONLY,
+            null(),
+            wide(line).as_mut_ptr(),
+            CREATE_UNICODE_ENVIRONMENT,
+            env.as_ptr() as *const c_void,
+            null(),
+            &si,
+            &mut pi,
+        );
+        ensure!(ok != 0, last("another session"));
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        let mut code = 1;
+        GetExitCodeProcess(pi.hProcess, &mut code);
+        Ok(code)
+    }
 }
 
 /// Put this process, and with it all it will start, into a job that ends when we or our parent do.
@@ -447,11 +488,14 @@ unsafe fn token(policy: &Policy) -> Result<HANDLE> {
                     .then(|| SID_AND_ATTRIBUTES { Sid: Sid::parse("S-1-5-12").map(|s| std::mem::ManuallyDrop::new(s).0).unwrap(), Attributes: 0 }),
             )
             .collect();
+        let off = if probe("bits") { ["S-1-2-0", "S-1-2-1", "S-1-5-15", "S-1-5-64-10", "S-1-5-113", "S-1-5-114"].as_slice() } else { &[] };
+        let off = off.iter().map(|s| Sid::parse(s)).collect::<Result<Vec<_>>>()?;
+        let off: Vec<_> = off.iter().map(|s| SID_AND_ATTRIBUTES { Sid: s.0, Attributes: 0 }).collect();
         let ok = CreateRestrictedToken(
             own,
             DISABLE_MAX_PRIVILEGE,
-            0,
-            null(),
+            off.len() as u32,
+            if off.is_empty() { null() } else { off.as_ptr() },
             0,
             null(),
             known.len() as u32,
