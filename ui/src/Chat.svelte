@@ -1,10 +1,14 @@
 <script>
   import { tick } from 'svelte'
+  import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
   import Md from './Md.svelte'
+  import Offer from './Offer.svelte'
+  import Plan from './Plan.svelte'
   import { clock, harness } from './lib.js'
   import { act, store } from './store.svelte.js'
 
+  let { narrow = false } = $props()
   let project = $derived(store.project[store.view.project])
   let all = $derived(Object.values(store.message).filter((m) => m.project === store.view.project))
   let shown = $state(60)
@@ -18,13 +22,16 @@
   let input = $state()
   let pane = $state()
   let stick = true
-  let revising = $state('')
+  let revising = $derived(store.view.revise)
 
   $effect(() => {
     store.view.project
     shown = 60
     stick = true
-    revising = ''
+    store.view.revise = ''
+  })
+  $effect(() => {
+    if (revising) input.focus()
   })
   const bottom = () => stick && pane && (pane.scrollTop = pane.scrollHeight)
   // Fonts, long answers and opened details change the height after the text is in.
@@ -41,16 +48,15 @@
     const about = revising
     const [m, ver] = about.split(':')
     draft = ''
-    revising = ''
+    store.view.revise = ''
     stick = true
     bottom()
-    const ok = m ? await act(`/api/missions/${m}/reject`, { text, version: +ver }) : await act('/api/chat', { project: project.id, text })
+    const ok = m ? await act('mission.reject', { id: m, text, version: +ver }) : await act('chat.send', { project: project.id, text })
     if (!ok && !draft) {
       draft = text
-      revising = about
+      store.view.revise = about
     }
     await tick()
-    grow()
   }
   function key(e) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -58,188 +64,127 @@
       send()
     }
   }
-  function grow() {
-    if (!input) return
-    input.style.height = 'auto'
-    input.style.height = `${Math.min(220, input.scrollHeight + 2)}px`
-  }
-  function revise(m) {
-    revising = `${m.id}:${m.plan_version}`
-    input.focus()
-  }
-  const KIND = { promote_role: 'Giữ vai trò mới trong thư viện?', update_role: 'Cập nhật vai trò trong thư viện?', app_context: 'Thêm quy tắc chung cho mọi dự án?' }
+  const answer = (q, text) => text.trim() && act('question.answer', { id: q.id, text })
 </script>
 
-<section class="chat" aria-label="Trò chuyện với leader">
+<section class="chat" class:narrow aria-label="Trò chuyện với trưởng nhóm">
   <header>
-    <span class="star" class:busy={run}><Icon name="leader" size={17} /></span>
+    <Avatar role="leader" size={38} busy={!!run} cli={run?.harness ?? ''} />
     <span class="who">
-      <b>Leader</b>
+      <b>Trưởng nhóm</b>
       <small class="cut">
-        {#if external}phiên bên ngoài đang dẫn dắt
-        {:else if run}{harness(run.harness).name} · {run.activity || 'đang nghĩ'}
-        {:else}{project?.leader_note || 'sẵn sàng'}{/if}
+        {#if external}đang do một phiên bên ngoài dẫn dắt
+        {:else if run}{run.activity || 'đang suy nghĩ'}
+        {:else}{project?.leader_note ? 'đang chờ để làm tiếp' : 'sẵn sàng nghe bạn'}{/if}
       </small>
     </span>
-    {#if run}<button class="btn quiet" onclick={() => act(`/api/projects/${project.id}/leader/stop`)} title="Dừng lượt này"><Icon name="stop" size={14} /></button>{/if}
-    {#if external}<button class="btn quiet" onclick={() => act(`/api/projects/${project.id}/leader/release`)}>Lấy lại</button>{/if}
+    {#if run}<button class="btn small" onclick={() => act('chat.stop', { project: project.id })} title="Dừng câu trả lời này"><Icon name="stop" size={15} />Dừng</button>{/if}
+    {#if external}<button class="btn small" onclick={() => act('chat.release', { project: project.id })}>Lấy lại</button>{/if}
   </header>
 
   <div class="pane" bind:this={pane} onscroll={scrolled}><div class="log" {@attach follow}>
-    {#if all.length > shown}<button class="btn quiet" onclick={() => (shown += 100)}>Tin cũ hơn</button>{/if}
+    {#if all.length > shown}<button class="btn small quiet mid" onclick={() => (shown += 100)}>Tin cũ hơn</button>{/if}
     {#if !all.length && project}
       <div class="hello">
-        <p>Nói cho leader biết bạn cần gì trên <b>{project.name}</b>. Leader sẽ đọc code, lập kế hoạch rồi hỏi bạn duyệt.</p>
+        <p>{project.kind === 'desk' ? 'Cứ nói việc bạn cần, việc gì cũng được.' : `Đây là dự án ${project.name}.`} Trưởng nhóm sẽ tìm hiểu, chọn người phù hợp, rồi đưa kế hoạch để bạn duyệt trước khi làm.</p>
       </div>
     {/if}
     {#each messages as m (m.id)}
       {#if m.kind === 'plan'}
-        {@const mi = store.mission[m.data.mission]}
-        {#if mi}
-          {@const open = mi.status === 'awaiting_approval' && mi.plan_version === m.data.version}
-          {@const tasks = store.tasks(mi.id)}
-          <article class="card" class:open>
-            <button class="head" onclick={() => store.openMission(mi.id)}>
-              <span class="tag">Kế hoạch{m.data.version > 1 ? ` · bản ${m.data.version}` : ''}</span>
-              <b>{m.text}</b>
-            </button>
-            {#if mi.plan_version !== m.data.version}
-              <p class="dim">Đã có bản mới hơn.</p>
-            {:else}
-              {#if open}
-                <ol>
-                  {#each tasks as t (t.id)}
-                    <li>
-                      <button onclick={() => (store.openMission(mi.id), (store.view.task = t.id))}>
-                        <span class="ic"><Icon name={t.role} size={14} /></span>
-                        <span class="cut">{t.title}</span>
-                        <small>{store.role(t.role)?.title ?? t.role}{store.role(t.role)?.status === 'draft' ? ' (mới)' : ''}</small>
-                      </button>
-                    </li>
-                  {/each}
-                </ol>
-                <div class="acts">
-                  <button class="btn main" onclick={() => act(`/api/missions/${mi.id}/approve`, { version: mi.plan_version })}><Icon name="check" size={15} />Duyệt</button>
-                  <button class="btn" onclick={() => revise(mi)}>Góp ý</button>
-                  <button class="btn quiet" onclick={() => act(`/api/missions/${mi.id}/reject`, { text: '', version: mi.plan_version })}>Bỏ</button>
-                </div>
-              {:else}
-                <p class="dim">{tasks.length} việc · {['rejected'].includes(mi.status) ? 'bạn đã bỏ' : 'bạn đã duyệt'}</p>
-              {/if}
-            {/if}
-          </article>
-        {:else}
-          <article class="card"><div class="head"><span class="tag">Kế hoạch</span><b>{m.text}</b></div></article>
-        {/if}
+        <Plan mission={store.mission[m.data.mission]} version={m.data.version} title={m.text} />
       {:else if m.kind === 'review'}
         {@const mi = store.mission[m.data.mission]}
-        <article class="card" class:open={mi?.status === 'in_review' && !mi.changes_requested}>
-          <div class="head"><span class="tag">Sẵn sàng review</span><b>{mi?.title ?? ''}</b></div>
+        {@const on = mi?.status === 'in_review' && !mi.changes_requested}
+        <article class="card" class:open={on}>
+          <div class="head"><small>{on ? 'Đã làm xong, mời bạn xem' : 'Kết quả'}</small><b>{mi?.title ?? ''}</b></div>
           <Md text={m.text} />
-          {#if mi}
-            <div class="acts"><button class="btn {mi.status === 'in_review' && !mi.changes_requested ? 'main' : ''}" onclick={() => (store.view.review = mi.id)}>{mi.status === 'merged' ? 'Xem lại' : 'Mở review'}</button></div>
-          {/if}
+          {#if mi}<button class="btn {on ? 'main' : ''}" onclick={() => (store.view.review = mi.id)}><Icon name="eye" size={18} />{on ? 'Xem kết quả' : 'Xem lại'}</button>{/if}
         </article>
       {:else if m.kind === 'question'}
         {@const q = store.question[m.data.question]}
         {#if q}
           <article class="card" class:open={q.answer == null}>
-            <div class="head"><span class="tag">Leader hỏi</span></div>
+            <div class="head"><small>Trưởng nhóm hỏi bạn</small></div>
             <Md text={q.question} />
             {#if q.answer == null}
-              <div class="acts wrap">
-                {#each q.options as o}<button class="btn" onclick={() => act(`/api/questions/${q.id}`, { text: o })}>{o}</button>{/each}
-              </div>
-              <form onsubmit={(e) => { e.preventDefault(); act(`/api/questions/${q.id}`, { text: e.target.a.value }) }}>
-                <input class="field" name="a" placeholder="Câu trả lời của bạn" autocomplete="off" aria-label="Câu trả lời" />
+              {#if q.options.length}<div class="opts">{#each q.options as o}<button class="btn" onclick={() => answer(q, o)}>{o}</button>{/each}</div>{/if}
+              <form class="row" onsubmit={(e) => { e.preventDefault(); answer(q, e.target.a.value) }}>
+                <input class="field" name="a" placeholder={q.options.length ? 'Hoặc tự viết câu trả lời' : 'Câu trả lời của bạn'} autocomplete="off" aria-label="Câu trả lời" /><button class="btn main">Gửi</button>
               </form>
             {:else}<p class="dim">{q.answer.startsWith('(không cần nữa') ? q.answer.slice(1, -1) : `Bạn trả lời: ${q.answer}`}</p>{/if}
           </article>
         {/if}
-      {:else if m.from === 'system'}
-        <p class="note">{m.text}</p>
+      {:else if m.from === 'system'}<p class="note">{m.text}</p>
       {:else}
-        <article class={m.from}>
-          <Md text={m.text} />
-          <time>{clock(m.at)}</time>
-        </article>
+        <article class={m.from}><Md text={m.text} /><time>{clock(m.at)}</time></article>
       {/if}
     {/each}
-    {#each proposals as p (p.id)}
-      <article class="card open">
-        <div class="head"><span class="tag">{KIND[p.kind]}</span><b>{p.title}</b></div>
-        <p class="soft">{p.reason}</p>
-        {#if p.kind === 'app_context'}<Md text={p.body} />{:else}
-          <details><summary>Xem nội dung vai trò</summary><pre>{p.body}</pre></details>
-        {/if}
-        <div class="acts">
-          <button class="btn main" onclick={() => act(`/api/proposals/${p.id}`, { accept: true })}>Đồng ý</button>
-          <button class="btn quiet" onclick={() => act(`/api/proposals/${p.id}`, { accept: false })}>Không</button>
-        </div>
-      </article>
-    {/each}
+    {#each proposals as p (p.id)}<Offer proposal={p} />{/each}
     {#if run}
-      <article class="leader">
-        {#if writing}<Md text={writing} />{:else}<span class="think"><i></i><i></i><i></i></span>{/if}
+      <article class="leader" aria-live="polite">
+        {#if writing}<Md text={writing} />{:else}<span class="think" title={harness(run.harness).name}><i></i><i></i><i></i></span>{/if}
+      </article>
+    {:else if project?.leader_note && !external}
+      <article class="card" role="status">
+        <div class="head"><b>Việc này được giữ lại và sẽ tự chạy tiếp</b></div>
+        {#if store.lacks}
+          <p>{store.lacks === 'login' ? 'Trợ lý AI trên máy cần bạn đăng nhập trước.' : 'Đội chưa có trợ lý AI nào để làm việc.'}</p>
+          <button class="btn main" onclick={() => store.welcome()}>{store.lacks === 'login' ? 'Đăng nhập' : 'Cài trợ lý'}</button>
+        {:else}
+          <p>{project.leader_note}</p>
+          <button class="btn small" onclick={() => store.go('accounts')}><Icon name="key" size={16} />Xem tài khoản AI</button>
+        {/if}
       </article>
     {/if}
   </div></div>
 
   <footer>
-    {#if revising}
-      <div class="mode">Góp ý cho kế hoạch <button aria-label="Thôi góp ý" onclick={() => (revising = '')}><Icon name="close" size={13} /></button></div>
-    {/if}
+    {#if revising}<div class="mode">Bạn đang góp ý cho kế hoạch<button class="btn small quiet" onclick={() => (store.view.revise = '')}>Thôi</button></div>{/if}
     <div class="box">
-      <textarea bind:this={input} bind:value={draft} oninput={grow} onkeydown={key} rows="1" class="field" disabled={!project} placeholder={revising ? 'Bạn muốn đổi gì trong kế hoạch?' : 'Nhắn cho leader'} aria-label="Tin nhắn"></textarea>
-      <button class="go" onclick={send} disabled={!draft.trim()} aria-label="Gửi"><Icon name="send" size={16} /></button>
+      <textarea bind:this={input} bind:value={draft} onkeydown={key} rows="1" disabled={!project} placeholder={revising ? 'Bạn muốn đổi gì?' : 'Nhắn cho trưởng nhóm'} aria-label="Tin nhắn"></textarea>
+      <button class="go" onclick={send} disabled={!draft.trim()} aria-label="Gửi"><Icon name="send" size={20} /></button>
     </div>
   </footer>
 </section>
 
 <style>
-  .chat { display: flex; flex-direction: column; min-height: 0; height: 100%; background: var(--panel); }
-  header { display: flex; align-items: center; gap: 11px; padding: 0 10px 0 16px; height: 56px; border-bottom: 1px solid var(--line); flex: none; }
-  .star { color: var(--you); }
-  .star.busy { animation: spin 3s var(--ease) infinite; }
-  @keyframes spin { to { transform: rotate(72deg); } }
+  .chat { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+  .chat.narrow { background: var(--panel); border-left: 1px solid var(--line); }
+  header { display: flex; align-items: center; gap: 0.85rem; padding: 0 1rem; height: 4rem; border-bottom: 1px solid var(--line); flex: none; }
+  .chat:not(.narrow) header, .chat:not(.narrow) .log, .chat:not(.narrow) footer > * { width: min(48rem, 100%); margin-inline: auto; }
+  .chat:not(.narrow) header { border: 0; }
   .who { flex: 1; min-width: 0; line-height: 1.35; }
-  .who b { font-weight: 650; }
-  .who small { display: block; color: var(--dim); font-size: 11.5px; }
+  b { font-weight: 600; }
+  .who small { display: block; color: var(--dim); font-size: 0.86rem; }
   .pane { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
-  .log { padding: 16px; min-height: 100%; display: flex; flex-direction: column; gap: 13px; }
-  article { animation: rise 0.35s var(--ease) backwards; overflow-wrap: anywhere; }
-  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
-  .user { align-self: flex-end; max-width: 88%; background: var(--lift); padding: 8px 13px; border-radius: 13px 13px 4px 13px; }
-  time { display: block; font-size: 10.5px; color: var(--dim); margin-top: 3px; }
+  .log { padding: 1.1rem 1rem; min-height: 100%; display: flex; flex-direction: column; gap: 1rem; }
+  .mid { align-self: center; }
+  article { animation: rise 0.35s var(--ease) backwards; overflow-wrap: anywhere; min-width: 0; }
+  .user { align-self: flex-end; max-width: 86%; background: var(--lift); padding: 0.65rem 1rem; border-radius: 1.1rem 1.1rem 0.3rem 1.1rem; }
+  time { display: block; font-size: 0.82rem; color: var(--dim); margin-top: 0.2rem; }
   .user time { text-align: right; }
-  .note { font-size: 12px; color: var(--dim); text-align: center; padding: 0 12px; overflow-wrap: anywhere; }
-  .hello { margin: auto 6px; color: var(--soft); font-size: 14.5px; }
-  .card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 13px; background: var(--bg); display: grid; gap: 9px; min-width: 0; }
-  .card.open { border-color: rgb(255 180 84 / 0.5); }
-  .head { display: grid; gap: 1px; }
-  .head b { font-weight: 650; font-size: 14px; }
-  .tag { font-size: 11.5px; color: var(--you); }
-  .card:not(.open) .tag { color: var(--dim); }
-  ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
-  li button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 4px 6px; margin: 0 -6px; border-radius: 6px; font-size: 12.5px; }
-  li button:hover { background: var(--raise); }
-  li .cut { flex: 1; }
-  li small { color: var(--dim); white-space: nowrap; }
-  .ic { color: var(--dim); }
-  .acts { display: flex; gap: 7px; }
-  .acts.wrap { flex-wrap: wrap; }
-  .acts.wrap .btn { white-space: normal; height: auto; min-height: 32px; padding: 5px 12px; }
-  summary { cursor: pointer; color: var(--soft); font-size: 12.5px; }
-  details pre { white-space: pre-wrap; max-height: 300px; overflow: auto; font-size: 11.5px; color: var(--soft); }
-  .think { display: inline-flex; gap: 5px; padding: 6px 0; }
-  .think i { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); animation: blink 1.2s infinite; }
+  .note { font-size: 0.87rem; color: var(--dim); text-align: center; padding: 0 1rem; overflow-wrap: anywhere; }
+  .hello { margin: auto; max-width: 30rem; display: grid; justify-items: center; gap: 1.1rem; text-align: center; color: var(--soft); font-size: 1.06rem; }
+  .card { padding: 1rem 1.1rem; display: grid; gap: 0.8rem; justify-items: start; }
+  .card > :global(.md) { width: 100%; min-width: 0; }
+  .narrow .card { background: var(--bg); }
+  .card.open { border-color: var(--you); background: var(--you-soft); }
+  .head small { display: block; color: var(--dim); font-size: 0.86rem; }
+  .open .head small { color: var(--you-text); font-weight: 600; }
+  .opts { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .opts .btn { white-space: normal; text-align: left; }
+  form { width: 100%; }
+  .think { display: inline-flex; gap: 0.35rem; padding: 0.5rem 0; }
+  .think i { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--run); animation: blink 1.2s infinite; }
   .think i:nth-child(2) { animation-delay: 0.16s; }
   .think i:nth-child(3) { animation-delay: 0.32s; }
-  @keyframes blink { 0%, 70%, 100% { opacity: 0.3; } 35% { opacity: 1; } }
-  footer { padding: 10px 14px 14px; border-top: 1px solid var(--line); }
-  .mode { display: flex; align-items: center; gap: 8px; color: var(--you); font-size: 12px; padding: 0 2px 6px; }
-  .box { position: relative; }
-  .box textarea { padding: 10px 46px 10px 13px; min-height: 42px; border-radius: 12px; display: block; }
-  .go { position: absolute; right: 6px; bottom: 6px; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--you); color: #241703; transition: opacity 0.2s, transform 0.2s var(--ease); }
-  .go:disabled { opacity: 0; transform: scale(0.7); }
+  @keyframes blink { 0%, 70%, 100% { opacity: 0.25; transform: none; } 35% { opacity: 1; transform: translateY(-0.2rem); } }
+  footer { padding: 0.6rem 1rem 1rem; }
+  .mode { display: flex; align-items: center; justify-content: space-between; color: var(--you-text); font-weight: 600; font-size: 0.9rem; padding: 0 0.2rem 0.3rem; }
+  .box { display: flex; align-items: flex-end; background: var(--panel); border: 1.5px solid var(--line2); border-radius: 1.15rem; padding: 0.3rem; transition: border-color 0.2s; }
+  .box:focus-within { border-color: var(--you); }
+  textarea { flex: 1; min-width: 0; border: 0; outline: none; background: none; resize: none; padding: 0.6rem 0.8rem; field-sizing: content; max-height: 14rem; line-height: 1.5; }
+  textarea::placeholder { color: var(--dim); }
+  .go { width: 2.7rem; height: 2.7rem; border-radius: 0.9rem; display: grid; place-items: center; background: var(--you); color: var(--you-ink); flex: none; transition: opacity 0.2s; }
+  .go:disabled { opacity: 0.35; }
 </style>

@@ -4,35 +4,55 @@ Tài liệu này dành cho người sửa Rolica. Cách dùng nằm ở [README]
 
 ## Hình dạng chung
 
-Một binary Rust chạy nền, giữ trạng thái trong SQLite, và phục vụ giao diện Svelte ở `http://rolica.localhost:4747`. Mỗi agent là một tiến trình CLI thật.
+Một binary Rust chạy nền, giữ trạng thái trong SQLite, và phục vụ giao diện Svelte ở `http://rolica.localhost:4747`. Mỗi agent là một tiến trình CLI thật. Lập trình chỉ là một loại việc; phần lõi không giả định gì về nội dung.
 
 | Phần | Tệp | Việc |
 |---|---|---|
-| Lịch chạy | `src/engine.rs` | Chọn việc, chọn CLI, chạy agent, xử lý kết quả, gộp code |
-| Vòng đời nhiệm vụ | `src/mission.rs` | Kế hoạch, duyệt, kiểm tra cuối, review, merge, huỷ |
-| Leader | `src/leader.rs` | Phiên leader tích hợp, hộp tin, bàn giao leader |
-| Công cụ cho agent | `src/mcp.rs` | MCP server: báo cáo của agent và các lệnh của leader |
-| CLI | `src/harness/` | Claude (stream-json), Codex (app-server), còn lại qua ACP |
-| Sandbox | `src/sandbox.rs` | Landlock và seccomp |
-| Git | `src/git.rs` | Worktree, gộp, merge |
+| Danh sách hành động | `src/actions.rs` | Mọi thứ người dùng làm được. Giao diện và terminal cùng gọi vào đây |
+| Lịch chạy | `src/engine.rs`, `src/integrate.rs` | Chọn việc, chọn CLI, chạy agent, gộp kết quả |
+| Vòng đời nhiệm vụ | `src/mission.rs` | Dự án, kế hoạch, duyệt, kiểm tra cuối, nhận, hoàn tác |
+| Trưởng nhóm | `src/leader.rs`, `src/learn.rs` | Phiên trưởng nhóm, hộp tin, rút kinh nghiệm cho vai trò |
+| Trao đổi giữa agent | `src/team.rs` | Nhắn, hỏi, xem ai đang làm gì |
+| Công cụ cho agent | `src/mcp.rs` | MCP server của Rolica |
+| Khởi động agent | `src/launch.rs` | Tham số, công cụ, biến môi trường, giới hạn của một lượt chạy |
+| CLI | `src/harness/`, `src/clis.rs` | Claude (stream-json), Codex (app-server), còn lại qua ACP; hạn mức, model |
+| Cài đặt máy | `src/setup.rs`, `src/official.rs`, `src/fetch.rs` | Tải CLI từ nhà phát hành, đối chiếu chữ ký |
+| Kho | `src/store.rs`, `src/gate.rs`, `src/oauth.rs` | Skill, MCP server, plugin; cổng tới MCP server |
+| Hook và quy tắc công cụ | `src/hooks.rs` | Một cách gọi tên công cụ cho mọi CLI |
+| Giới hạn | `src/sandbox/`, `src/os/` | Một tệp cho mỗi hệ điều hành |
+| Git | `src/git.rs` | Bản sao làm việc, gộp, lịch sử của thư mục thường |
 | Vai trò, ngữ cảnh | `src/roles.rs`, `src/context.rs` | Thư viện vai trò, ghi chú dự án |
-| HTTP | `src/api.rs` | API, WebSocket, kiểm tra quyền |
+| HTTP, terminal | `src/api.rs`, `src/terminal.rs` | API, WebSocket, quyền; lệnh sinh ra từ danh sách hành động |
+
+## Một danh sách hành động
+
+Thêm một khả năng nghĩa là thêm một dòng vào `ACTIONS` và một nhánh trong `run`. Lệnh terminal tự có (`mission.show` thành `rolica mission show`). Test `the_page_and_the_terminal_can_do_the_same` thất bại nếu một hành động không có chỗ trên giao diện.
+
+## Nơi làm việc
+
+- **Dự án Git:** mỗi việc có worktree và nhánh riêng, như trước.
+- **Thư mục thường:** Rolica giữ lịch sử trong một kho Git riêng ở thư mục dữ liệu (`folders/`), không đặt gì vào thư mục của người dùng ngoài `.rolica/context`. Tệp quá lớn và kho lồng bên trong được để ngoài bản sao, và agent được báo điều đó. Thư mục nằm trong một kho Git khác vẫn là dự án riêng nếu nó được tạo mới không chọn Git, nếu kho đó bỏ qua nó, chưa có commit, hoặc rộng quá mức được phép (ví dụ cả thư mục cá nhân). Các trường hợp còn lại, dự án là cả kho.
+- **Không dự án:** một thư mục thường ở `~/Rolica/Chung`, tạo khi cần.
+- **Nhiều dự án:** một nhiệm vụ có một `Part` cho mỗi nơi. Mỗi phần có nhánh, lệnh kiểm tra và lần gộp riêng; người dùng nhận tất cả cùng lúc.
+- **Ngoài bản sao (`reach`):** việc nói về chính những tệp trên máy, như dọn thư mục Tải về, thì làm trực tiếp ở đó. Kế hoạch nêu rõ từng thư mục và người dùng phải đồng ý.
+
+`Mission.grants` ghi những gì người dùng đã đồng ý: dự án, thư mục trực tiếp, MCP server, plugin, và việc không cần người soát. Việc thêm sau vượt ra ngoài đó thì bị từ chối.
 
 ## Vòng đời
 
 Nhiệm vụ: `awaiting_approval → running → wrapping_up → in_review → merging → merged`.
 Có thể quay lại `running` từ `wrapping_up` và `in_review` khi có thêm việc. `rejected` và `cancelled` là kết thúc.
 
-Việc: `pending → running → integrating → done`. Rẽ sang `blocked` khi agent không đi tiếp được, lúc đó leader quyết định.
+Việc: `pending → running → integrating → done`. Rẽ sang `blocked` khi agent không đi tiếp được, lúc đó trưởng nhóm quyết định.
 
-- Mỗi việc ghi code có worktree và nhánh riêng. Rolica gộp phần mới nhất của nhiệm vụ vào đó, chạy lệnh kiểm tra, rồi mới gộp lên nhánh nhiệm vụ.
+- Mỗi việc có quyền sửa có worktree và nhánh riêng. Rolica gộp phần mới nhất của nhiệm vụ vào đó, chạy lệnh kiểm tra, rồi mới gộp lên nhánh nhiệm vụ.
 - Hai việc khai báo cùng tệp thì không chạy cùng lúc.
-- Việc ghi code nào cũng phải có một bước kiểm tra phía sau. Bước kiểm tra ưu tiên CLI khác với CLI của người viết.
+- Việc có quyền sửa nào cũng phải có một bước kiểm tra phía sau, trừ khi người dùng nói không cần (`unchecked`, hiện rõ trong kế hoạch). Bước kiểm tra ưu tiên CLI khác với CLI của người viết.
 - Kết luận chỉ có giá trị cho bản code đã được đọc. Tác giả sửa xong thì kết luận cũ bị bỏ và bước kiểm tra chạy lại.
 
 ## Quy tắc khi sửa code
 
-1. **Quyết định trạng thái phải giữ khoá `decide`**, và đọc lại trạng thái bên trong `db.update`. Mọi `await` đều là lúc người dùng có thể huỷ hoặc leader có thể thêm việc.
+1. **Quyết định trạng thái phải giữ khoá `decide`**, và đọc lại trạng thái bên trong `db.update`. Mọi `await` đều là lúc người dùng có thể huỷ hoặc trưởng nhóm có thể thêm việc.
 2. **Thao tác Git trên worktree chung phải giữ `repo_lock` của dự án.** Lấy `repo_lock` trước, `decide` sau. Không `await` khi đang giữ `decide`.
 3. **Một lượt chạy còn trong `live` thì thư mục của việc đó còn đang được dùng.** Chỉ gỡ khỏi `live` khi đã xử lý xong kết quả.
 4. **Engine không bị giam trong sandbox.** Vì vậy nó không được đi theo symlink hay tin tên tệp do agent tạo ra.
@@ -48,30 +68,88 @@ Ba điều rút ra từ thử tải và thử CLI thật:
 
 | Token | Ai giữ | Làm được |
 |---|---|---|
-| `User` | Giao diện, lệnh `rolica` | Mọi thứ, gồm duyệt, merge, trả lời |
-| `Leader` | Leader tích hợp (một dự án) hoặc phiên bên ngoài | Lập kế hoạch, thêm việc, gửi review |
-| `Worker` | Một lượt chạy | `submit_report` |
+| `User` | Giao diện, lệnh `rolica` | Mọi hành động, gồm duyệt, nhận kết quả, trả lời, cho thêm quyền |
+| `Leader` | Trưởng nhóm có sẵn (một dự án) hoặc phiên bên ngoài | Lập kế hoạch, thêm việc, gửi review |
+| `Worker` | Một lượt chạy | Nộp báo cáo, trao đổi với đội, gọi MCP server được giao |
 
 Giao diện đăng nhập bằng liên kết dùng một lần, sau đó dùng cookie `HttpOnly; SameSite=Strict`. Máy chủ chỉ nghe trên 127.0.0.1 và kiểm tra `Host` cùng `Origin`.
 
-## Sandbox
+## Giới hạn
 
-Agent, lệnh kiểm tra và lệnh chuẩn bị đều chạy qua `rolica __sandbox`.
+Agent, MCP server chạy trên máy, lệnh kiểm tra và lệnh chuẩn bị đều chạy qua `rolica __sandbox`.
 
-- **Ghi:** worktree của việc (nếu vai trò có quyền), thư mục tạm, cache gói, thư mục trạng thái của CLI đang dùng.
-- **Ẩn:** các đường dẫn trong `hidden_paths`, dữ liệu và cấu hình của Rolica, bản checkout của người dùng (trừ `.git` chỉ đọc và thư mục dùng chung), thư mục của các CLI khác.
-- **Unix socket:** bị chặn, để agent không tới được D-Bus, từ đó tới keyring và systemd. Landlock ABI 9 chặn theo đường dẫn. Kernel cũ hơn dùng bộ lọc seccomp cấm tạo socket `AF_UNIX` và cấm io_uring.
+- **Ghi:** bản sao của việc (nếu vai trò có quyền), thư mục tạm, cache gói, thư mục trạng thái của CLI đang dùng, và các thư mục trực tiếp đã được đồng ý.
+- **Ẩn:** các đường dẫn trong `hidden_paths`, dữ liệu và cấu hình của Rolica, dự án gốc của người dùng, thư mục của các CLI khác.
 - **Không chặn:** mạng TCP.
 
-Khi agent kết thúc, mọi tiến trình mang nhãn `ROLICA_RUN` của lượt đó bị dừng, kể cả tiến trình đã tách nhóm.
+| Hệ | Cơ chế | Khác biệt |
+|---|---|---|
+| Linux | Landlock và seccomp | Chặn cả Unix socket, để agent không tới được D-Bus, kho mật khẩu và systemd. Kernel chưa có Landlock ABI 9 thì cấm hẳn socket `AF_UNIX` và io_uring |
+| macOS | `sandbox-exec` | Chặn thêm Apple Events, `launchctl`, `open`, `osascript` |
+| Windows | Token `WRITE_RESTRICTED` và job object | Chỉ giới hạn ghi, không ẩn được tệp đọc. Nơi mà mọi người dùng của máy đều ghi được (nhóm `Everyone`) thì agent cũng ghi được, vì thiếu nhóm này thì ngay cả thiết bị `NUL` cũng không dùng được |
+
+`sandbox::strength` thử thật để biết máy giới hạn được đến đâu. Không giới hạn được ghi thì đội không chạy, trừ khi người dùng bật `allow_unsandboxed`; `Policy.required` chặn thêm một lần ngay lúc khởi động tiến trình.
+
+Khi agent kết thúc, mọi tiến trình mang nhãn của lượt đó bị dừng, kể cả tiến trình đã tách nhóm.
+
+## CLI chính chủ
+
+`official.rs` chỉ biết địa chỉ của nhà phát hành và luôn đối chiếu mã kiểm tra họ công bố. Trước khi dùng một CLI có sẵn trên máy, Rolica so tệp chạy với bản phát hành cùng số phiên bản. Bản bị sửa hoặc không rõ nguồn thì không được chạy, trừ khi người dùng tắt `official_only`.
+
+## Vai trò
+
+Trưởng nhóm tạo và sửa vai trò bằng `create_role`. `Role::widens` so bản mới với bản cũ: thêm quyền, MCP server, plugin, công cụ, nơi được sửa, hoặc bớt lệnh cấm thì thành đề xuất chờ người dùng. Đề xuất mới cho cùng một thứ thay đề xuất cũ. Mọi bản cũ được giữ.
+
+`paths` nhận tệp, thư mục hoặc mẫu (`**/*.md`). Thay đổi ngoài đó bị bỏ. Phần bị bỏ được ghi vào báo cáo cho người làm tiếp, và nếu không còn gì thì việc chuyển sang bị kẹt thay vì "xong".
+
+## Kho và cổng MCP
+
+Thêm một thứ vào kho có hai bước: `look` tải về chỗ chờ và nói bên trong có gì, sẽ chạy gì; `take` đưa vào kho. Không bước nào chạy thứ vừa tải.
+
+Agent không tự khởi động MCP server. Chúng gọi `/gate/TÊN` trên máy; Rolica khởi động server trong giới hạn của lượt chạy đó hoặc gọi server trên web. Nhờ vậy mọi CLI dùng được mọi server, khoá không lọt vào agent, và quy tắc công cụ cùng hook áp dụng như nhau.
+
+## Hook
+
+`hooks.rs` mô tả mỗi lần dùng công cụ theo một cách chung (`shell`, `edit`, `read`, `web`, `skill`, `mcp:SERVER/TOOL`). Mỗi CLI nối vào đó bằng cơ chế riêng của nó. Mã thoát 2 là từ chối, kèm lý do ở stderr.
+
+| CLI | Hỏi trước và báo sau mỗi công cụ bằng |
+|---|---|
+| Claude Code | hook HTTP trong `settings.json` của lượt chạy |
+| Codex | hook lệnh `rolica __hook`, truyền riêng cho phiên. Codex chỉ chạy hook mà nó được báo mã băm, nên Rolica xin danh sách rồi chỉ tin đúng hook của mình; hook lạ trong dự án vẫn không chạy |
+| GitHub Copilot | plugin của lượt chạy (`--plugin-dir`) với cùng lệnh `rolica __hook` |
+| OpenCode | plugin nhỏ `assets/opencode.js` |
+| CLI khác qua ACP | câu hỏi xin phép của ACP; chỉ có phần hỏi trước |
+
+Tất cả đi về `/hook/claude/…`. Bị từ chối theo cách này thì agent nghe lý do ngay và làm tiếp trong cùng một lượt. Nếu từ chối qua câu hỏi xin phép, nhiều CLI kết thúc lượt, và lượt sau tốn thêm hạn mức của người dùng. Tin của đồng đội cũng vào bằng đường này, giữa lúc đang làm. Với Codex, Copilot và OpenCode, hook bị lỗi thì công cụ cũng bị từ chối.
+
+Quy tắc về lệnh nhìn xuyên qua `bash -c`, `sudo`, `env`, `xargs`, `find -exec` và đường dẫn đầy đủ. Quy tắc cho phép thì chặt hơn: từng lệnh phải được viết đúng như quy tắc. Đây là quy ước làm việc, còn hàng rào thật là giới hạn của hệ điều hành.
+
+OpenCode tải một thư viện 180 MB cho việc viết plugin ở lần chạy đầu và chờ nó khi có plugin. Plugin của Rolica không cần, nên Rolica bảo npm bên trong OpenCode đừng tải (`npm_config_offline`), và trả lại bình thường cho lệnh của agent. Các lệnh hỏi nhanh như `opencode models` bỏ lại ổ khoá, nên chúng có thư mục trạng thái riêng.
+
+## Agent nói chuyện với nhau
+
+`tell_team` để lại lời nhắn, `ask_teammate` hỏi và chờ tối đa ba phút, `team_status` cho biết ai làm gì. Lời nhắn tới nơi cùng kết quả của lần dùng công cụ kế tiếp nếu CLI cho phép, hoặc khi lượt nói kết thúc. Thư mục `shared/` của nhiệm vụ dành cho tệp tạm dùng chung.
 
 ## Hết hạn mức
+
+Hạn mức được hỏi mà không gọi model: Codex qua `account/rateLimits/read`, Copilot qua `account.getQuota` (`--headless --stdio`), agy qua `usage`; Claude báo trong lúc chạy. Tài khoản có `on_request` ("Để dành") chỉ nhận việc ghi đích danh nó, hoặc làm trưởng nhóm khi đứng đầu `leader_harnesses`. Lượt chạy ghi lại model thật sự đã dùng (`used_model`), vì hãng có thể đổi model.
 
 Mỗi adapter phân loại lỗi thành `Limited`, `Login` hoặc `Failed`. Với hai loại đầu, Rolica cho CLI đó nghỉ đến giờ mở lại, viết ghi chú bàn giao từ nhật ký (agent đã dừng không cần làm gì), rồi chạy tiếp trong cùng worktree bằng CLI khác. Lần chuyển này không tính là một lần thử hỏng. Danh sách `harnesses` của vai trò là thứ tự ưu tiên, không phải giới hạn.
 
 ## Kiểm thử
 
-`tests/e2e.rs` chạy binary thật, sandbox thật và Git thật. Agent là `rolica __fake-agent`, một ACP agent làm theo kịch bản JSON (`src/fake.rs`). Lỗi nào từng gặp ở lịch chạy hay sandbox thì có một kịch bản ở đó.
+`tests/everywhere.rs` (ba hệ điều hành) và `tests/e2e.rs` (thêm phần riêng của Linux) chạy binary thật, giới hạn thật và Git thật. Agent là `rolica __fake-agent`, một ACP agent làm theo kịch bản JSON (`src/fake.rs`). Lỗi nào từng gặp ở lịch chạy hay sandbox thì có một kịch bản ở đó.
+
+`tests/newcomer.mjs` là một người chưa từng dùng máy tính: mở lần đầu trên máy không có mạng, rồi giao việc, trả lời, duyệt, xem, nhận, hoàn tác một lá thư, tạo dự án, và giao việc chỉ bằng bàn phím. Nó bấm vào chữ nhìn thấy được, như người thật. Mỗi màn hình được đo ở nền sáng, nền tối và cửa sổ hẹp:
+
+- nút và ô nhập nào cũng có tên; chỗ bấm rộng ít nhất 24 điểm ảnh; không phải cuộn ngang
+- chữ tương phản ít nhất 4,5 (chữ lớn: 3) và không nhỏ hơn 12 điểm ảnh
+- không có từ chỉ người lập trình mới hiểu, trừ vài trang được ghi rõ trong tệp
+- từ lúc muốn tới lúc nhận thư không quá 6 lần bấm
+
+## Lời nói với người dùng
+
+Lỗi kỹ thuật có hai nơi đến. `src/plain.rs` nói lại bằng lời thường cho người dùng (mất mạng, đĩa đầy, trang bận, trợ lý AI dừng giữa chừng). Nguyên văn nằm trong nhật ký, trong lượt chạy, và ở `Task.reason` cho trưởng nhóm; `Task.waiting` là câu người dùng đọc. Khi thêm một lý do mới cho `block`, hãy viết cả hai.
 
 ## Chạy lâu ngày
 
@@ -94,13 +172,13 @@ Khi `.git` hỏng hoặc biến mất, Git tự tìm lên thư mục cha và có
 
 Rolica chép CSDL sang `rolica.db.bak` sau khi chạy một phút, rồi mỗi giờ và mỗi lần dừng. Bản mới chỉ thay bản cũ sau khi được đọc lại và không hỏng. `rolica restore` dùng bản đó và giữ lại tệp hỏng; lệnh từ chối chạy khi máy chủ đang bật. Code nằm trong Git nên không phụ thuộc bản sao lưu này.
 
-## Leader quên việc
+## Trưởng nhóm quên việc
 
-Có lúc chỉ leader mới gỡ được: mọi việc còn lại đều bị vướng, hoặc lần kiểm tra cuối thất bại. Nếu khi đó không ai đang làm, không có tin chờ và không có câu hỏi cho người dùng, Rolica nhắc leader sau 10 giây, tối đa hai lần. Sau đó người dùng được báo một lần.
+Có lúc chỉ trưởng nhóm mới gỡ được: mọi việc còn lại đều bị vướng, hoặc lần kiểm tra cuối thất bại. Nếu khi đó không ai đang làm, không có tin chờ và không có câu hỏi cho người dùng, Rolica nhắc trưởng nhóm sau 10 giây, tối đa hai lần. Sau đó người dùng được báo một lần.
 
 ## Commit mới của nhánh chính
 
-Nhiệm vụ tách nhánh lúc được duyệt. Khi leader cho chạy lại hoặc thêm việc, Rolica gộp các commit mới của nhánh chính vào trước, vì đó thường là thứ việc ấy đang chờ. Nếu xung đột thì bỏ qua, bước gộp cuối nhiệm vụ sẽ xử lý.
+Nhiệm vụ tách nhánh lúc được duyệt. Khi trưởng nhóm cho chạy lại hoặc thêm việc, Rolica gộp các commit mới của nhánh chính vào trước, vì đó thường là thứ việc ấy đang chờ. Nếu xung đột thì bỏ qua, bước gộp cuối nhiệm vụ sẽ xử lý.
 
 ## Lệnh kiểm tra hỏng từ trước
 

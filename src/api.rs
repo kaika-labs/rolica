@@ -1,7 +1,8 @@
 //! HTTP on the loopback interface: the UI, its API and live feed, and MCP.
 use crate::{
-    context,
+    actions::{self, page_of, work_of},
     engine::{Engine, Scope},
+    hooks::Use,
     mcp,
     model::*,
 };
@@ -15,7 +16,6 @@ use axum::{
     routing::{get, post},
 };
 use rust_embed::RustEmbed;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -37,7 +37,7 @@ const COOKIE: &str = "rolica";
 struct Fail(StatusCode, String);
 impl<E: Into<anyhow::Error>> From<E> for Fail {
     fn from(e: E) -> Self {
-        Fail(StatusCode::BAD_REQUEST, format!("{:#}", e.into()))
+        Fail(StatusCode::BAD_REQUEST, crate::plain::error(&e.into()))
     }
 }
 impl IntoResponse for Fail {
@@ -55,26 +55,16 @@ pub fn router(e: Arc<Engine>) -> Router {
         .route("/api/state", get(state))
         .route("/api/ticket", post(ticket))
         .route("/api/shutdown", post(shutdown))
-        .route("/api/chat", post(chat))
-        .route("/api/projects", post(add_project))
-        .route("/api/projects/{id}", post(edit_project))
-        .route("/api/projects/{id}/missions", get(older_missions))
-        .route("/api/projects/{id}/context", get(project_context))
-        .route("/api/projects/{id}/leader/stop", post(stop_leader))
-        .route("/api/projects/{id}/leader/release", post(release_leader))
-        .route("/api/missions/{id}/{action}", post(mission_action))
-        .route("/api/missions/{id}/diff", get(mission_diff))
-        .route("/api/tasks/{id}/diff", get(task_diff))
-        .route("/api/runs/{id}/log", get(run_log))
-        .route("/api/questions/{id}", post(answer))
-        .route("/api/proposals/{id}", post(proposal))
-        .route("/api/harness/{name}/retry", post(retry_harness))
-        .route("/api/app-context", post(set_app_context))
+        .route("/api/do/{action}", post(act))
         .route("/ws", get(feed))
         .route_layer(middleware::from_fn_with_state(e.clone(), user_only));
     Router::new()
         .merge(api)
         .route("/mcp", post(mcp_post).fallback(|| async { StatusCode::METHOD_NOT_ALLOWED }))
+        .route("/gate/{name}", post(gate).delete(|| async { StatusCode::OK }).fallback(|| async { StatusCode::METHOD_NOT_ALLOWED }))
+        .route("/hook/claude/{event}", post(claude_hook))
+        .route("/oauth/callback", get(signed_in))
+        .route("/view/{token}/{*path}", get(view))
         .route("/login", get(login))
         .route("/api/health", get(|| async { Json(json!({"app":"rolica","version":env!("CARGO_PKG_VERSION")})) }))
         .fallback(ui)
@@ -89,7 +79,11 @@ fn port(e: &Engine) -> &str {
 
 /// Refuse other sites that point a browser at this port (DNS rebinding, cross-site requests).
 async fn local_only(State(e): State<Arc<Engine>>, req: Request, next: Next) -> Response {
-    if !from_here(port(&e), req.headers()) {
+    let mut heads = req.headers().clone();
+    if req.uri().path().starts_with("/view/") {
+        heads.remove(header::ORIGIN); // its address is the secret
+    }
+    if !from_here(port(&e), &heads) {
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     }
     let mut r = next.run(req).await;
@@ -97,12 +91,14 @@ async fn local_only(State(e): State<Arc<Engine>>, req: Request, next: Next) -> R
     for (k, v) in [
         (
             "content-security-policy",
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         ),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
     ] {
-        hd.insert(k, v.parse().expect("static header"));
+        if !hd.contains_key(k) {
+            hd.insert(k, v.parse().expect("static header"));
+        }
     }
     r
 }
@@ -171,31 +167,6 @@ async fn ui(req: Request) -> Response {
     ([(header::CONTENT_TYPE, mime.as_ref()), (header::CACHE_CONTROL, cache)], Body::from(f.data)).into_response()
 }
 
-/// How many missions the page gets at a time, besides the open ones.
-const PAGE: usize = 30;
-
-/// Split off the newest missions before the one called `before`. The second value is where the next page starts.
-fn page_of(mut all: Vec<Mission>, before: Option<&str>) -> (Vec<Mission>, Option<String>) {
-    let end = before.and_then(|b| all.iter().position(|m| m.id == b)).unwrap_or(all.len());
-    let start = end.saturating_sub(PAGE);
-    let next = (start > 0).then(|| all[start].id.clone());
-    let mut n = 0;
-    all.retain(|m| {
-        n += 1;
-        (start < n && n <= end) || (before.is_none() && m.status.is_open())
-    });
-    (all, next)
-}
-
-fn work_of(e: &Engine, missions: &[Mission]) -> anyhow::Result<(Vec<Task>, Vec<Run>)> {
-    let (mut tasks, mut runs) = (vec![], vec![]);
-    for m in missions {
-        tasks.extend(e.db.list::<Task>(&m.project, &m.id)?);
-        runs.extend(e.db.list::<Run>(&m.project, &m.id)?);
-    }
-    Ok((tasks, runs))
-}
-
 async fn state(State(e): S) -> R {
     let (roles, role_errors) = e.roles.all();
     let projects = e.db.list::<Project>("", "")?;
@@ -209,21 +180,19 @@ async fn state(State(e): S) -> R {
         runs.extend(e.db.newest::<Run>(&p.id, 200)?.into_iter().filter(|r| r.mission.is_empty()));
         older.insert(p.id.clone(), next);
     }
+    let mut notes: Vec<Note> = vec![];
+    for m in &missions {
+        notes.extend(e.notes(&m.id, &m.project));
+    }
     let (tasks, work) = work_of(&e, &missions)?;
     runs.extend(work);
     Ok(Json(json!({
-        "version":env!("CARGO_PKG_VERSION"),"sandboxed":e.sandboxed,"max_agents":e.cfg.max_agents,"now":now(),
+        "version":env!("CARGO_PKG_VERSION"),"sandboxed":e.strength.writes,"strength":e.strength,"blocked":e.may_run().is_err(),"os":crate::os::NAME,"max_agents":e.cfg.max_agents,"now":now(),
         "project":projects,"mission":missions,"older":older,"task":tasks,
         "run":runs,"message":messages,"question":e.db.list::<Question>("", "")?,"proposal":e.db.list::<Proposal>("", "")?,
-        "harness":e.db.list::<HarnessState>("", "")?,"roles":roles,"role_errors":role_errors,
-        "app_context":e.app_context(),"config_dir":e.paths.config,
+        "harness":e.db.list::<HarnessState>("", "")?,"tokens":e.used_tokens()?,"roles":roles,"role_errors":role_errors,
+        "note":notes,"home":e.paths.home,"new_home":e.home_folder(),
     })))
-}
-
-async fn older_missions(State(e): S, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> R {
-    let (missions, next) = page_of(e.db.list::<Mission>(&id, "")?, Some(q.get("before").map_or("", String::as_str)));
-    let (tasks, runs) = work_of(&e, &missions)?;
-    Ok(Json(json!({"mission":missions,"task":tasks,"run":runs,"older":next})))
 }
 
 async fn shutdown(State(e): S) -> R {
@@ -234,122 +203,143 @@ async fn shutdown(State(e): S) -> R {
     done()
 }
 
-#[derive(Deserialize)]
-struct Chat {
-    project: String,
-    text: String,
-}
-async fn chat(State(e): S, Json(b): Json<Chat>) -> R {
-    e.user_says(&b.project, &b.text)?;
-    done()
+/// Everything the window can do goes through here; see `actions`.
+async fn act(State(e): S, Path(name): Path<String>, Json(b): Json<Value>) -> R {
+    Ok(Json(actions::run(&e, &name, &b).await?))
 }
 
-async fn add_project(State(e): S, Json(b): Json<Value>) -> R {
-    let path = b["path"].as_str().unwrap_or("").trim();
-    let path = match path.strip_prefix("~/") {
-        Some(p) => e.paths.home.join(p),
-        None => path.into(),
+/// A result file as it is, so that the page can show pictures, documents and web pages. The address
+/// holds a secret for one mission, because a page that agents made is kept apart from this one and
+/// gets none of its rights: `sandbox` gives it an origin of its own that no route here accepts.
+async fn view(State(e): S, Path((token, path)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let found = e.previews.lock().unwrap().iter().find(|v| v.0 == token).cloned();
+    let Some((_, mission, project)) = found else { return (StatusCode::NOT_FOUND, "not found").into_response() };
+    let path = if path.is_empty() || path.ends_with('/') { format!("{path}index.html") } else { path };
+    let data = match e.result_file(&mission, &project, &path, q.contains_key("old")).await {
+        Ok(d) => d,
+        Err(er) => return Fail::from(er).into_response(),
     };
-    Ok(Json(json!(e.add_project(&path).await?)))
+    let mime = mime_guess::from_path(&path).first_or_octet_stream();
+    let name: String =
+        path.rsplit('/').next().unwrap_or("").chars().map(|c| if c.is_ascii_alphanumeric() || "._- ".contains(c) { c } else { '_' }).collect();
+    let how = if q.contains_key("save") { "attachment" } else { "inline" };
+    let mime = if mime.type_() == "text" { format!("{}; charset=utf-8", mime.essence_str()) } else { mime.to_string() };
+    let policy =
+        "sandbox allow-scripts; default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self'; form-action 'none'";
+    let policy = if mime == "application/pdf" { "default-src 'self'; frame-ancestors 'self'" } else { policy };
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_DISPOSITION, format!("{how}; filename=\"{name}\"")),
+            (header::CACHE_CONTROL, "no-store".into()),
+            (header::CONTENT_SECURITY_POLICY, policy.into()),
+            // Fonts and scripts of such a page are fetched by a page without an origin.
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".into()),
+        ],
+        data,
+    )
+        .into_response()
 }
 
-async fn edit_project(State(e): S, Path(id): Path<String>, Json(b): Json<Value>) -> R {
-    let list = |k: &str| {
-        b[k].as_array().map(|a| a.iter().filter_map(|s| s.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
-    };
-    let p = e.db.update::<Project>(&id, |p| {
-        if let Some(n) = b["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
-            p.name = n.into();
-        }
-        if let Some(v) = list("checks") {
-            p.checks = v;
-        }
-        if let Some(v) = list("setup") {
-            p.setup = v;
-        }
-        if let Some(v) = list("links") {
-            p.links = v.into_iter().filter(|l| !l.starts_with('/') && !l.split('/').any(|c| c == "..")).collect();
-        }
-        if let Some(v) = b["archived"].as_bool() {
-            p.archived = v;
-        }
-    })?;
-    Ok(Json(json!(p)))
-}
-
-async fn project_context(State(e): S, Path(id): Path<String>) -> R {
-    let p = e.project(&id)?;
-    let notes = context::load(&e.mission_repo(&p), &format!("refs/heads/{}", p.base_branch)).await?;
-    Ok(Json(json!({"notes":notes})))
-}
-
-async fn stop_leader(State(e): S, Path(id): Path<String>) -> R {
-    e.stop_runs(|l| l.project == id && l.task.is_empty());
-    done()
-}
-async fn release_leader(State(e): S, Path(id): Path<String>) -> R {
-    e.release_lead(&id, "Bạn đã giao lại dự án cho leader tích hợp.")?;
-    done()
-}
-
-async fn mission_action(State(e): S, Path((id, action)): Path<(String, String)>, Json(b): Json<Value>) -> R {
-    let text = b["text"].as_str().unwrap_or("");
-    match action.as_str() {
-        "approve" => e.approve_plan(&id, b["version"].as_u64().unwrap_or(0) as u32).await?,
-        "reject" => e.reject_plan(&id, b["version"].as_u64(), text)?,
-        "pause" => e.pause(&id, true)?,
-        "resume" => e.pause(&id, false)?,
-        "cancel" => e.cancel_mission(&id).await?,
-        "changes" => e.request_changes(&id, text, b["comments"].as_array().map(Vec::as_slice).unwrap_or(&[]))?,
-        "merge" => return Ok(Json(json!({"result":e.merge(&id, b["commit"].as_str().unwrap_or("")).await?}))),
-        _ => return Err(Fail(StatusCode::NOT_FOUND, "unknown action".into())),
+/// One message from an agent to one of its MCP servers.
+async fn gate(State(e): S, Path(name): Path<String>, h: HeaderMap, Json(b): Json<Value>) -> Response {
+    let Some(kit) = e.kit(bearer(&h)) else { return StatusCode::UNAUTHORIZED.into_response() };
+    match e.gate(&kit, &name, b).await {
+        Some(v) => Json(v).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
     }
-    done()
 }
 
-async fn mission_diff(State(e): S, Path(id): Path<String>) -> R {
-    let m = e.db.get::<Mission>(&id)?;
-    let p = e.project(&m.project)?;
-    let d = e.mission_diff(&p, &m).await?;
-    Ok(Json(json!({"commit":m.review_commit,"diff":crate::harness::clip(&d, 3_000_000),"cut":d.len() > 3_000_000})))
-}
-async fn task_diff(State(e): S, Path(id): Path<String>) -> R {
-    let t = e.db.get::<Task>(&id)?;
-    let p = e.project(&t.project)?;
-    Ok(Json(json!({"diff":crate::harness::clip(&e.task_diff(&p, &t).await?, 1_000_000)})))
+/// The hooks of Claude Code, and of the others, which can speak like it: they ask before each tool
+/// and tell after it.
+async fn claude_hook(State(e): S, Path(event): Path<String>, h: HeaderMap, Json(b): Json<Value>) -> Response {
+    let Some(kit) = e.kit(bearer(&h)) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let mut u = Use::named(b["tool_name"].as_str().unwrap_or(""), &b["tool_input"]);
+    // These two may ask once more, through the protocol, and put a server's name in front of its tools.
+    let asks_again = match kit.cli.as_str() {
+        "copilot" => Some('-'),
+        "opencode" => Some('_'),
+        _ => None,
+    };
+    if let Some(sep) = asks_again {
+        let names = kit.servers.keys().map(String::as_str).chain(["rolica"]);
+        if let Some(t) = names.filter_map(|s| Some(format!("mcp:{s}/{}", u.tool.strip_prefix(&format!("{s}{sep}"))?))).next() {
+            u.tool = t;
+        }
+    }
+    // What goes to a server is judged on its way there.
+    let served = u.tool.starts_with("mcp:");
+    let mut out = json!({"hookEventName":event});
+    if event == "PreToolUse" {
+        if served {
+        } else if let Some(why) = e.may_use_tool(&kit, &u).await {
+            let _ = e.db.log(&kit.run, "notice", &format!("đã chặn: {}: {why}", u.plain(&kit.cwd)), Value::Null);
+            out["permissionDecision"] = json!("deny");
+            out["permissionDecisionReason"] = json!(why);
+        } else if let Some(call) = b["tool_use_id"].as_str().filter(|_| asks_again.is_some()) {
+            kit.judged.lock().unwrap().insert(call.into());
+        }
+    } else if kit.cli == "claude" || !served {
+        let ok = b["hook_event_name"] != "PostToolUseFailure" && !matches!(b["tool_result"]["result_type"].as_str(), Some(r) if r != "success");
+        let text = match [&b["tool_response"], &b["tool_result"]["text_result_for_llm"]].into_iter().find(|v| !v.is_null()) {
+            Some(Value::String(s)) => s.clone(),
+            v => v.map(Value::to_string).unwrap_or_default(),
+        };
+        let mut more = e.was_used(&kit, &u, ok, &text).await;
+        more.extend(e.news_for(&kit.task));
+        if !more.is_empty() {
+            out["additionalContext"] = json!(more.join("\n\n"));
+        }
+    }
+    Json(json!({"hookSpecificOutput":out})).into_response()
 }
 
-async fn run_log(State(e): S, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> R {
-    let before = q.get("before").and_then(|b| b.parse().ok()).unwrap_or(i64::MAX);
-    Ok(Json(json!({"entries":e.db.logs(&id, before, 300)?})))
-}
-
-async fn answer(State(e): S, Path(id): Path<String>, Json(b): Json<Value>) -> R {
-    e.answer(&id, b["text"].as_str().unwrap_or(""))?;
-    done()
-}
-async fn proposal(State(e): S, Path(id): Path<String>, Json(b): Json<Value>) -> R {
-    e.decide_proposal(&id, b["accept"].as_bool().unwrap_or(false))?;
-    done()
-}
-async fn retry_harness(State(e): S, Path(name): Path<String>) -> R {
-    e.probe_all().await;
-    e.retry_harness(&name)?;
-    done()
-}
-async fn set_app_context(State(e): S, Json(b): Json<Value>) -> R {
-    crate::config::write_private(&e.paths.app_context(), b["text"].as_str().unwrap_or("").as_bytes())?;
+/// Where the sign-in page of an MCP server sends the browser back to.
+async fn signed_in(State(e): S, Query(q): Query<HashMap<String, String>>) -> Response {
+    let get = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (store, state, code) = (e.roles.store.clone(), get("state"), get("code"));
+    let r = match q.get("error") {
+        Some(er) => Err(anyhow::anyhow!("{er} {}", get("error_description"))),
+        None => tokio::task::spawn_blocking(move || crate::oauth::finish(&store, &state, &code)).await.unwrap_or_else(|e| Err(e.into())),
+    };
     e.db.publish(json!({"type":"roles"}));
-    done()
+    let text = match r {
+        Ok(name) => format!("Đã đăng nhập {name}. Bạn có thể đóng trang này và quay lại Rolica."),
+        Err(er) => format!("Chưa đăng nhập được: {er:#}"),
+    };
+    let safe = text.replace('&', "&amp;").replace('<', "&lt;");
+    axum::response::Html(format!("<!doctype html><meta charset=utf-8><title>Rolica</title><body style=\"font:20px system-ui;display:grid;place-items:center;height:90vh;text-align:center\"><p>{safe}</p>")).into_response()
 }
 
 async fn feed(State(e): S, up: WebSocketUpgrade) -> Response {
     let rx = e.db.feed.subscribe();
-    up.on_upgrade(move |s| pump(s, rx))
+    up.on_upgrade(move |s| pump(e, s, rx))
 }
 
-async fn pump(mut s: ws::WebSocket, mut rx: tokio::sync::broadcast::Receiver<String>) {
+/// Counts a window that is on screen, for as long as it says so and is connected.
+struct Eyes(Arc<Engine>, bool);
+impl Eyes {
+    fn set(&mut self, on: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if on != self.1 {
+            self.1 = on;
+            if on {
+                self.0.watching.fetch_add(1, Relaxed)
+            } else {
+                self.0.watching.fetch_sub(1, Relaxed)
+            };
+        }
+    }
+}
+impl Drop for Eyes {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
+async fn pump(e: Arc<Engine>, mut s: ws::WebSocket, mut rx: tokio::sync::broadcast::Receiver<String>) {
     use tokio::sync::broadcast::error::RecvError;
+    let mut eyes = Eyes(e, false);
     let mut beat = tokio::time::interval(Duration::from_secs(20));
     loop {
         tokio::select! {
@@ -363,7 +353,11 @@ async fn pump(mut s: ws::WebSocket, mut rx: tokio::sync::broadcast::Receiver<Str
                 if s.send(ws::Message::Text(text.into())).await.is_err() { return; }
             }
             _ = beat.tick() => if s.send(ws::Message::Ping(Default::default())).await.is_err() { return; },
-            m = s.recv() => if !matches!(m, Some(Ok(_))) { return; },
+            m = s.recv() => match m {
+                Some(Ok(ws::Message::Text(t))) => eyes.set(t.as_str() == "visible"),
+                Some(Ok(_)) => {}
+                _ => return,
+            },
         }
     }
 }
@@ -377,30 +371,5 @@ async fn mcp_post(State(e): S, h: HeaderMap, Json(b): Json<Value>) -> Response {
     match mcp::handle(&e, &scope, &cwd, b).await {
         Some(v) => Json(v).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn old_missions_come_in_pages_and_open_ones_always() {
-        let all: Vec<Mission> = (0..PAGE * 2 + 5)
-            .map(|i| {
-                serde_json::from_value(json!({
-                    "id":format!("m{i}"),"project":"p","title":"","goal":"","branch":"","base_commit":"","worktree":"",
-                    "status":if i == 2 { "running" } else { "merged" },"created":now(),"updated":now(),
-                }))
-                .unwrap()
-            })
-            .collect();
-        let ids = |m: &[Mission]| m.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
-        let (first, next) = page_of(all.clone(), None);
-        assert_eq!((first.len(), first[0].id.as_str(), next.as_deref()), (PAGE + 1, "m2", Some("m35")));
-        let (second, next) = page_of(all.clone(), next.as_deref());
-        assert_eq!((ids(&second)[0].as_str(), ids(&second)[PAGE - 1].as_str(), next.as_deref()), ("m5", "m34", Some("m5")));
-        let (last, next) = page_of(all, next.as_deref());
-        assert_eq!((ids(&last), next), (vec!["m0".into(), "m1".into(), "m2".into(), "m3".into(), "m4".into()], None));
     }
 }

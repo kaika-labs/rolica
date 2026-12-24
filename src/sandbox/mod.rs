@@ -1,0 +1,119 @@
+//! Limits for everything an agent starts, enforced by the system.
+//!
+//! The CLIs have their own permission prompts, but they differ and at least one of them edits
+//! files without asking. What is set here applies to the whole process tree and cannot be
+//! lifted from inside, so it is the boundary Rolica trusts. How strong it is depends on the
+//! system; `strength` finds out by trying.
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as system;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as system;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Policy {
+    /// Read and write.
+    pub write: Vec<PathBuf>,
+    /// Not readable, even though the rest of the disk is.
+    pub hidden: Vec<PathBuf>,
+    /// Readable although a hidden path contains them.
+    pub reveal: Vec<PathBuf>,
+    /// Refuse to start when the system cannot enforce this.
+    pub required: bool,
+    /// Marks the process tree, so that all of it can be ended.
+    pub tag: String,
+}
+
+/// What this machine really enforces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Strength {
+    /// Nothing outside the allowed folders can be changed.
+    pub writes: bool,
+    /// Hidden folders cannot be read.
+    pub reads: bool,
+}
+
+/// Entry point of `rolica __sandbox POLICY -- CMD...`: restrict this process, then become CMD.
+pub fn exec(policy_file: &Path, cmd: &[String]) -> Result<()> {
+    let policy: Policy = serde_json::from_slice(&std::fs::read(policy_file)?)?;
+    let (program, args) = cmd.split_first().context("no command to run")?;
+    system::exec(&policy, program, args)
+}
+
+/// Whether `strength` found that this machine cannot hold agents back.
+static WEAK: AtomicBool = AtomicBool::new(false);
+pub const REFUSED: &str = "máy này không giữ được đội trong thư mục làm việc, nên Rolica chưa cho đội chạy. Nếu bạn vẫn muốn dùng, hãy bật “Cho đội làm việc cả khi máy không giới hạn được” trong Cài đặt, hoặc gõ: rolica settings set allow_unsandboxed true";
+
+/// Wrap a command so that it starts inside `policy`.
+pub fn command(policy: &Policy, policy_file: &Path, program: &str) -> Result<tokio::process::Command> {
+    anyhow::ensure!(!policy.required || !WEAK.load(Relaxed), REFUSED);
+    crate::os::write_private(policy_file, &serde_json::to_vec(policy)?)?;
+    #[cfg(windows)]
+    crate::os::note_tag(&policy.tag);
+    let mut c = tokio::process::Command::new(crate::os::self_exe()?);
+    c.arg("__sandbox").arg(policy_file).arg("--").arg(program);
+    Ok(c)
+}
+
+/// Try the limits on this machine with a program that does what it should not be able to do.
+pub fn strength(scratch: &Path) -> Strength {
+    let dir = scratch.join(format!("limits-{}", std::process::id()));
+    let r = attempt(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = r.unwrap_or_else(|e| {
+        tracing::warn!("the sandbox does not work here: {e:#}");
+        Strength::default()
+    });
+    WEAK.store(!s.writes, Relaxed);
+    s
+}
+
+fn attempt(dir: &Path) -> Result<Strength> {
+    for d in ["in", "out", "hidden"] {
+        std::fs::create_dir_all(dir.join(d))?;
+    }
+    std::fs::write(dir.join("hidden/x"), "x")?;
+    let dir = crate::os::real(dir)?;
+    let policy = Policy {
+        write: vec![dir.join("in")],
+        hidden: vec![dir.join("hidden")],
+        reveal: vec![],
+        required: true,
+        tag: format!("limits-{}", std::process::id()),
+    };
+    let exe = crate::os::self_exe()?;
+    let mut c = command(&policy, &dir.join("policy.json"), &exe.to_string_lossy())?.into_std();
+    let o = c.arg("__probe").arg(&dir).stdin(std::process::Stdio::null()).output()?;
+    let said = String::from_utf8_lossy(&o.stdout);
+    anyhow::ensure!(said.contains("in=true"), "{}", String::from_utf8_lossy(&o.stderr).trim());
+    Ok(Strength { writes: said.contains("out=false"), reads: said.contains("hidden=false") })
+}
+
+/// `rolica __probe DIR`: what can be done from in here?
+pub fn probe(dir: &Path) {
+    let writes = |d: &str| std::fs::write(dir.join(d).join("y"), "y").is_ok();
+    println!("in={} out={} hidden={}", writes("in"), writes("out"), std::fs::read(dir.join("hidden/x")).is_ok());
+}
+
+/// The same for people.
+pub fn describe(s: Strength) -> &'static str {
+    match (s.writes, s.reads) {
+        (true, true) => "agent chỉ sửa được bản sao của mình và không đọc được mật khẩu, khoá riêng",
+        (true, false) => "agent chỉ sửa được bản sao của mình; việc đọc tệp riêng chỉ được chặn bởi quy tắc của từng CLI",
+        _ => "máy này không giữ được agent trong thư mục làm việc; đội chỉ chạy khi bạn đồng ý trong Cài đặt",
+    }
+}

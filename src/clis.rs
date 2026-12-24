@@ -1,0 +1,547 @@
+//! The CLIs on this machine: are they there, genuine and signed in, what is left of their quota,
+//! which models do they offer.
+use crate::{
+    config::{HarnessConfig, Protocol},
+    db::blocking,
+    engine::Engine,
+    harness::clip,
+    model::*,
+    official, os,
+};
+use anyhow::{Context, Result, ensure};
+use jiff::SignedDuration;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    process::Stdio,
+    sync::LazyLock,
+    time::Duration,
+};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+/// Tokens that runs of one CLI used lately.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Tokens {
+    pub five_hours: u64,
+    pub day: u64,
+    pub week: u64,
+    pub runs: u32,
+}
+
+/// What a look at a CLI's account showed.
+#[derive(Default)]
+struct Measured {
+    windows: Vec<QuotaWindow>,
+    models: Vec<String>,
+    /// From CLIs that have no command of their own to tell it.
+    signed_in: Option<bool>,
+}
+
+/// Agents cannot open the system's password store, so a login kept only there does not count.
+const SIGN_IN: &str =
+    "Cần đăng nhập. Nếu bạn đã đăng nhập ở cửa sổ khác, hãy đăng nhập thêm một lần tại đây, vì đội không được mở kho mật khẩu của máy.";
+
+impl Engine {
+    /// Where programs are looked for. An agent CLI that `setup` installed comes before any other of
+    /// its name, because somebody chose it; tools such as Node.js only fill a gap.
+    pub fn path(&self) -> String {
+        let have = std::env::var("PATH").unwrap_or_default();
+        let own = self.paths.home.join(".local/bin");
+        let mut ours: Vec<(bool, PathBuf)> = std::fs::read_dir(self.paths.tools())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|t| {
+                Some((!self.cfg.harness.contains_key(t.file_name().to_str()?), std::fs::read_to_string(t.path().join("path")).ok()?.trim().into()))
+            })
+            .collect();
+        ours.sort();
+        let (tools, clis): (Vec<_>, Vec<_>) = ours.into_iter().partition(|o| o.0);
+        let theirs: Vec<PathBuf> = std::env::split_paths(&have).collect();
+        let first = clis.into_iter().map(|o| o.1).chain((!theirs.contains(&own)).then_some(own));
+        let mut dirs: Vec<PathBuf> = vec![];
+        for d in first.chain(theirs.iter().cloned()).chain(tools.into_iter().map(|o| o.1)) {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+        std::env::join_paths(dirs).map(|p| p.to_string_lossy().into_owned()).unwrap_or(have)
+    }
+
+    pub async fn version(&self, cmd: &str) -> Option<String> {
+        let mut c = tokio::process::Command::new(os::which(cmd, &self.path())?);
+        c.arg("--version").env("PATH", self.path()).stdin(Stdio::null()).kill_on_drop(true);
+        os::no_window(&mut c);
+        let o = tokio::time::timeout(Duration::from_secs(20), c.output()).await.ok()?.ok()?;
+        if !o.status.success() {
+            return None;
+        }
+        static V: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\d+\.\d+(\.\d+)?[\w.+-]*").unwrap());
+        V.find(&String::from_utf8_lossy(&o.stdout)).map(|m| m.as_str().trim_end_matches('.').to_string())
+    }
+
+    pub async fn probe_all(&self) {
+        let all: Vec<(&String, &HarnessConfig)> = self.cfg.harness.iter().collect();
+        futures_util::future::join_all(all.into_iter().map(|(name, h)| self.probe(name, h))).await;
+        // Those that the settings no longer name.
+        for h in self.db.list::<HarnessState>("", "").unwrap_or_default() {
+            if !self.cfg.harness.contains_key(&h.name) {
+                let _ = self.db.delete::<HarnessState>(&h.name);
+            }
+        }
+    }
+
+    pub async fn probe(&self, name: &str, h: &HarnessConfig) {
+        let mut s = HarnessState {
+            name: name.into(),
+            install: h.install.clone(),
+            login: h.login.clone(),
+            max_access: h.max_access,
+            on_request: h.on_request,
+            models: h.models.clone(),
+            ..Default::default()
+        };
+        let mut signed_in = None;
+        let mut seen = None;
+        if !h.enabled {
+            s.status = "disabled".into();
+        } else if let Some(v) = self.version(&h.command).await {
+            s.installed = true;
+            s.version = v;
+            s.status = "ok".into();
+            let path = os::which(&h.command, &self.path()).unwrap_or_default();
+            s.path = path.to_string_lossy().into_owned();
+            (s.origin, s.detail) = self.origin(name, &path, &s.version);
+            if self.cfg.official_only && matches!(s.origin.as_str(), "altered" | "unknown" | "checking") {
+                // Nothing else of it is started before that is clear.
+                s.status = if s.origin == "checking" { "checking" } else { "blocked" }.into();
+            } else {
+                (signed_in, seen) = tokio::join!(self.signed_in(name), self.measure(name, h));
+                signed_in = signed_in.or(seen.as_ref().and_then(|m| m.signed_in));
+            }
+        } else {
+            s.status = "missing".into();
+        }
+        // Read last, because a run may have reported a limit in the meantime.
+        if let Some(p) = self.db.find::<HarnessState>(name).ok().flatten().filter(|p| p.installed && s.installed) {
+            (s.windows, s.measured, s.refused) = (p.windows, p.measured, p.refused);
+            if h.models.is_empty() {
+                s.models = p.models;
+            }
+            if s.status == "ok" && p.until.is_some_and(|u| u > now()) && !(p.status == "login" && signed_in == Some(true)) {
+                (s.status, s.detail, s.until) = (p.status, p.detail, p.until);
+            }
+        }
+        if signed_in == Some(false) {
+            (s.status, s.detail, s.until) = ("login".into(), SIGN_IN.into(), Some(now() + SignedDuration::from_mins(15)));
+        }
+        if let Some(m) = seen {
+            if !m.windows.is_empty() {
+                (s.windows, s.measured) = (m.windows, Some(now()));
+            }
+            if !m.models.is_empty() {
+                s.models = m.models;
+                s.models.retain(|m| !s.refused.contains(m));
+            }
+        }
+        let _ = self.db.put(&s);
+    }
+
+    /// Is this the publisher's program? Known answers are kept for as long as the file is the same;
+    /// a new one is worked out in the background, because it may need a download.
+    fn origin(&self, name: &str, path: &std::path::Path, version: &str) -> (String, String) {
+        if !self.cfg.official_only {
+            return Default::default();
+        }
+        let Some(stamp) = stamp(path) else { return Default::default() };
+        let file = self.paths.data.join("origins.json");
+        let known: Value = std::fs::read(&file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        if known[name]["stamp"] == stamp.as_str() {
+            let text = |k: &str| known[name][k].as_str().unwrap_or("").to_string();
+            let fresh = |hours: i64| text("at").parse::<Time>().is_ok_and(|t| now().duration_since(t).as_hours() < hours);
+            // What could not be found out is tried again, less and less urgently.
+            if text("origin") != "unchecked" || fresh(6) {
+                return (text("origin"), text("detail"));
+            }
+        }
+        if self.checking.lock().unwrap().insert(name.into()) {
+            let (me, name, path, version) = (self.me(), name.to_string(), path.to_path_buf(), version.to_string());
+            tokio::spawn(async move {
+                let scratch = me.paths.data.join("check").join(&name);
+                let (n, p, v) = (name.clone(), path.clone(), version.clone());
+                let r = tokio::task::spawn_blocking(move || official::genuine(&n, &p, &v, &scratch)).await.unwrap_or_else(|e| Err(e.into()));
+                let (origin, detail) = match r {
+                    Ok(true) => ("official", String::new()),
+                    Ok(false) => (
+                        "altered",
+                        format!(
+                            "Chương trình ở {} không giống bản {version} mà nhà phát hành công bố, nên Rolica không dùng. Cài lại bằng `rolica setup install {name}`.",
+                            path.display()
+                        ),
+                    ),
+                    Err(e) => {
+                        tracing::warn!("whether {name} is genuine: {e:#}");
+                        ("unchecked", format!("Chưa kiểm tra được bản này có chính chủ không: {}", clip(&format!("{e:#}"), 300)))
+                    }
+                };
+                let _ = me.note_origin(&name, &path, origin, &detail);
+                me.checking.lock().unwrap().remove(&name);
+                if let Some(h) = me.cfg.harness.get(&name) {
+                    me.probe(&name, h).await;
+                }
+                me.poke();
+            });
+        }
+        ("checking".into(), "Đang kiểm tra đây có phải bản chính chủ không".into())
+    }
+
+    pub fn note_origin(&self, name: &str, path: &std::path::Path, origin: &str, detail: &str) -> Result<()> {
+        let _g = self.origins.lock().unwrap();
+        let file = self.paths.data.join("origins.json");
+        let mut known: Value = std::fs::read(&file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or(json!({}));
+        known[name] = json!({"stamp":stamp(path),"origin":origin,"detail":detail,"at":now()});
+        os::write_private(&file, known.to_string().as_bytes())
+    }
+
+    /// Ask the CLI itself, from inside the sandbox: a login agents cannot reach is no login.
+    async fn signed_in(&self, name: &str) -> Option<bool> {
+        let h = self.cfg.harness.get(name)?;
+        let args = &h.login_check;
+        if args.is_empty() {
+            return None;
+        }
+        let mut c = self.confined(name, args).ok()?;
+        c.stdin(Stdio::null()).kill_on_drop(true);
+        let o = tokio::time::timeout(Duration::from_secs(30), c.output()).await.ok()?.ok()?;
+        Some(o.status.success())
+    }
+
+    /// What is left of the quota and which models there are, as far as the CLI tells. Costs no tokens.
+    async fn measure(&self, name: &str, h: &HarnessConfig) -> Option<Measured> {
+        let ask = async |args: &[&str]| -> Option<String> {
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            let mut c = self.confined(name, &args).ok()?;
+            c.stdin(Stdio::null()).kill_on_drop(true);
+            let o = tokio::time::timeout(Duration::from_secs(60), c.output()).await.ok()?.ok()?;
+            Some(String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        match name {
+            "claude" if h.protocol == Protocol::Claude => {
+                let v: Value = serde_json::from_str(&ask(&["-p", "/usage", "--output-format", "json"]).await?).ok()?;
+                Some(Measured { windows: claude_usage(v["result"].as_str()?, now()), models: vec![], signed_in: None })
+            }
+            "agy" => {
+                let (usage, models) = tokio::join!(ask(&["usage"]), ask(&["models"]));
+                let models = models
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|l| l.split_once('\t').map(|m| m.0.trim().to_string()))
+                    .filter(|m| !m.is_empty())
+                    .collect();
+                Some(Measured { windows: agy_usage(&usage.unwrap_or_default()), models, signed_in: None })
+            }
+            "opencode" => {
+                let models = ask(&["models"])
+                    .await?
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| l.contains('/') && !l.contains(' '))
+                    .take(300)
+                    .map(String::from)
+                    .collect();
+                Some(Measured { windows: vec![], models, signed_in: None })
+            }
+            // With a model of the user's own there is no account to ask about.
+            "copilot" if h.protocol == Protocol::Acp && !h.env.contains_key("COPILOT_PROVIDER_BASE_URL") => {
+                self.ask_copilot().await.inspect_err(|e| tracing::debug!("copilot: {e:#}")).ok()
+            }
+            "codex" if h.protocol == Protocol::Codex => self.ask_codex(h).await.inspect_err(|e| tracing::debug!("codex: {e:#}")).ok(),
+            _ => None,
+        }
+    }
+
+    async fn ask_codex(&self, h: &HarnessConfig) -> Result<Measured> {
+        let said = self
+            .converse(
+                "codex",
+                &h.args,
+                false,
+                &[
+                    json!({"id":0,"method":"initialize","params":{"clientInfo":{"name":"rolica","title":"Rolica","version":env!("CARGO_PKG_VERSION")}}}),
+                    json!({"method":"initialized","params":{}}),
+                    json!({"id":1,"method":"account/rateLimits/read"}),
+                    json!({"id":2,"method":"model/list","params":{}}),
+                ],
+            )
+            .await?;
+        let list = said[&2]["result"]["data"].as_array().into_iter().flatten().filter(|m| m["hidden"] != json!(true));
+        Ok(Measured {
+            windows: crate::harness::codex::windows(&said[&1]["result"]["rateLimits"]),
+            models: list.filter_map(|m| m["model"].as_str().or(m["id"].as_str())).map(String::from).collect(),
+            signed_in: None,
+        })
+    }
+
+    /// The protocol that Copilot's own SDK speaks tells all of it, and asks no model.
+    async fn ask_copilot(&self) -> Result<Measured> {
+        let ask = |id: i64, method: &str| json!({"jsonrpc":"2.0","id":id,"method":method,"params":{}});
+        let args = ["--headless", "--no-auto-update", "--stdio"].map(String::from);
+        let said = self.converse("copilot", &args, true, &[ask(0, "auth.getStatus"), ask(1, "account.getQuota"), ask(2, "models.list")]).await?;
+        let models = said[&2]["result"]["models"].as_array().into_iter().flatten();
+        Ok(Measured {
+            windows: copilot_quota(&said[&1]["result"]["quotaSnapshots"]),
+            models: models.filter_map(|m| m["id"].as_str()).map(String::from).collect(),
+            signed_in: said[&0]["result"]["isAuthenticated"].as_bool(),
+        })
+    }
+
+    /// Send a CLI some messages and collect its answers to those that carry an id. Each is a line,
+    /// or `framed` by its length.
+    async fn converse(&self, name: &str, args: &[String], framed: bool, say: &[Value]) -> Result<HashMap<i64, Value>> {
+        let mut c = self.confined(name, args)?;
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        os::own_group(&mut c);
+        let mut child = c.spawn()?;
+        let pid = child.id().unwrap_or(0);
+        let (mut to, from) = (child.stdin.take().context("stdin")?, child.stdout.take().context("stdout")?);
+        let talk = async {
+            for m in say {
+                let m = m.to_string();
+                to.write_all(if framed { format!("Content-Length: {}\r\n\r\n{m}", m.len()) } else { m + "\n" }.as_bytes()).await?;
+            }
+            to.flush().await?;
+            let mut out: HashMap<i64, Value> = say.iter().filter_map(|m| Some((m["id"].as_i64()?, Value::Null))).collect();
+            let mut from = BufReader::new(from);
+            while out.values().any(Value::is_null) {
+                let mut l = String::new();
+                ensure!(from.read_line(&mut l).await? > 0, "{name} ended");
+                if let Some(n) = l.to_lowercase().strip_prefix("content-length:").filter(|_| framed) {
+                    let n: usize = n.trim().parse()?;
+                    ensure!(n < 16 << 20, "{name} sent too much");
+                    while !l.trim().is_empty() {
+                        l.clear();
+                        ensure!(from.read_line(&mut l).await? > 0, "{name} ended");
+                    }
+                    let mut body = vec![0; n];
+                    from.read_exact(&mut body).await?;
+                    l = String::from_utf8_lossy(&body).into_owned();
+                }
+                let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+                if let Some(o) = v["id"].as_i64().filter(|_| v["method"].is_null()).and_then(|id| out.get_mut(&id)) {
+                    *o = v;
+                }
+            }
+            Ok(out)
+        };
+        let r = tokio::time::timeout(Duration::from_secs(40), talk).await;
+        os::end_group(pid, true);
+        r?
+    }
+
+    /// Clear a limit or login problem so the CLI is tried again.
+    pub fn retry_harness(&self, name: &str) -> Result<()> {
+        self.db.update::<HarnessState>(name, |h| {
+            if h.installed && matches!(h.status.as_str(), "limited" | "login") && h.detail != SIGN_IN {
+                h.status = "ok".into();
+                h.detail.clear();
+                h.until = None;
+            }
+        })?;
+        self.poke();
+        Ok(())
+    }
+
+    pub fn mark_harness(&self, name: &str, status: &str, detail: &str, until: Option<Time>) -> Result<()> {
+        let until = until.unwrap_or_else(|| now() + SignedDuration::from_mins(if status == "login" { 10 } else { 30 }));
+        self.db.update::<HarnessState>(name, |h| {
+            h.status = status.into();
+            h.detail = clip(detail, 400);
+            h.until = Some(until);
+        })?;
+        Ok(())
+    }
+
+    /// Models that a session of this CLI said it offers.
+    pub fn learn_models(&self, name: &str, models: Vec<String>) -> Result<()> {
+        if self.cfg.harness.get(name).is_some_and(|h| h.models.is_empty()) && !models.is_empty() {
+            self.db.update::<HarnessState>(name, |h| h.offers(models))?;
+        }
+        Ok(())
+    }
+
+    /// Tokens by CLI. Some tell no quota, and then this is all there is to go by.
+    pub fn used_tokens(&self) -> Result<BTreeMap<String, Tokens>> {
+        let mut out: BTreeMap<String, Tokens> = BTreeMap::new();
+        let t = now();
+        for r in blocking(|| self.db.list::<Run>("", ""))? {
+            let hours = t.duration_since(r.ended.unwrap_or(t)).as_hours();
+            if hours >= 24 * 7 {
+                continue;
+            }
+            let (o, n) = (out.entry(r.harness.clone()).or_default(), r.usage.input_tokens + r.usage.output_tokens);
+            o.runs += 1;
+            o.week += n;
+            if hours < 24 {
+                o.day += n;
+            }
+            if hours < 5 {
+                o.five_hours += n;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Tells one state of a file from another without reading it.
+fn stamp(path: &std::path::Path) -> Option<String> {
+    let p = os::real(path).ok()?;
+    let m = p.metadata().ok()?;
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}|{}|{}", p.display(), m.len(), t.as_nanos()))
+}
+
+/// "Current week (all models): 37% used · day 7 of 7 · resets Dec 24, 8pm (Asia/Ho_Chi_Minh)"
+fn claude_usage(text: &str, now: Time) -> Vec<QuotaWindow> {
+    static L: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?m)^\s*Current (session|week)(?: \(([^)]*)\))?:\s*(\d+(?:\.\d+)?)% used(?:.*?resets? (.*?)(?: \(([^)]*)\))?)?\s*$")
+            .unwrap()
+    });
+    L.captures_iter(text)
+        .filter_map(|c| {
+            let name = match (&c[1], c.get(2).map(|m| m.as_str())) {
+                ("session", _) => "five_hour".to_string(),
+                (_, None | Some("all models")) => "seven_day".into(),
+                (_, Some(one)) => format!("seven_day_{}", one.trim_end_matches(" only").to_lowercase().replace(' ', "_")),
+            };
+            Some(QuotaWindow {
+                name,
+                used_percent: c[3].parse().ok()?,
+                resets: c.get(4).and_then(|t| when(t.as_str(), c.get(5).map_or("UTC", |z| z.as_str()), now)),
+            })
+        })
+        .collect()
+}
+
+/// "Dec 24, 12:20am", "Dec 24 at 8pm" or "8pm": the next such moment.
+fn when(text: &str, zone: &str, now: Time) -> Option<Time> {
+    static T: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^(?:([A-Z][a-z]{2})[a-z]* (\d{1,2}),?(?: at)? ?)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)$").unwrap());
+    let c = T.captures(text.trim())?;
+    let zone = jiff::tz::TimeZone::get(zone).unwrap_or(jiff::tz::TimeZone::system());
+    let here = now.to_zoned_datetime(zone.clone());
+    let hour = c[3].parse::<i8>().ok()? % 12 + if &c[5] == "pm" { 12 } else { 0 };
+    let minute = c.get(4).map_or(0, |m| m.as_str().parse().unwrap_or(0));
+    let mut day = here.date();
+    if let (Some(m), Some(d)) = (c.get(1), c.get(2)) {
+        const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let month = M.iter().position(|x| *x == m.as_str())? as i8 + 1;
+        day = jiff::civil::Date::new(here.year() + (month < here.month()) as i16, month, d.as_str().parse().ok()?).ok()?;
+    }
+    let mut t = day.at(hour, minute, 0, 0).to_zoned_datetime(zone).ok()?.timestamp();
+    if c.get(1).is_none() && t < now {
+        t += SignedDuration::from_hours(24);
+    }
+    Some(t)
+}
+
+/// "Gemini Models<tab>Weekly Limit Remaining<tab>56%<tab>2026-12-27T07:19:37Z"
+fn agy_usage(s: &str) -> Vec<QuotaWindow> {
+    s.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let left: f64 = f.get(2)?.trim().trim_end_matches('%').parse().ok()?;
+            let name = match f[1].to_lowercase() {
+                n if n.contains("week") => "seven_day",
+                n if n.contains("five") => "five_hour",
+                _ => return None,
+            };
+            // Its own models count for everything; other makers' models have windows of their own.
+            let maker = f[0].split_whitespace().next()?.to_lowercase();
+            let name = if maker == "gemini" { name.to_string() } else { format!("{name}_{maker}") };
+            Some(QuotaWindow { name, used_percent: 100.0 - left, resets: f.get(3).and_then(|t| t.trim().parse().ok()) })
+        })
+        .collect()
+}
+
+/// What is left this month. A plan has requests of one kind; those it has none of, or no end of, say nothing.
+fn copilot_quota(v: &Value) -> Vec<QuotaWindow> {
+    let one = |kind: &str| {
+        let q = &v[kind];
+        let limited = q["isUnlimitedEntitlement"] == json!(false) && q["entitlementRequests"].as_f64().unwrap_or(0.0) > 0.0;
+        let left = q["remainingPercentage"].as_f64().filter(|_| limited)?;
+        Some(QuotaWindow {
+            name: "month".into(),
+            used_percent: (100.0 - left).clamp(0.0, 100.0),
+            resets: q["resetDate"].as_str().and_then(|r| r.parse().ok()),
+        })
+    };
+    ["premium_interactions", "chat"].into_iter().filter_map(one).collect()
+}
+
+impl HarnessState {
+    /// A session knows best: what the CLI's list has beyond this cannot be used.
+    fn offers(&mut self, session: Vec<String>) {
+        self.refused.append(&mut self.models);
+        self.refused.retain(|m| !session.contains(m));
+        self.refused.sort();
+        self.refused.dedup();
+        self.models = session;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copilot_says_what_is_left() {
+        let q = |all: f64, unlimited: bool, left: f64| json!({"isUnlimitedEntitlement":unlimited,"entitlementRequests":all,"usedRequests":0,"remainingPercentage":left,"resetDate":"2027-01-01T00:00:00.000Z","hasQuota":left > 0.0});
+        // The free plan, as it really answers.
+        let w = copilot_quota(&json!({"chat":q(200.0, false, 99.9),"completions":q(2000.0, false, 100.0),"premium_interactions":q(0.0, false, 0.0)}));
+        assert_eq!((w.len(), w[0].name.as_str(), w[0].resets), (1, "month", "2027-01-01T00:00:00Z".parse().ok()));
+        assert!((w[0].used_percent - 0.1).abs() < 0.001);
+        let w = copilot_quota(&json!({"chat":q(0.0, true, 100.0),"premium_interactions":q(300.0, false, 40.0)}));
+        assert_eq!(w.iter().map(|w| w.used_percent).collect::<Vec<_>>(), [60.0]);
+        assert!(copilot_quota(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn a_session_knows_its_models() {
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut h = HarnessState { models: list(&["a", "gone", "b"]), ..Default::default() };
+        h.offers(list(&["a", "b"]));
+        assert_eq!((&h.models, &h.refused), (&list(&["a", "b"]), &list(&["gone"])));
+        h.offers(list(&["a", "b"]));
+        assert_eq!(h.refused, ["gone"], "it stays known");
+        h.offers(list(&["a", "gone"]));
+        assert_eq!((h.models, h.refused), (list(&["a", "gone"]), list(&["b"])));
+    }
+
+    #[test]
+    fn claude_says_what_is_left() {
+        let now: Time = "2026-12-23T14:00:00Z".parse().unwrap();
+        let w = claude_usage(
+            "You are using your subscription\n\nCurrent session: 31% used · 1h 23m of 5h · resets Dec 24, 12:20am (Asia/Ho_Chi_Minh)\nCurrent week (all models): 37% used · day 7 of 7 · resets Jan 2, 8pm (Asia/Ho_Chi_Minh)\nCurrent week (Opus only): 5% used\n",
+            now,
+        );
+        assert_eq!(
+            w.iter().map(|w| (w.name.as_str(), w.used_percent)).collect::<Vec<_>>(),
+            [("five_hour", 31.0), ("seven_day", 37.0), ("seven_day_opus", 5.0)]
+        );
+        assert_eq!(w[0].resets.unwrap().to_string(), "2026-12-23T17:20:00Z");
+        assert_eq!(w[1].resets.unwrap().to_string(), "2027-01-02T13:00:00Z");
+        assert_eq!(when("8pm", "UTC", now).unwrap().to_string(), "2026-12-23T20:00:00Z");
+        assert_eq!(when("1pm", "UTC", now).unwrap().to_string(), "2026-12-24T13:00:00Z");
+    }
+
+    #[test]
+    fn agy_says_what_is_left() {
+        let w = agy_usage(
+            "Gemini Models\tWeekly Limit Remaining\t56%\t2026-12-27T07:19:37Z\nGemini Models\tFive Hour Limit Remaining\t100%\t2026-12-22T19:59:24Z\n",
+        );
+        assert_eq!((w[0].name.as_str(), w[0].used_percent, w[1].name.as_str(), w[1].used_percent), ("seven_day", 44.0, "five_hour", 0.0));
+        assert!(w[0].resets.is_some());
+    }
+}

@@ -1,103 +1,112 @@
 # Rolica
 
-Rolica điều phối nhiều agent lập trình chạy song song, mỗi agent một vai trò, trên nhiều CLI khác nhau và trên bất kỳ repo Git nào. Bạn nói chuyện với leader, duyệt kế hoạch một lần, rồi review kết quả. Phần còn lại đội tự làm.
+Một đội AI làm việc trên máy của bạn. Bạn nói điều mình cần, trưởng nhóm chọn người và lập kế hoạch, bạn đồng ý một lần, đội tự làm và tự kiểm tra, rồi bạn xem kết quả.
+
+Việc gì cũng được: viết bài, tra cứu, phân tích bảng tính, sắp xếp thư mục, dịch, và lập trình.
 
 ```
-bạn ─► leader ─► kế hoạch ─► [bạn duyệt] ─► analyzer / dev / doc … song song
-                                              │
-                                   qa · tqa · verifier (trả lại thì sửa tiếp)
-                                              │
-                          gộp + chạy kiểm tra ─► [bạn review] ─► merge vào main
+bạn ─► trưởng nhóm ─► kế hoạch ─► [bạn đồng ý] ─► nhiều agent làm song song
+                                                        │
+                                          người soát (chưa đạt thì sửa tiếp)
+                                                        │
+                                      gộp + kiểm tra ─► [bạn xem] ─► nhận kết quả
 ```
 
-## Cài đặt
+Mỗi agent là một CLI chính chủ, chạy bằng tài khoản của bạn: **Claude Code, Codex, OpenCode, GitHub Copilot, Antigravity**. Một đội có thể dùng cùng một CLI hoặc trộn nhiều CLI.
 
-Cần Linux có Landlock (kernel 5.13 trở lên, nên dùng 6.12 trở lên), Git, Rust 1.90 trở lên và Node 22 trở lên để build.
+## Cài
+
+Linux và macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kaika-labs/rolica/main/install.sh | sh
+```
+
+Windows, trong PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/kaika-labs/rolica/main/install.ps1 | iex
+```
+
+Hai lệnh này cần kho mã ở chế độ công khai và đã có bản phát hành. Khi chưa có, hãy build từ mã nguồn (cần Git, Rust 1.90 trở lên, Node 22 trở lên):
 
 ```bash
 ./build.sh
 ```
 
-Lệnh này build giao diện, build bản release, rồi cài `rolica` vào `~/.local/bin` và menu ứng dụng. Sau đó kiểm tra máy:
+## Chuẩn bị máy
+
+Mở `rolica`. Lần đầu, giao diện dẫn bạn qua ba bước: cài những thứ còn thiếu, đăng nhập, bắt đầu. Làm trong terminal cũng được:
 
 ```bash
-rolica doctor
-rolica restore   # lấy lại dữ liệu từ bản sao lưu gần nhất
+rolica setup
 ```
 
-## Đăng nhập các CLI
-
-Rolica dùng đúng tài khoản bạn đã đăng nhập trong từng CLI. Nó không đọc, không lưu và không chuyển token.
-
-| CLI | Cài | Đăng nhập |
-|---|---|---|
-| Claude Code | `npm install -g @anthropic-ai/claude-code` | `claude auth login` |
-| Codex | `npm install -g @openai/codex` | `codex login` |
-| OpenCode | `npm install -g opencode-ai` | `opencode auth login` |
-| GitHub Copilot | `npm install -g @github/copilot` | `rolica login copilot` |
-| Antigravity | theo trang chủ Antigravity | `rolica login agy` |
-
-Antigravity mặc định chỉ đọc và review. `rolica doctor` cho biết CLI nào còn thiếu gì.
-
-`rolica login <cli>` chạy lệnh đăng nhập gốc của CLI đó trong cùng sandbox với agent. Copilot và Antigravity cần cách này vì bình thường chúng cất đăng nhập trong keyring của hệ thống, nơi agent không được phép mở. Khi không mở được keyring, CLI tự lưu đăng nhập thành tệp trong thư mục riêng của nó.
+- Rolica tải CLI từ chính nhà phát hành, đối chiếu mã kiểm tra họ công bố, và không chạy bản lạ hay bản đã bị sửa.
+- Bạn đăng nhập trong lệnh gốc của từng CLI. Rolica không đọc, không lưu và không chuyển mật khẩu hay token đăng nhập.
+- Copilot và Antigravity thường cất đăng nhập trong kho mật khẩu của máy, nơi agent không được mở. Vì vậy hãy đăng nhập chúng thêm một lần qua Rolica: `rolica login copilot`, `rolica login agy`.
 
 ## Dùng
 
-```bash
-cd ~/duong/dan/du-an
-```
+1. Mở `rolica` và nhắn điều bạn cần, như nhắn cho một người.
+2. Đọc kế hoạch. Bấm **Đồng ý, bắt đầu**, hoặc nói điều muốn đổi.
+3. Đội tự làm. Bấm vào một việc trên sơ đồ để xem agent đang làm gì.
+4. Xem kết quả, góp ý nếu cần, rồi nhận. Đã nhận vẫn hoàn tác được.
 
-```bash
-rolica add
-```
+**Không cần dự án.** Việc chung nằm ở `~/Rolica/Chung`. Khi muốn gom việc lại, hãy tạo dự án mới hoặc thêm một thư mục có sẵn. Thư mục đó không cần dùng Git. Một nhiệm vụ có thể làm trong nhiều dự án, và nhiều dự án chạy cùng lúc.
 
-```bash
-rolica
-```
+**Hết hạn mức giữa chừng** thì việc được chuyển cho CLI khác còn hạn mức, cùng vai trò, kèm ghi chú bàn giao. Nếu không còn CLI nào, việc chờ đến lúc hạn mức mở lại. Mục *Tài khoản AI* cho biết mỗi CLI còn bao nhiêu.
 
-1. Nhắn cho leader điều bạn muốn làm.
-2. Leader đọc dự án rồi gửi kế hoạch. Bạn duyệt, hoặc nói điều cần đổi.
-3. Đội tự chạy. Bấm vào một việc trên sơ đồ để xem agent đang làm gì.
-4. Khi xong, bạn đọc diff, ghi góp ý theo từng dòng rồi gửi lại, hoặc merge vào nhánh chính.
+**Tài khoản có ít lượt** thì bật *Để dành tài khoản này* trong mục *Tài khoản AI*, hoặc `rolica settings set harness.codex.on_request true`. Rolica khi đó chỉ dùng nó cho việc ghi đích danh nó trong kế hoạch.
 
-Khi một CLI hết hạn mức giữa chừng, việc đang làm được chuyển cho CLI khác còn hạn mức, cùng vai trò, kèm ghi chú bàn giao. Nếu không còn CLI nào, việc chờ đến lúc hạn mức mở lại.
+## Terminal
 
-### Dùng Claude Code của bạn làm leader
+Việc gì làm được trên giao diện cũng làm được bằng lệnh, và ngược lại. Mọi lệnh có `--help`, và `--json` để dùng trong tập lệnh.
+
+| Lệnh | Việc |
+|---|---|
+| `rolica chat` | Trò chuyện với trưởng nhóm ngay trong terminal |
+| `rolica mission list`, `show`, `approve`, `diff`, `accept`, `changes`, `undo` | Theo dõi, duyệt, nhận kết quả |
+| `rolica project new "Tên"`, `rolica project add <thư mục>` | Dự án |
+| `rolica cli list` | CLI, hạn mức còn lại, model |
+| `rolica role list`, `show`, `save`, `history`, `revert` | Vai trò |
+| `rolica store search`, `add`, `list`, `set`, `try` | Kho skill, MCP server, plugin |
+| `rolica hook save`, `list`, `test` | Việc tự chạy khi có sự kiện |
+| `rolica settings show`, `rolica rules show` | Cài đặt, quy tắc chung |
+| `rolica doctor` | Kiểm tra máy |
+
+`last` thay cho mã của nhiệm vụ mới nhất, ví dụ `rolica mission show last`.
+
+**Dùng Claude Code của bạn làm trưởng nhóm:**
 
 ```bash
 claude mcp add --scope user rolica -- rolica mcp
 ```
 
-Rồi trong thư mục dự án, nói với Claude Code: "dẫn dắt dự án này bằng Rolica". Duyệt kế hoạch và merge vẫn chỉ làm được trên giao diện Rolica.
+Sau đó nói với Claude Code: "dẫn dắt dự án này bằng Rolica". Duyệt kế hoạch và nhận kết quả vẫn chỉ bạn làm được.
 
-## Tuỳ chỉnh
+## Vai trò
 
-Mọi thứ nằm trong `~/.config/rolica/`:
+Có sẵn 17 vai trò, từ người viết, nghiên cứu, phân tích dữ liệu, biên dịch, kiểm chứng đến lập trình và soát kỹ thuật.
 
-| Tệp | Nội dung |
-|---|---|
-| `config.toml` | Số agent, model, giới hạn, quyền của từng CLI |
-| `roles/<tên>.md` | Vai trò riêng, hoặc bản thay cho vai trò có sẵn |
-| `skills/<tên>/SKILL.md` | Skill gắn cho vai trò |
-| `mcps.toml` | MCP server gắn cho vai trò |
-| `context.md` | Quy tắc chung cho mọi dự án |
+Trưởng nhóm tạo thêm vai trò khi việc cần chuyên môn chưa ai có, và chọn cho vai trò đó CLI, model, skill, MCP server, plugin, công cụ. Vai trò được giữ lại để dùng lần sau. Sau một nhiệm vụ không suôn sẻ, trưởng nhóm rút kinh nghiệm và nâng cấp vai trò. Bản cũ luôn quay lại được.
 
-Sửa `config.toml` xong thì chạy `rolica stop` rồi `rolica`. Các tệp khác có hiệu lực ngay.
-
-**Vai trò có sẵn:** analyzer, architect, dev, qa, tqa (Technical QA), verifier, doc-writer, context-keeper và leader. Leader tạo được vai trò mới khi cần. Vai trò đó ở dạng nháp, và Rolica hỏi bạn có giữ lại không sau khi nhiệm vụ được merge.
-
-Ví dụ một vai trò:
+**Muốn vai trò có thêm quyền thì phải được bạn đồng ý.** Trưởng nhóm không tự nới quyền được.
 
 ```markdown
 +++
-name = "security-reviewer"
-title = "Security reviewer"
-description = "Reviews changes that touch authentication, input handling or secrets."
-access = "verify"          # read | verify | write
-gate = true                # kết luận đạt hoặc trả lại
-harnesses = ["codex"]      # thứ tự ưu tiên, bỏ trống là CLI nào cũng được
-skills = ["threat-model"]
-mcps = ["semgrep"]
+name = "tho-luc-bat"
+title = "Nhà thơ lục bát"
+description = "Viết thơ lục bát đúng luật. Không dùng cho văn xuôi hay dịch."
+access = "write"            # read: chỉ xem | verify: chạy thử trong bản sao | write: được sửa
+harnesses = ["claude"]      # thứ tự ưu tiên; bỏ trống là CLI nào cũng được
+skills = ["ky-ten"]
+mcps = ["notion"]
+deny = ["shell(*)", "web"]  # không được dùng
+paths = ["**/*.md"]         # chỉ được sửa các tệp này
+
+[models]
+claude = "haiku"
 +++
 
 ## Mission
@@ -110,44 +119,59 @@ mcps = ["semgrep"]
 …
 ```
 
-Ví dụ `mcps.toml`:
+## Kho công cụ
 
-```toml
-[semgrep]
-command = "semgrep"
-args = ["mcp"]
+Một kho chung cho mọi CLI. Nguồn nào cũng nhận: `chủ/kho/đường/dẫn` trên GitHub, địa chỉ Git, `npm:gói`, `pypi:gói`, địa chỉ MCP server trên web, tệp zip, thư mục trên máy, hoặc đoạn cấu hình JSON.
+
+```bash
+rolica store add npm:@playwright/mcp
 ```
 
-**Cho Antigravity viết code** khi Claude hết hạn mức:
+Trước khi cài, Rolica cho bạn xem trong đó có gì và nó sẽ chạy gì. Khoá bạn điền được giữ riêng: agent dùng được công cụ nhưng không thấy khoá.
 
-```toml
-[harness.agy]
-max_access = "write"
+## Hook
+
+Chạy một lệnh, gọi một địa chỉ web, hoặc nhắc agent một câu khi có sự kiện. Một hook có tác dụng với mọi CLI. Mã thoát 2 nghĩa là từ chối.
+
+```bash
+rolica hook save tool.before --name khong-xoa --tool 'shell(rm *)' --run "echo 'Không được xoá tệp' >&2; exit 2"
 ```
 
-**Biến môi trường riêng cho một CLI.** Rolica không chuyển cho agent những biến trông giống khoá hay token. CLI nào cần thì khai báo rõ:
-
-```toml
-[harness.copilot.env]
-COPILOT_MODEL = "tên-model"
-```
-
-## Ngữ cảnh dự án
-
-Agent ghi lại điều học được về dự án. Cuối mỗi nhiệm vụ, context-keeper đối chiếu với code rồi viết vào `.rolica/context/` trong repo: tổng quan, kiến trúc, quy ước, quyết định, điểm dễ vấp. Phần này đi cùng diff nên bạn cũng review nó. Ghi chú nào có nguồn đã đổi trong Git thì được đánh dấu là cũ.
+`rolica hook list` liệt kê 14 sự kiện: trước và sau mỗi lần dùng công cụ, trước khi giao việc, trước khi nhận kết quả, khi hết hạn mức, và các sự kiện khác.
 
 ## An toàn
 
-- Agent chạy trong sandbox của kernel. Chúng chỉ ghi được vào bản làm việc riêng, cache gói và thư mục của chính CLI đó.
-- Chúng không đọc được khoá SSH, keyring, trình duyệt, `.env` trong thư mục dự án của bạn, hay dữ liệu của Rolica.
-- Chỉ bạn duyệt, merge và trả lời câu hỏi được. Agent và leader không có quyền đó.
-- Merge đúng commit bạn đã xem. Nếu nhánh chính vừa đổi, Rolica gộp, kiểm tra lại rồi mời bạn duyệt lần nữa.
+- Agent làm trong bản sao riêng. Dự án của bạn chỉ đổi khi bạn nhận kết quả, và đổi đúng theo bản bạn đã xem.
+- Chỉ bạn duyệt kế hoạch, nhận kết quả, trả lời câu hỏi và cho thêm quyền.
+- Khi việc nằm ngay trong một thư mục trên máy, như dọn thư mục Tải về, kế hoạch ghi rõ thư mục đó. **Thay đổi ở đó là trực tiếp và Rolica không hoàn tác được.**
 
-**Submodule:** agent đọc và build được với code trong submodule mà bạn đã tải về, nhưng thay đổi bên trong đó không được giữ.
+Hệ điều hành giới hạn agent đến đâu:
 
-**Giới hạn cần biết:** sandbox không chặn mạng, vì CLI cần mạng để chạy. Agent cũng ghi được vào thư mục của chính CLI nó dùng, vì CLI phải tự làm mới đăng nhập. Rolica báo cho bạn nếu cấu hình CLI thay đổi trong lúc agent chạy. Đừng dùng Rolica với repo mà bạn không tin.
+| | Chỉ ghi được trong bản sao | Không đọc được khoá, mật khẩu |
+|---|---|---|
+| Linux (kernel 5.13 trở lên) | có | có |
+| macOS | có | có |
+| Windows | có | **không** |
 
-Chi tiết thiết kế nằm ở [docs/design.md](docs/design.md).
+`rolica doctor` cho biết máy bạn đang ở mức nào. Máy không giới hạn được thì đội không làm việc, trừ khi bạn tự bật `allow_unsandboxed`.
+
+**Tình trạng kiểm thử:** Linux đã được thử đầy đủ, kể cả với Claude Code thật và với một đội trộn Claude Code và OpenCode cùng làm một nhiệm vụ. GitHub Copilot đã làm trưởng nhóm và làm một việc bằng tài khoản thật, Codex đã làm một việc bằng tài khoản thật (cả hai là tài khoản miễn phí). Codex, OpenCode và GitHub Copilot bản chính hãng còn làm trọn nhiệm vụ với một model giả lập trong bộ kiểm thử, gồm cả quy tắc cấm, hook và kỹ năng. Antigravity mới được kiểm tra đến bước kết nối. Bản Windows đã chạy qua bộ kiểm thử trong Wine, nơi không kiểm chứng được phần giới hạn. Bản macOS mới chỉ biên dịch được. `.github/workflows/test.yml` chạy bộ kiểm thử trên cả ba hệ thật; hãy xem kết quả ở đó trước khi dùng trên Windows và macOS.
+
+**Cần biết:** Rolica không chặn mạng, vì CLI cần mạng để chạy. Agent ghi được vào thư mục của chính CLI nó dùng, vì CLI phải tự làm mới đăng nhập. Đừng dùng với mã nguồn mà bạn không tin.
+
+## Tệp
+
+Nằm trong `~/.config/rolica/` trên Linux; trên máy khác, `rolica doctor` in ra đường dẫn.
+
+| Tệp | Nội dung |
+|---|---|
+| `config.toml` | Cài đặt |
+| `roles/` | Vai trò của bạn, hoặc bản thay cho vai trò có sẵn |
+| `skills/`, `mcps.toml`, `store.toml` | Kho công cụ |
+| `hooks.toml` | Hook |
+| `context.md` | Quy tắc chung cho mọi agent |
+
+Đội ghi điều học được về mỗi dự án vào `.rolica/context/` trong dự án đó. Phần này cũng nằm trong kết quả bạn xem.
 
 ## Phát triển
 
@@ -155,14 +179,6 @@ Chi tiết thiết kế nằm ở [docs/design.md](docs/design.md).
 cargo test
 ```
 
-Hai bài test nặng chỉ chạy khi gọi tên. Bài đầu cho 24 agent chạy cùng lúc. Bài sau chạy Codex, OpenCode và Copilot thật với một mô hình giả trên máy, không cần tài khoản; `ROLICA_TEST_CLIS` là thư mục chứa các CLI đó.
+Bộ kiểm thử dùng agent giả nên không tốn hạn mức. `tests/everywhere.rs` là những gì phải đúng trên cả ba hệ điều hành; `tests/e2e.rs` thêm phần riêng của Linux. `node tests/newcomer.mjs target/debug/rolica` đi trọn đường của một người mới trong Chrome thật và đo từng màn hình. Bản debug đọc giao diện từ `ui/dist` trên đĩa, nên sửa giao diện xong chỉ cần `npm run build` trong `ui/`.
 
-```bash
-cargo test --release --test e2e load -- --ignored --nocapture
-```
-
-```bash
-ROLICA_TEST_CLIS=~/clis/node_modules/.bin cargo test --test e2e real_clis -- --ignored --nocapture
-```
-
-Bộ test chạy cả nhiệm vụ trọn vẹn với sandbox và Git thật, dùng agent giả nên không tốn hạn mức. Bản debug đọc giao diện từ `ui/dist` trên đĩa: sửa UI xong chỉ cần `npm run build` trong `ui/` và tải lại trang.
+Kiến trúc và các quy tắc khi sửa mã nằm ở [docs/design.md](docs/design.md).

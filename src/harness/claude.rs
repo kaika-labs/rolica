@@ -1,23 +1,42 @@
 //! Claude Code over `claude -p` with JSON on both pipes.
 use super::*;
+use crate::hooks::Use;
 use serde_json::json;
+use std::path::Path;
 
-const READ_TOOLS: &str = "Read,Glob,Grep,Bash,Skill,WebFetch,WebSearch,ToolSearch";
-const WRITE_TOOLS: &str = "Read,Glob,Grep,Bash,Skill,WebFetch,WebSearch,ToolSearch,Edit,Write,NotebookEdit";
+/// What a run starts with.
+pub struct Start<'a> {
+    pub model: &'a str,
+    pub effort: &'a str,
+    pub access: Access,
+    pub role_tools: &'a [String],
+    pub role_deny: &'a [String],
+    pub dir: &'a Path,
+    pub mcp: &'a [Mcp],
+    pub plugins: &'a [PathBuf],
+    pub resume: Option<&'a str>,
+}
 
-/// Command line for a run. The tool list is closed: no nested agents or
-/// schedulers that would escape the task graph.
-pub fn args(
-    model: &str,
-    access: Access,
-    mcp_file: &std::path::Path,
-    mcp: &[Mcp],
-    plugin: Option<&std::path::Path>,
-    system_file: &std::path::Path,
-    resume: Option<&str>,
-) -> Vec<String> {
-    let tools = if access == Access::Write { WRITE_TOOLS } else { READ_TOOLS };
-    let allowed = std::iter::once(tools.to_string()).chain(mcp.iter().map(|m| format!("mcp__{}", m.name()))).collect::<Vec<_>>().join(",");
+/// Git Bash does not start under the limits set on Windows; PowerShell does.
+const SHELL: &str = if cfg!(windows) { "PowerShell" } else { "Bash" };
+
+/// The CLI's own tools for this role. The list is closed: no nested agents or schedulers that
+/// would escape the task graph. Tools a role may not use at all are not even shown.
+fn tools(s: &Start) -> String {
+    let mut out = vec!["Read", "Glob", "Grep", "Skill", "ToolSearch"];
+    for (kind, names) in [("shell", &[SHELL][..]), ("web", &["WebFetch", "WebSearch"]), ("edit", &["Edit", "Write", "NotebookEdit"])] {
+        let given = s.role_tools.is_empty() || s.role_tools.iter().any(|r| r == "*" || r.split('(').next() == Some(kind));
+        if given && !s.role_deny.iter().any(|r| r == kind) && (kind != "edit" || s.access == Access::Write) {
+            out.extend(names);
+        }
+    }
+    out.join(",")
+}
+
+/// Command line for a run.
+pub fn args(s: &Start) -> Vec<String> {
+    let tools = tools(s);
+    let allowed = std::iter::once(tools.clone()).chain(s.mcp.iter().map(|m| format!("mcp__{}", m.name))).collect::<Vec<_>>().join(",");
     let mut a: Vec<String> = [
         "-p",
         "--input-format",
@@ -32,42 +51,35 @@ pub fn args(
         "--permission-mode",
         "dontAsk",
         "--tools",
-        tools,
+        &tools,
         "--allowedTools",
         &allowed,
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
-    a.extend(["--mcp-config".into(), mcp_file.to_string_lossy().into_owned()]);
-    a.extend(["--append-system-prompt-file".into(), system_file.to_string_lossy().into_owned()]);
-    if !model.is_empty() {
-        a.extend(["--model".into(), model.into()]);
+    for (flag, file) in [("--mcp-config", "mcp.json"), ("--append-system-prompt-file", "system.md"), ("--settings", "settings.json")] {
+        a.extend([flag.into(), s.dir.join(file).to_string_lossy().into_owned()]);
     }
-    if let Some(p) = plugin {
+    for (flag, v) in [("--model", s.model), ("--effort", s.effort), ("--resume", s.resume.unwrap_or(""))] {
+        if !v.is_empty() {
+            a.extend([flag.into(), v.into()]);
+        }
+    }
+    for p in s.plugins {
         a.extend(["--plugin-dir".into(), p.to_string_lossy().into_owned()]);
-    }
-    if let Some(s) = resume {
-        a.extend(["--resume".into(), s.into()]);
     }
     a
 }
 
 pub fn mcp_json(mcp: &[Mcp]) -> Value {
-    let mut servers = serde_json::Map::new();
-    for m in mcp {
-        let v = match m {
-            Mcp::Http { url, headers, .. } => {
-                let h: serde_json::Map<_, _> = headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-                json!({"type":"http","url":url,"headers":h})
-            }
-            Mcp::Stdio { command, args, env, .. } => {
-                let e: serde_json::Map<_, _> = env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-                json!({"command":command,"args":args,"env":e})
-            }
-        };
-        servers.insert(m.name().into(), v);
-    }
+    let servers: serde_json::Map<_, _> = mcp
+        .iter()
+        .map(|m| {
+            let h: serde_json::Map<_, _> = m.headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+            (m.name.clone(), json!({"type":"http","url":m.url,"headers":h}))
+        })
+        .collect();
     json!({"mcpServers":servers})
 }
 
@@ -106,7 +118,7 @@ pub(super) async fn drive(
                 }
                 for s in m["mcp_servers"].as_array().into_iter().flatten() {
                     if s["status"] == "failed" {
-                        let _ = ev.send(Event::Notice(format!("MCP server {} did not start", s["name"])));
+                        let _ = ev.send(Event::Notice(format!("kết nối {} không khởi động được", s["name"])));
                     }
                 }
             }
@@ -139,7 +151,7 @@ pub(super) async fn drive(
                             let name = b["name"].as_str().unwrap_or("tool").to_string();
                             let _ = ev.send(Event::Tool {
                                 id: b["id"].as_str().unwrap_or("").into(),
-                                title: title(&name, &b["input"], &spec.cwd),
+                                title: Use::named(&name, &b["input"]).plain(&spec.cwd),
                                 input: b["input"].clone(),
                                 name,
                             });
@@ -199,7 +211,10 @@ pub(super) async fn drive(
                 }
                 let follow = if queue.is_empty() { next(&last) } else { Some(std::mem::take(&mut queue).join("\n\n")) };
                 match follow {
-                    Some(s) => p.send(&user(&s)).await?,
+                    Some(s) => {
+                        let _ = ev.send(Event::Again(s.clone()));
+                        p.send(&user(&s)).await?
+                    }
                     None => return Ok(End::Done(last)),
                 }
             }
@@ -224,7 +239,7 @@ fn windows(i: &Value) -> Vec<QuotaWindow> {
     out
 }
 
-pub(super) fn flatten(v: &Value) -> String {
+pub fn flatten(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Array(a) => a.iter().filter_map(|b| b["text"].as_str().or(b["content"]["text"].as_str())).collect::<Vec<_>>().join("\n"),
@@ -233,14 +248,27 @@ pub(super) fn flatten(v: &Value) -> String {
 }
 
 /// A short human label for a tool call.
-pub(super) fn title(name: &str, input: &Value, cwd: &std::path::Path) -> String {
-    let short = |s: &str| s.strip_prefix(&format!("{}/", cwd.display())).unwrap_or(s).to_string();
-    let arg = ["file_path", "path", "command", "pattern", "url", "query", "skill", "notebook_path"]
-        .iter()
-        .find_map(|k| input[*k].as_str())
-        .map(short)
-        .unwrap_or_default();
-    let line = arg.lines().next().unwrap_or("");
-    let name = name.strip_prefix("mcp__").map(|n| n.replacen("__", " · ", 1)).unwrap_or(name.to_string());
-    if line.is_empty() { name } else { format!("{name} {}", clip(line, 160)) }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn roles_see_only_their_tools() {
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let of = |access, allow: &[&str], deny: &[&str]| {
+            tools(&Start {
+                model: "",
+                effort: "",
+                access,
+                role_tools: &v(allow),
+                role_deny: &v(deny),
+                dir: Path::new("/d"),
+                mcp: &[],
+                plugins: &[],
+                resume: None,
+            })
+        };
+        assert_eq!(of(Access::Write, &[], &[]), format!("Read,Glob,Grep,Skill,ToolSearch,{SHELL},WebFetch,WebSearch,Edit,Write,NotebookEdit"));
+        assert_eq!(of(Access::Read, &[], &["shell"]), "Read,Glob,Grep,Skill,ToolSearch,WebFetch,WebSearch");
+        assert_eq!(of(Access::Write, &["shell(git *)"], &["web"]), format!("Read,Glob,Grep,Skill,ToolSearch,{SHELL}"));
+    }
 }

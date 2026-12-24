@@ -7,6 +7,7 @@ pub mod codex;
 use crate::{
     config::{Access, Protocol},
     model::{QuotaWindow, Time, Usage, now},
+    os::{self, TAG},
     sandbox::{self, Policy},
 };
 use anyhow::{Context, Result};
@@ -35,8 +36,13 @@ pub struct Spec {
     pub system: String,
     pub prompt: String,
     pub model: String,
+    pub effort: String,
     pub access: Access,
     pub mcp: Vec<Mcp>,
+    /// Asked before a tool is used, by adapters whose CLI asks them.
+    pub guard: Option<crate::hooks::Guard>,
+    /// Commands for the CLI to run at its own events, for Codex: (event, command).
+    pub hooks: Vec<(String, String)>,
     pub resume: Option<String>,
     pub policy: Policy,
     pub run_dir: PathBuf,
@@ -44,17 +50,12 @@ pub struct Spec {
     pub total: Duration,
 }
 
+/// A server as agents see it: always over HTTP, always on this machine. See `gate`.
 #[derive(Clone, Debug)]
-pub enum Mcp {
-    Http { name: String, url: String, headers: Vec<(String, String)> },
-    Stdio { name: String, command: String, args: Vec<String>, env: Vec<(String, String)> },
-}
-impl Mcp {
-    pub fn name(&self) -> &str {
-        match self {
-            Mcp::Http { name, .. } | Mcp::Stdio { name, .. } => name,
-        }
-    }
+pub struct Mcp {
+    pub name: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -80,7 +81,13 @@ pub enum Event {
     },
     Usage(Usage),
     Quota(Vec<QuotaWindow>),
+    /// Models that the CLI offers.
+    Models(Vec<String>),
+    /// The model that really works on this; the one asked for may be gone.
+    Model(String),
     Notice(String),
+    /// Another turn begins in the same run, with these words. On some accounts each one counts.
+    Again(String),
 }
 
 pub enum Ctl {
@@ -175,8 +182,8 @@ impl Proc {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
             .kill_on_drop(true);
+        os::own_group(&mut c);
         let mut child = c.spawn().with_context(|| format!("start {}", spec.program))?;
         let pid = child.id().unwrap_or(0);
         let _ = events.send(Event::Started { pid });
@@ -280,47 +287,21 @@ impl Proc {
     async fn shutdown(&mut self) {
         drop(self.stdin.take());
         if tokio::time::timeout(Duration::from_secs(4), self.child.wait()).await.is_err() {
-            signal_group(self.pid, libc::SIGTERM);
+            os::end_group(self.pid, false);
             if tokio::time::timeout(Duration::from_secs(4), self.child.wait()).await.is_err() {
-                signal_group(self.pid, libc::SIGKILL);
+                os::end_group(self.pid, true);
+                let _ = self.child.start_kill();
                 let _ = self.child.wait().await;
             }
         }
-        signal_group(self.pid, libc::SIGKILL);
+        os::end_group(self.pid, true);
         let tag = self.tag.clone();
-        let _ = tokio::task::spawn_blocking(move || kill_tagged(&tag)).await;
+        let _ = tokio::task::spawn_blocking(move || os::kill_tagged(&tag)).await;
     }
 }
 
 /// How the error of a CLI that stopped talking begins.
 pub const SILENT: &str = "no sign of life";
-
-/// Name of the variable that marks every process of a run, whatever it does to its process group.
-pub const TAG: &str = "ROLICA_RUN";
-
-/// Kill what a run left behind: servers it started in the background, for example.
-/// Also matches tags that extend `run`, such as those of its checks.
-pub fn kill_tagged(run: &str) {
-    if run.is_empty() {
-        return;
-    }
-    let want = format!("{TAG}={run}");
-    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
-        let env = std::fs::read(e.path().join("environ")).unwrap_or_default();
-        if env.split(|b| *b == 0).any(|v| v.starts_with(want.as_bytes())) {
-            // SAFETY: plain syscall on a process that carries this run's mark.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
-    }
-}
-
-pub fn signal_group(pid: u32, sig: i32) {
-    if pid > 1 {
-        // SAFETY: plain syscall; the group was created for this child.
-        unsafe { libc::kill(-(pid as i32), sig) };
-    }
-}
 
 static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(hit|reached|exceeded).{0,40}\b(limit|quota)\b|usage limit|quota (exceeded|exhausted|reached)|RESOURCE_EXHAUSTED|rate.?limit|too many requests|\b429\b|out of (credits|premium requests)|insufficient.{0,12}(credit|quota)").unwrap()

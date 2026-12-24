@@ -4,7 +4,9 @@ use crate::{
     context,
     engine::{Engine, Live, Scope, slug},
     harness::{self, End, clip},
+    launch::Ask,
     model::*,
+    plain, setup,
 };
 use anyhow::Result;
 use jiff::SignedDuration;
@@ -58,15 +60,21 @@ impl Engine {
     }
 
     pub(crate) fn tick_leader(self: &Arc<Self>, p: &Project) -> Result<()> {
+        let note = |s: &str| -> Result<()> {
+            if p.leader_note != s {
+                self.db.update::<Project>(&p.id, |p| p.leader_note = s.into())?;
+            }
+            Ok(())
+        };
         let waiting = self.db.list::<Inbox>(&p.id, "")?.iter().any(|i| i.run.is_empty());
         if !waiting {
-            return Ok(());
+            return note("");
         }
         if p.leader == LeaderMode::External {
             let quiet =
                 p.leader_seen.is_none_or(|t| now().duration_since(t) > SignedDuration::from_mins(self.cfg.external_leader_timeout_minutes as i64));
             if quiet {
-                self.release_lead(&p.id, "Leader bên ngoài không phản hồi, leader tích hợp nhận lại việc.")?;
+                self.release_lead(&p.id, "Trưởng nhóm bên ngoài không phản hồi, trưởng nhóm của Rolica nhận lại việc.")?;
             }
             return Ok(());
         }
@@ -76,12 +84,6 @@ impl Engine {
         if self.leader_retry.lock().unwrap().get(&p.id).is_some_and(|(_, t)| *t > Instant::now()) {
             return Ok(());
         }
-        let note = |s: &str| -> Result<()> {
-            if p.leader_note != s {
-                self.db.update::<Project>(&p.id, |p| p.leader_note = s.into())?;
-            }
-            Ok(())
-        };
         let role = self.roles.get("leader")?;
         let order = if role.status == "builtin" { &self.cfg.leader_harnesses } else { &role.harnesses };
         // One failure may be the old session's fault; after a second one another CLI gets a try.
@@ -90,9 +92,11 @@ impl Engine {
             true => self.db.list::<Run>(&p.id, "")?.into_iter().rfind(|r| r.task.is_empty()).map(|r| r.harness).into_iter().collect(),
             false => vec![],
         };
-        let harness = match self.pick_harness(p, order, Access::Read, &avoid) {
+        let harness = match self
+            .pick_harness(p, order, self.cfg.leader_harnesses.first().map(String::as_str), Access::Read, &avoid, &|h| self.role_model(&role, h))
+        {
             Ok(h) => h,
-            Err(why) => return note(&format!("Leader chưa chạy được: {why}")),
+            Err(why) => return note(&format!("Trưởng nhóm chưa chạy được: {why}")),
         };
         note("")?;
         let session = p.leader_session.clone().filter(|s| s.harness == harness).map(|s| s.session).unwrap_or_default();
@@ -102,7 +106,9 @@ impl Engine {
             mission: String::new(),
             task: String::new(),
             role: "leader".into(),
-            model: role.models.get(&harness).cloned().unwrap_or_else(|| self.cfg.harness[&harness].model.clone()),
+            role_version: role.version,
+            model: self.role_model(&role, &harness),
+            used_model: String::new(),
             harness: harness.clone(),
             status: RunStatus::Running,
             session,
@@ -118,7 +124,10 @@ impl Engine {
         };
         self.db.put(&run)?;
         let (ctl, rx) = mpsc::unbounded_channel();
-        self.live.lock().unwrap().insert(run.id.clone(), Live { ctl, project: p.id.clone(), mission: String::new(), task: String::new(), harness });
+        self.live
+            .lock()
+            .unwrap()
+            .insert(run.id.clone(), Live { ctl, project: p.id.clone(), mission: String::new(), task: String::new(), harness, reach: vec![] });
         let (me, p) = (self.clone(), p.clone());
         tokio::spawn(async move {
             let end = me.run_leader(&p, &role, &run, rx).await.unwrap_or_else(|e| End::Failed(format!("{e:#}")));
@@ -139,12 +148,12 @@ impl Engine {
         run: &Run,
         rx: mpsc::UnboundedReceiver<harness::Ctl>,
     ) -> Result<End> {
-        let repo = self.mission_repo(p);
+        let repo = self.repo(p);
         let wt = self.paths.worktrees().join(format!("{}-{}-lead", slug(&p.name), p.id));
         {
             let lock = self.repo_lock(&p.id);
             let _g = lock.lock().await;
-            let head = repo.head(&format!("refs/heads/{}", p.base_branch)).await?;
+            let head = repo.base(&p.base_branch).await?;
             // The path stays the same, because sessions are remembered by folder.
             if wt.join(".git").exists() && repo.wt_head(&wt).await.is_ok() {
                 repo.reset(&wt, &head).await?;
@@ -161,10 +170,14 @@ impl Engine {
         prompt.push_str(&news);
         let system = self.leader_system(p, &notes, true)?;
         let token = self.grant(Scope::Leader { project: Some(p.id.clone()) });
-        let (mut spec, _) = self.spec(p, role, run, &wt, Access::Read, &token, prompt, |_| system)?;
+        let mut reveal = vec![self.views(&p.id)];
+        std::fs::create_dir_all(&reveal[0])?;
         for m in self.db.list::<Mission>(&p.id, "")?.into_iter().filter(|m| m.status.is_open()) {
-            spec.policy.reveal.push(PathBuf::from(m.worktree));
+            reveal.extend(m.parts.iter().map(|part| PathBuf::from(&part.worktree)));
+            reveal.push(self.shared(&m.id));
         }
+        let ask = Ask { p, role, run, cwd: &wt, access: Access::Read, token: &token, prompt, task: "", reveal, write: vec![] };
+        let spec = self.spec(ask, |skills| system + &crate::prompts::skills(skills)).inspect_err(|_| self.revoke(&token))?;
         let me = self.clone();
         let (pid, rid) = (p.id.clone(), run.id.clone());
         let next: harness::NextTurn = Box::new(move |last| {
@@ -175,6 +188,26 @@ impl Engine {
         let end = self.drive(run, spec, rx, next).await;
         self.revoke(&token);
         Ok(end)
+    }
+
+    /// Where a leader finds the other projects it opened.
+    pub fn views(&self, project: &str) -> PathBuf {
+        self.paths.views().join(project)
+    }
+
+    /// Give a leader a current copy of another project to read.
+    pub async fn open_view(&self, home: &Project, p: &Project) -> Result<PathBuf> {
+        let repo = self.repo(p);
+        let dir = self.views(&home.id).join(format!("{}-{}-for-{}", slug(&p.name), p.id, home.id));
+        let lock = self.repo_lock(&p.id);
+        let _g = lock.lock().await;
+        let head = repo.base(&p.base_branch).await?;
+        if dir.join(".git").exists() && repo.wt_head(&dir).await.is_ok() {
+            repo.reset(&dir, &head).await?;
+        } else {
+            repo.add_worktree(&dir, "", &head).await?;
+        }
+        Ok(dir)
     }
 
     fn leader_said(&self, project: &str, text: &str) -> Result<()> {
@@ -242,7 +275,7 @@ impl Engine {
                 let mut text = "Bạn đã dừng lượt của leader.".to_string();
                 if kept {
                     self.leader_retry.lock().unwrap().insert(p.id.clone(), (0, Instant::now() + Duration::from_secs(600)));
-                    text.push_str(" Leader sẽ đọc lại tin của đội khi bạn nhắn, hoặc sau 10 phút.");
+                    text.push_str(" Trưởng nhóm sẽ đọc lại tin của đội khi bạn nhắn, hoặc sau 10 phút.");
                 }
                 self.say(&p.id, "", "system", "notice", &text, Value::Null)?;
             }
@@ -253,7 +286,10 @@ impl Engine {
                     "",
                     "system",
                     "notice",
-                    &format!("Leader trên {} hết hạn mức hoặc hết phiên, đang chuyển sang CLI khác.", run.harness),
+                    &format!(
+                        "{} hết lượt hoặc cần đăng nhập lại, nên trưởng nhóm chuyển sang trợ lý khác. Nếu chưa có trợ lý nào, việc được giữ lại và tự chạy tiếp khi có lượt.",
+                        setup::title(&run.harness)
+                    ),
                     Value::Null,
                 )?;
             }
@@ -273,10 +309,17 @@ impl Engine {
                 // A session that cannot be resumed is the likeliest cause, so start afresh.
                 self.db.update::<Project>(&p.id, |p| {
                     p.leader_session = None;
-                    p.leader_note = format!("Leader lỗi, sẽ thử lại: {}", clip(e.lines().next().unwrap_or(""), 300));
+                    p.leader_note = format!("Trưởng nhóm sẽ tự thử lại, vì {}.", plain::run(e));
                 })?;
                 if n == 3 {
-                    self.say(&p.id, "", "system", "notice", &format!("Leader lỗi 3 lần liên tiếp: {}", clip(e, 600)), Value::Null)?;
+                    self.say(
+                        &p.id,
+                        "",
+                        "system",
+                        "notice",
+                        &format!("Trưởng nhóm đã thử 3 lần chưa được, vì {}. Rolica vẫn sẽ thử tiếp.\n\nChi tiết: {}", plain::run(e), clip(e, 600)),
+                        Value::Null,
+                    )?;
                 }
             }
         }

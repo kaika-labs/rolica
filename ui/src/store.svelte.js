@@ -1,6 +1,6 @@
-import { missionState } from './lib.js'
+import { missionState, open } from './lib.js'
 
-const KINDS = ['project', 'mission', 'task', 'run', 'message', 'question', 'proposal', 'harness']
+const KINDS = ['project', 'mission', 'task', 'run', 'message', 'question', 'proposal', 'harness', 'note']
 
 class Store {
   // Maps by id, replaced (not mutated) a few times a second, so a burst of events costs one update.
@@ -12,6 +12,7 @@ class Store {
   question = $state.raw({})
   proposal = $state.raw({})
   harness = $state.raw({})
+  note = $state.raw({})
   roles = $state.raw([])
   meta = $state.raw({})
   /** Per project: where the next page of older missions starts, or null when all are here. */
@@ -25,7 +26,13 @@ class Store {
   /** Transcript of the run that is open in the drawer. */
   log = $state.raw({ run: '', entries: [], more: false })
 
-  view = $state({ page: 'work', project: '', mission: '', task: '', review: '' })
+  /** What setup found on this machine, and how far each download is. */
+  setup = $state.raw(null)
+  /** Whether the setup fills the window. */
+  first = $state(false)
+  settings = $state.raw([])
+
+  view = $state({ page: 'home', project: 'desk', mission: '', task: '', review: '', revise: '' })
   toasts = $state([])
 
   #queue = []
@@ -34,13 +41,19 @@ class Store {
   #again = false
   #skew = 0
   /** Older pages the user asked for; a new snapshot does not hold them. */
-  #past = { mission: {}, task: {}, run: {} }
+  #past = { mission: {}, task: {}, run: {}, note: {} }
+  #ws = null
 
   constructor() {
     setInterval(() => {
       if (!document.hidden) this.now = Date.now() + this.#skew
     }, 1000)
+    document.addEventListener('visibilitychange', () => this.#seen())
     this.connect()
+  }
+  /** While somebody looks, quotas are read more often. */
+  #seen() {
+    if (this.#ws?.readyState === 1) this.#ws.send(document.hidden ? 'hidden' : 'visible')
   }
 
   async load() {
@@ -57,13 +70,36 @@ class Store {
     this.meta = s
     this.live = {}
     if (!this.project[this.view.project] || this.project[this.view.project].archived) {
-      const saved = localStorage.getItem('project')
-      const list = this.projects
-      this.view.project = (list.find((p) => p.id === saved) ?? list[0])?.id ?? ''
-      this.pickMission()
+      this.view.project = 'desk'
+      this.view.mission = ''
     }
+    // Only somebody new is sent to the setup, so only they wait for what it finds.
+    const looking = this.look()
+    if (!Object.values(this.harness).some((h) => h.status === 'ok')) await looking
+    get('settings.show').then((r) => {
+        this.settings = r.settings
+        const on = this.setting('allow_unsandboxed')
+        this.meta = { ...this.meta, blocked: !this.meta.sandboxed && !on }
+      }, () => {})
     this.ready = true
     return true
+  }
+
+  async look() {
+    this.setup = await get('setup.status').catch(() => this.setup)
+  }
+  /** What keeps the team from having any AI at all: nothing, a missing assistant or a missing sign-in. */
+  get lacks() {
+    const all = Object.values(this.harness).filter((h) => h.installed && h.status !== 'disabled')
+    if (all.some((h) => ['ok', 'limited', 'checking'].includes(h.status))) return ''
+    return all.some((h) => h.status === 'login') ? 'login' : 'cli'
+  }
+  welcome() {
+    this.first = true
+    this.look()
+  }
+  setting(k) {
+    return this.settings.find((s) => s.key === k)?.value
   }
 
   /** Take a fresh snapshot. Events that arrive meanwhile wait in the queue and are applied on top. */
@@ -88,14 +124,21 @@ class Store {
   }
 
   async connect() {
-    const ws = new WebSocket(`ws://${location.host}/ws`)
+    const ws = (this.#ws = new WebSocket(`ws://${location.host}/ws`))
     ws.onopen = async () => {
+      this.#seen()
       this.online = await this.#sync()
       if (!this.online) ws.close() // and try again from the start
     }
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data)
       if (m.type === 'resync' || m.type === 'roles') return this.#sync().then((ok) => ok || ws.close())
+      if (m.type === 'settings') return get('settings.show').then((r) => (this.settings = r.settings), () => {})
+      if (m.type === 'setup') {
+        if (this.setup) this.setup = { ...this.setup, pieces: this.setup.pieces.map((p) => (p.name === m.name ? { ...p, progress: m.progress } : p)) }
+        if (['done', 'failed'].includes(m.progress.stage)) this.look()
+        return
+      }
       this.#queue.push(m)
       this.#schedule()
     }
@@ -130,6 +173,7 @@ class Store {
         const old = this[m.kind][m.data.id ?? m.data.name]
         edit(m.kind)[m.data.id ?? m.data.name] = m.data
         if (m.kind === 'run' && m.data.ended && this.live[m.data.id]) delete edit('live')[m.data.id]
+        if (m.kind === 'harness' && old?.status !== m.data.status) this.look()
         this.#notice(m.kind, old, m.data)
       } else if (m.type === 'deleted') {
         if (KINDS.includes(m.kind)) delete edit(m.kind)[m.id]
@@ -151,11 +195,11 @@ class Store {
 
   #notice(kind, old, e) {
     if (kind === 'mission') {
-      if (!old && e.project === this.view.project && !this.view.review) this.view.mission = e.id
+      if (!old && e.project === this.view.project && this.view.page === 'work' && !this.view.review) this.view.mission = e.id
       if (old && old.status !== e.status && ['awaiting_approval', 'in_review'].includes(e.status)) this.#ring(missionState(e).text, e.title)
       if (!old && e.status === 'awaiting_approval') this.#ring('Kế hoạch mới chờ duyệt', e.title)
     }
-    if (kind === 'question' && !old) this.#ring('Leader hỏi bạn', e.question)
+    if (kind === 'question' && !old) this.#ring('Trưởng nhóm hỏi bạn', e.question)
   }
   #ring(title, body) {
     if (document.hidden && window.Notification?.permission === 'granted') {
@@ -164,11 +208,12 @@ class Store {
     }
   }
 
+  /** The desk first: the place for work that belongs to no project. */
   get projects() {
-    return Object.values(this.project).filter((p) => !p.archived)
+    return Object.values(this.project).filter((p) => !p.archived).sort((a, b) => (b.kind === 'desk') - (a.kind === 'desk'))
   }
   missions(project) {
-    return Object.values(this.mission).filter((m) => m.project === project).reverse()
+    return Object.values(this.mission).filter((m) => !project || m.project === project).sort((a, b) => (a.created < b.created ? 1 : -1))
   }
   tasks(mission) {
     return Object.values(this.task).filter((t) => t.mission === mission)
@@ -183,39 +228,37 @@ class Store {
     return this.roles.find((r) => r.name === name)
   }
   /** Things only the user can move forward. */
-  waiting(project) {
-    const mine = (e) => e.project === project
-    return (
-      Object.values(this.mission).filter((m) => mine(m) && (m.status === 'awaiting_approval' || (m.status === 'in_review' && !m.changes_requested))).length +
-      Object.values(this.question).filter((q) => mine(q) && q.answer == null).length +
-      Object.values(this.proposal).filter((p) => mine(p) && p.status === 'open').length
-    )
+  yours(project) {
+    const mine = (e) => !project || e.project === project
+    return [
+      ...Object.values(this.question).filter((q) => mine(q) && q.answer == null).map((q) => ({ id: q.id, kind: 'question', project: q.project, text: q.question, at: q.at })),
+      ...Object.values(this.mission)
+        .filter((m) => mine(m) && (m.status === 'awaiting_approval' || (m.status === 'in_review' && !m.changes_requested)))
+        .map((m) => ({ id: m.id, kind: m.status, project: m.project, mission: m, text: m.title, at: m.updated })),
+      ...Object.values(this.proposal).filter((p) => mine(p) && p.status === 'open').map((p) => ({ id: p.id, kind: 'proposal', project: p.project, text: p.title, at: p.at })),
+    ].filter((y) => !this.project[y.project]?.archived)
   }
 
-  pickMission() {
-    const all = this.missions(this.view.project)
-    this.view.mission = (all.find((m) => !['merged', 'rejected', 'cancelled'].includes(m.status)) ?? all[0])?.id ?? ''
+  go(page) {
+    this.view.page = page
     this.view.task = ''
   }
-  openProject(id) {
+  openProject(id, mission) {
     this.view.page = 'work'
-    if (this.view.project !== id) {
-      this.view.project = id
-      localStorage.setItem('project', id)
-      this.pickMission()
-    }
+    this.view.task = ''
+    this.view.project = id
+    this.view.mission = mission ?? this.missions(id).find(open)?.id ?? ''
   }
   openMission(id) {
-    this.view.page = 'work'
-    this.view.mission = id
-    this.view.task = ''
+    const m = this.mission[id]
+    if (m) this.openProject(m.project, id)
   }
 
   /** Fetch missions until some appear that are not in the list yet. */
   async olderMissions(project) {
     let fresh = false
     while (!fresh && this.older[project]) {
-      const r = await get(`/api/projects/${project}/missions?before=${this.older[project]}`)
+      const r = await get('mission.older', { project, before: this.older[project] })
       fresh = r.mission.some((m) => !this.mission[m.id])
       for (const k in this.#past) {
         const page = byId(r[k])
@@ -230,14 +273,14 @@ class Store {
     if (this.log.run === run) return
     this.log = { run, entries: [], more: false }
     if (!run) return
-    const { entries } = await get(`/api/runs/${run}/log`)
+    const { entries } = await get('run.log', { id: run })
     if (this.log.run !== run) return
     const seen = new Set(entries.map((e) => e.seq))
     this.log = { run, entries: [...entries, ...this.log.entries.filter((e) => !seen.has(e.seq))], more: entries.length >= 300 }
   }
   async olderLog() {
     const { run, entries } = this.log
-    const r = await get(`/api/runs/${run}/log?before=${entries[0]?.seq ?? 0}`)
+    const r = await get('run.log', { id: run, before: entries[0]?.seq ?? 0 })
     const first = this.log.entries[0]?.seq ?? Infinity
     if (this.log.run === run) this.log = { run, entries: [...r.entries.filter((e) => e.seq < first), ...this.log.entries], more: r.entries.length >= 300 }
   }
@@ -249,24 +292,19 @@ class Store {
   }
 }
 
-const byId = (list) => Object.fromEntries(list.map((e) => [e.id ?? e.name, e]))
+const byId = (list) => Object.fromEntries((list ?? []).map((e) => [e.id ?? e.name, e]))
 
-export async function get(path) {
-  const r = await fetch(path)
-  const v = await r.json()
-  if (!r.ok) throw new Error(v.error)
-  return v
-}
-export async function post(path, body = {}) {
-  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+/** Do one of Rolica's actions; `rolica <noun> <verb>` in a terminal does the same. */
+export async function get(action, args = {}) {
+  const r = await fetch(`/api/do/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) })
   const v = await r.json().catch(() => ({ error: 'Rolica không trả lời' }))
   if (!r.ok) throw new Error(v.error)
   return v
 }
-/** Run an action and show its error to the user. Resolves to whether it worked. */
-export async function act(path, body) {
+/** The same, with its error shown to the user. Resolves to false when it failed. */
+export async function act(action, args) {
   try {
-    return (await post(path, body)) ?? true
+    return (await get(action, args)) ?? true
   } catch (e) {
     store.toast(e.message)
     return false

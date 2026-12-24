@@ -1,7 +1,7 @@
 +++
 name = "dev"
-title = "Developer"
-description = "Implements a well-defined change with its tests, in any language or layer. Use for features, fixes and refactors. Not for open-ended investigation."
+title = "Lập trình"
+description = "Làm một thay đổi đã rõ yêu cầu kèm bài kiểm thử, bằng bất kỳ ngôn ngữ lập trình nào. Dùng cho tính năng mới, sửa lỗi, sắp xếp lại mã. Không dùng để tìm hiểu khi chưa rõ phải làm gì."
 access = "write"
 +++
 

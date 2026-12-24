@@ -1,0 +1,285 @@
+// The way of somebody who has never used a computer, from the first window to a finished letter.
+//
+//   node tests/newcomer.mjs target/debug/rolica [FOLDER FOR PICTURES]
+//
+// Two worlds of their own: a machine with neither an AI nor internet, and one with a scripted team.
+// Every screen is pressed like a person would, then measured in light, dark and phone size: names of
+// buttons, contrast, sizes, sideways scrolling and words that only programmers know. Needs Chrome.
+import { spawn, execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+const BIN = resolve(process.argv[2] ?? 'target/debug/rolica')
+const PICTURES = process.argv[3] && resolve(process.argv[3])
+const root = mkdtempSync(join(tmpdir(), 'newcomer-'))
+const bad = []
+const wrong = (s) => (bad.push(s), console.log(`  ✗ ${s}`))
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const free = () => new Promise((r) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)) }) })
+
+// ---- a world ------------------------------------------------------------
+
+/** Nothing leaves this machine: every address outside goes to a port where nobody answers. */
+const nowhere = { HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9', NO_PROXY: '127.0.0.1,localhost' }
+const servers = []
+async function world(name, config, files = {}) {
+  const dir = join(root, name)
+  const port = await free()
+  for (const d of ['home', 'rolica/config', 'fake']) mkdirSync(join(dir, d), { recursive: true })
+  for (const [f, t] of Object.entries(files)) writeFileSync(join(dir, f), t)
+  writeFileSync(join(dir, 'rolica/config/config.toml'), `port = ${port}\nnotify = false\nlearn_roles = false\n${config(dir)}`)
+  const env = { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', HOME: join(dir, 'home'), ROLICA_HOME: join(dir, 'rolica'), ...nowhere }
+  servers.push(spawn(BIN, ['serve'], { env, stdio: 'ignore' }))
+  const token = () => readFileSync(join(dir, 'rolica/data/user.token'), 'utf8').trim()
+  const api = async (path, body = {}) => (await fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', body: JSON.stringify(body), headers: { authorization: `Bearer ${token()}`, 'content-type': 'application/json' } })).json()
+  for (let i = 0; ; i++) {
+    try { await api('/api/ticket'); break } catch (e) { if (i > 100) throw e }
+    await sleep(100)
+  }
+  return async () => (await api('/api/ticket')).url
+}
+
+const report = (r) => ({ mcp: ['submit_report', { status: 'done', ...r }] })
+const task = (key, title, role, depends_on, files) => ({ key, title, role, depends_on, files, brief: 'Làm đúng như người dùng muốn, giọng ấm áp.' })
+const LETTER = '# Thư mời họp phụ huynh\n\nKính gửi quý phụ huynh,\n\nTrân trọng kính mời quý phụ huynh tới dự buổi họp vào **8 giờ sáng Chủ nhật**.\n'
+const TEAM = [
+  { match: '# Task: Viết lá thư', times: 1, steps: [{ crash: true }] },
+  { match: '# Task: Viết lá thư', steps: [{ sleep: 1500 }, { write: ['thu-moi.md', LETTER] }, report({ summary: 'Đã viết lá thư mời nửa trang, có ngày giờ và phòng họp.' })] },
+  { match: '# Task: Đọc soát', steps: [{ sleep: 500 }, report({ summary: 'Lá thư đủ ngày giờ, không có lỗi chính tả.', verdict: 'pass' })] },
+  { match: 'All tasks of', steps: [{ mcp: ['submit_for_review', { mission_id: '$mission', summary: 'Lá thư mời họp phụ huynh đã xong.', how_to_test: 'Mở lá thư và đọc lại ngày giờ.' }] }, { say: 'Mời bạn xem.' }] },
+  { match: 'Chủ nhật', steps: [{ mcp: ['propose_plan', { title: 'Thư mời họp phụ huynh', goal: 'Một lá thư nửa trang mời phụ huynh họp lúc 8 giờ sáng Chủ nhật.', tasks: [task('viet', 'Viết lá thư', 'writer', [], ['thu-moi.md']), task('soat', 'Đọc soát lá thư', 'reviewer', ['viet'], [])] }] }, { say: 'Kế hoạch đây ạ.' }] },
+  { match: 'Message from the user', steps: [{ mcp: ['ask_user', { question: 'Buổi họp diễn ra khi nào?', options: ['8 giờ sáng Chủ nhật', '19 giờ thứ Sáu'] }] }, { say: 'Tôi cần biết ngày giờ.' }] },
+]
+const team = (d) => `official_only = false\nallow_unsandboxed = true\nleader_harnesses = ["claude"]
+[harness.claude]\nprotocol = "acp"\ncommand = ${JSON.stringify(BIN)}\nargs = ["__fake-agent", ${JSON.stringify(join(d, 'fake/script.json'))}]
+max_access = "write"\nlogin_check = ["--version"]\nstate_dirs = [${JSON.stringify(join(d, 'fake'))}]
+${['codex', 'opencode', 'copilot', 'agy'].map((h) => `[harness.${h}]\nenabled = false\n`).join('')}`
+
+// ---- a browser ----------------------------------------------------------
+
+const chrome = spawn(process.env.CHROME ?? 'google-chrome', ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(root, 'chrome')}`, '--no-first-run', '--lang=vi', ...(process.env.CI ? ['--no-sandbox'] : []), 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
+const address = await new Promise((r, no) => {
+  chrome.on('error', no)
+  chrome.stderr.on('data', (d) => { const m = `${d}`.match(/ws:\/\/\S+/); if (m) r(m[0]) })
+})
+const page = (await (await fetch(`http://127.0.0.1:${new URL(address).port}/json`)).json()).find((t) => t.type === 'page')
+const ws = new WebSocket(page.webSocketDebuggerUrl)
+await new Promise((r) => (ws.onopen = r))
+let n = 0
+const waiting = new Map()
+ws.onmessage = (e) => {
+  const m = JSON.parse(e.data)
+  if (m.id) waiting.get(m.id)?.(m)
+  else if (m.method === 'Runtime.exceptionThrown') wrong(`the page broke: ${m.params.exceptionDetails.exception?.description ?? ''}`)
+}
+const send = (method, params = {}) => new Promise((r) => { waiting.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })) })
+const js = async (expression) => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result?.result?.value
+const size = (width, height, mobile = false) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile })
+const theme = (value) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }, { name: 'prefers-reduced-motion', value: 'reduce' }] })
+const text = () => js('document.body.innerText')
+let presses = 0
+/** Press what a person sees under these words. */
+async function press(words) {
+  const at = await js(`(() => {
+    for (const e of document.querySelectorAll('button,a,[role=button]')) {
+      if (!e.getClientRects().length || e.disabled || !(e.innerText + ' ' + e.title + ' ' + (e.ariaLabel ?? '')).includes(${JSON.stringify(words)})) continue
+      e.scrollIntoView({ block: 'center' })
+      const r = e.getBoundingClientRect(), p = [r.x + r.width / 2, r.y + r.height / 2]
+      if (e.contains(document.elementFromPoint(...p))) return p
+    }
+    return null
+  })()`)
+  if (!at) return wrong(`nothing to press called "${words}"`)
+  presses++
+  for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: 1 })
+  await sleep(600)
+}
+async function key(k, code) {
+  const o = { key: k, code: k, windowsVirtualKeyCode: code, ...(k === 'Enter' ? { text: '\r' } : {}) }
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', ...o })
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', ...o })
+  await sleep(60)
+}
+async function sees(words, ms = 20000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) if ((await text()).includes(words)) return
+  wrong(`never saw "${words}"; the page says: ${(await text()).replace(/\n+/g, ' | ').slice(0, 600)}`)
+}
+const open = async (link) => (await send('Page.navigate', { url: await link() }), await sleep(1500))
+
+// ---- what is measured ----------------------------------------------------
+
+/** Runs inside the page. */
+function measure(allowed) {
+  document.querySelectorAll('details:not([open])').forEach((d) => (d.open = true))
+  const seen = (e) => {
+    const r = e.getBoundingClientRect(), s = getComputedStyle(e)
+    return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && !e.closest('[aria-hidden="true"],[inert]')
+  }
+  const cv = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+  const rgba = (c) => (cv.clearRect(0, 0, 1, 1), (cv.fillStyle = c), cv.fillRect(0, 0, 1, 1), ((d) => [d[0], d[1], d[2], d[3] / 255])(cv.getImageData(0, 0, 1, 1).data))
+  const over = (a, b) => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3])).concat(1)
+  const ground = (e) => {
+    const all = []
+    for (; e; e = e.parentElement) {
+      const c = rgba(getComputedStyle(e).backgroundColor)
+      if (c[3] > 0) all.push(c)
+      if (c[3] > 0.99) break
+    }
+    return all.reduceRight((b, c) => over(c, b), [255, 255, 255, 1])
+  }
+  const light = (c) => c.slice(0, 3).map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0)
+  const name = (e) => [e.ariaLabel, e.title, e.textContent, ...[...(e.labels ?? [])].map((l) => l.textContent), e.placeholder].some((x) => x?.trim())
+  const what = (e) => `${e.tagName.toLowerCase()}.${e.classList[0] ?? ''} "${(e.innerText || e.ariaLabel || e.title || '').trim().slice(0, 30)}"`
+  const out = []
+  if (document.documentElement.scrollWidth > innerWidth + 1) out.push('scrolls sideways')
+  for (const e of document.querySelectorAll('button,a[href],input,select,textarea,summary')) {
+    if (!seen(e)) continue
+    if (!name(e)) out.push(`no name: ${what(e)}`)
+    if (e.disabled) continue
+    const r = (e.closest('label') ?? e).getBoundingClientRect()
+    if (r.height < 24 || r.width < 24) out.push(`too small to hit: ${what(e)} ${Math.round(r.width)}x${Math.round(r.height)}`)
+  }
+  const JARGON = /(?<![\p{L}\d_.-])(token|mcp|cli|commit|merge|branch|worktree|diff|repo|prompt|skill|plugin|server|hook|json|api|quota|harness|agent|session|git|sandbox|model|log|script|config|webhook|error|failed|null|undefined|os error)s?(?![\p{L}\d_-])/giu
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  while (walk.nextNode()) {
+    const t = walk.currentNode.textContent.trim(), e = walk.currentNode.parentElement
+    if (!t || !seen(e) || e.closest('script,style,option,pre,code')) continue
+    let shown = 1
+    for (let p = e; p; p = p.parentElement) shown *= +getComputedStyle(p).opacity
+    const s = getComputedStyle(e), px = parseFloat(s.fontSize), b = ground(e), a = light(over(rgba(s.color), b)), z = light(b)
+    const k = (Math.max(a, z) + 0.05) / (Math.min(a, z) + 0.05), big = px >= 24 || (px >= 18.6 && +s.fontWeight >= 700)
+    if (!e.closest(':disabled') && shown > 0.6 && k < (big ? 3 : 4.5)) out.push(`hard to read: "${t.slice(0, 40)}" ${k.toFixed(2)}`)
+    if (px < 12 && t.length > 2) out.push(`tiny: "${t.slice(0, 40)}" ${px}px`)
+    for (const m of t.matchAll(JARGON)) if (!allowed.includes(m[1].toLowerCase())) out.push(`only programmers know "${m[0]}": ${t.slice(0, 80)}`)
+  }
+  return [...new Set(out)]
+}
+let screens = 0
+async function look(name, allowed = []) {
+  console.log(name)
+  for (const [w, h, mode] of [[1280, 800, 'light'], [1280, 800, 'dark'], [390, 800, 'light']]) {
+    await size(w, h, w < 500)
+    await theme(mode)
+    await sleep(350)
+    screens++
+    const label = w < 500 ? 'phone' : mode
+    for (const b of (await js(`(${measure})(${JSON.stringify(allowed)})`)) ?? ['could not be measured']) wrong(`${name}, ${label}: ${b}`)
+    if (PICTURES) writeFileSync(join(PICTURES, `${name}-${label}.png`), Buffer.from((await send('Page.captureScreenshot')).result.data, 'base64'))
+  }
+  await size(1280, 800)
+  await theme('light')
+  await sleep(200)
+}
+
+// ---- the way -------------------------------------------------------------
+
+try {
+  if (PICTURES) mkdirSync(PICTURES, { recursive: true })
+  await send('Runtime.enable')
+  await send('Page.enable')
+  await size(1280, 800)
+  await theme('light')
+
+  const bare = await world('bare', () => '')
+  await open(bare)
+  await sees('Chào mừng bạn đến với Rolica')
+  await look('01-welcome')
+  await press('OpenCode')
+  await press('Cài tất cả giúp tôi')
+  await sees('Chưa cài xong')
+  await sees('Máy không vào được mạng')
+  if ((await text()).includes('sẵn sàng')) wrong('it says ready although nothing could be installed')
+  await look('02-no-internet')
+  await press('Quay lại')
+  await press('Để sau')
+  await sees('Đội chưa có trợ lý AI nào')
+  await look('03-no-assistant')
+  await press('Viết giúp một lá thư')
+  await press('Giao việc')
+  await sees('Đội chưa có trợ lý AI nào để làm việc')
+  await look('04-held')
+  await press('Cài trợ lý')
+  await sees('Chào mừng bạn đến với Rolica')
+
+  const link = await world('team', team, { 'fake/script.json': JSON.stringify(TEAM) })
+  await open(link)
+  await sees('Bạn muốn đội làm gì?')
+  presses = 0
+  await look('05-home')
+  await press('Viết giúp một lá thư')
+  await press('Giao việc')
+  await sees('Buổi họp diễn ra khi nào?')
+  await look('06-question')
+  await press('8 giờ sáng Chủ nhật')
+  await sees('Đồng ý, bắt đầu')
+  await look('07-plan')
+  await press('Đồng ý, bắt đầu')
+  await sees('sẽ tự làm lại')
+  await look('08-trying-again')
+  await sees('Đã làm xong, mời bạn xem', 90000)
+  await look('09-done')
+  await press('Xem kết quả')
+  await sees('Kính gửi quý phụ huynh')
+  await look('10-result')
+  await press('Nhận kết quả')
+  await sees('Kết quả đã nằm trong')
+  await look('11-accepted')
+  console.log(`from the wish to the letter: ${presses} presses`)
+  if (presses > 6) wrong(`the way took ${presses} presses`)
+  await press('Hoàn tác')
+  await press('Bấm lần nữa để hoàn tác')
+  await sees('Bạn đã hoàn tác kết quả này')
+  await press('Đóng')
+  await press('Trang chủ')
+  await press('Thêm dự án')
+  await sees('Dự án tên là gì?')
+  await look('12-new-project', ['git'])
+  await send('Input.insertText', { text: 'Đám cưới' })
+  await press('Tạo dự án')
+  await sees('Đây là dự án Đám cưới')
+  await look('13-project')
+  // These pages name products and what their makers count in.
+  await press('Đội ngũ')
+  await look('14-team')
+  await press('Kho công cụ')
+  await sees('Rolica gợi ý')
+  await look('15-tools', ['mcp', 'cli', 'token', 'api'])
+  await press('Tài khoản AI')
+  await look('16-accounts', ['git', 'token'])
+  await press('Cài đặt')
+  await look('17-settings')
+
+  // The same wish without a mouse: every stop shows where it is, and Enter sends.
+  await open(link)
+  for (let i = 0; i < 24; i++) {
+    await key('Tab', 9)
+    const lost = await js(`(() => {
+      const e = document.activeElement
+      if (e === document.body) return ''
+      for (let p = e; p && p !== document.body; p = p.parentElement) {
+        const s = getComputedStyle(p)
+        if ((s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) >= 2) || p.matches('.box:focus-within')) return ''
+        if (p === e.parentElement?.parentElement) break
+      }
+      return (e.innerText || e.ariaLabel || e.tagName).slice(0, 40)
+    })()`)
+    if (lost) wrong(`no sign of where the keyboard is: ${lost}`)
+  }
+  await open(link)
+  await send('Input.insertText', { text: 'Viết giúp tôi một lá thư cảm ơn' })
+  await key('Enter', 13)
+  await sees('Viết giúp tôi một lá thư cảm ơn')
+  await sees('Buổi họp diễn ra khi nào?')
+} catch (e) {
+  wrong(e.stack)
+} finally {
+  ws.close()
+  chrome.kill()
+  servers.forEach((s) => s.kill())
+  await sleep(700)
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+}
+console.log(bad.length ? `\n${bad.length} things would trip a newcomer` : `\nok: ${screens} screens measured`)
+process.exit(bad.length ? 1 : 0)

@@ -1,7 +1,7 @@
 +++
 name = "analyzer"
-title = "Analyzer"
-description = "Maps existing code before a change: where behaviour lives, what depends on it, what could break. Use at the start of unfamiliar or risky work. Not for writing code or judging finished work."
+title = "Khảo sát"
+description = "Tìm hiểu mã nguồn trước khi thay đổi: phần nào làm gì, cái gì phụ thuộc vào nó, sửa thì hỏng gì. Dùng khi việc còn lạ hoặc rủi ro. Không dùng để viết mã hay chấm việc đã xong."
 +++
 
 ## Mission

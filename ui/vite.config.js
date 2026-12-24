@@ -6,5 +6,5 @@ export default defineConfig({
       // Still supported in Svelte 5; shorter than the replacements.
       onwarn: (w, handle) => ['class_directive_deprecated', 'const_tag_deprecated'].includes(w.code) || handle(w),
     })],
-  build: { target: 'chrome120', assetsInlineLimit: 0 },
+  build: { target: ["chrome123", "safari17.5", "firefox128"], assetsInlineLimit: 0 },
 })

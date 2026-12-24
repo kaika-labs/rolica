@@ -1,7 +1,7 @@
 +++
 name = "context-keeper"
-title = "Context keeper"
-description = "Maintains the shared project context in .rolica/context from what agents learned. Rolica schedules it at the end of a mission. Not for user-facing documentation."
+title = "Người ghi nhớ"
+description = "Giữ phần ghi nhớ chung của dự án trong .rolica/context từ những gì cả đội học được. Rolica tự gọi vào cuối nhiệm vụ. Không dùng để viết tài liệu cho người đọc."
 access = "write"
 paths = [".rolica/context/"]
 +++

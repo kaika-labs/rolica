@@ -1,0 +1,45 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --no-audit --no-fund && npm run build
+        working-directory: ui
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --bins
+      # Whole missions with scripted agents, on every system.
+      - run: cargo test --locked --test everywhere
+      - name: the installer
+        shell: bash
+        run: sh tests/install.sh target/debug/rolica${{ runner.os == 'Windows' && '.exe' || '' }}
+      - if: runner.os == 'Linux'
+        run: cargo test --locked --test e2e
+      # Somebody new, from the first window to a finished letter, in a real browser.
+      - if: runner.os == 'Linux'
+        run: node tests/newcomer.mjs target/debug/rolica
+      - if: runner.os == 'Linux'
+        run: cargo clippy --locked --all-targets -- -D warnings

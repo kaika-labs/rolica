@@ -1,0 +1,48 @@
+<script>
+  import Icon from './Icon.svelte'
+  import Md from './Md.svelte'
+  import Needs from './Needs.svelte'
+  import { KIND } from './lib.js'
+  import { act } from './store.svelte.js'
+
+  /** Something the leader suggests and only the user may decide. */
+  let { proposal: p } = $props()
+  let busy = $state(false)
+  let values = $state({})
+  const WHAT = { update_role: 'Cho vai trò này thêm quyền?', app_context: 'Thêm quy tắc chung cho cả đội?', install: 'Cài thêm công cụ này?', hook: 'Thêm việc tự động này?' }
+  let found = $derived.by(() => {
+    if (p.kind !== 'install') return null
+    try {
+      return JSON.parse(p.body)
+    } catch {
+      return null
+    }
+  })
+  async function decide(accept) {
+    busy = true
+    await act(accept ? 'proposal.accept' : 'proposal.decline', { id: p.id, values: Object.entries(values).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`) })
+    busy = false
+  }
+</script>
+
+<article class="card">
+  <div><small>{WHAT[p.kind] ?? 'Đề xuất của trưởng nhóm'}</small>{#if !found}<b>{p.title}</b>{/if}</div>
+  <p>{p.reason}</p>
+  {#if found}
+    {#each found.offers as o}
+      <div class="it"><Icon name={KIND[o.what][2]} size={18} /><div class="grow"><b>{o.name}</b> <span class="dim">{KIND[o.what][0].toLowerCase()}</span><p class="soft">{o.about}</p>{#if o.runs.length}<details><summary>Nó sẽ chạy gì</summary>{#each o.runs as r}<code>{r}</code>{/each}</details>{/if}<Needs needs={o.needs} bind:values /></div></div>
+    {/each}
+    {#if found.source.startsWith('{')}<details><summary>Cấu hình do trưởng nhóm viết</summary><pre>{found.source}</pre></details>{:else}<p class="small dim">Nguồn: {found.source}</p>{/if}
+  {:else if p.kind === 'app_context'}<Md text={p.body} />
+  {:else}<details><summary>Xem toàn bộ</summary><pre>{p.body}</pre></details>{/if}
+  <div class="row"><button class="btn main" disabled={busy} onclick={() => decide(true)}>{busy ? 'Đang làm…' : 'Đồng ý'}</button><button class="btn quiet" disabled={busy} onclick={() => decide(false)}>Không</button></div>
+</article>
+
+<style>
+  .card { padding: 1rem 1.1rem; display: grid; gap: 0.8rem; min-width: 0; overflow-wrap: anywhere; border-color: var(--you); background: var(--you-soft); animation: rise 0.35s var(--ease) backwards; }
+  b { font-weight: 600; }
+  small { display: block; color: var(--you-text); font-weight: 600; font-size: 0.86rem; }
+  .it { display: flex; gap: 0.7rem; }
+  summary { cursor: pointer; color: var(--soft); font-size: 0.92rem; }
+  pre, details code { display: block; white-space: pre-wrap; max-height: 20rem; overflow: auto; font-size: 0.82rem; color: var(--soft); margin: 0.4rem 0 0; }
+</style>

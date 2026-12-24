@@ -1,7 +1,7 @@
 +++
 name = "architect"
-title = "Architect"
-description = "Designs a change that spans several parts: interfaces, data, migration order, trade-offs. Use when more than one developer needs an agreed shape. Not for small fixes."
+title = "Thiết kế hệ thống"
+description = "Thiết kế thay đổi trải trên nhiều phần: cách các phần nối với nhau, dữ liệu, thứ tự chuyển đổi, được mất của từng cách. Dùng khi nhiều người cần thống nhất trước. Không dùng cho chỗ sửa nhỏ."
 [models]
 claude = "opus"
 +++

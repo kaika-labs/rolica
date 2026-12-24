@@ -1,10 +1,7 @@
 //! Paths and user configuration (`~/.config/rolica/config.toml`).
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -16,7 +13,9 @@ pub struct Paths {
 impl Paths {
     /// `ROLICA_HOME` moves everything under one directory (tests, portable installs).
     pub fn resolve() -> Result<Self> {
-        let home = dirs::home_dir().context("no home directory")?;
+        // On Windows the CLIs ask the environment first, and Rolica has to look where they do.
+        let asked = std::env::var_os("USERPROFILE").map(PathBuf::from).filter(|p| cfg!(windows) && p.is_dir());
+        let home = asked.or_else(dirs::home_dir).context("no home directory")?;
         let (config, data) = match std::env::var_os("ROLICA_HOME") {
             Some(root) => {
                 let root = PathBuf::from(root);
@@ -27,11 +26,16 @@ impl Paths {
                 dirs::data_local_dir().context("no data directory")?.join("rolica"),
             ),
         };
-        let p = Paths { home, config, data };
-        for d in [&p.config, &p.data, &p.roles(), &p.skills(), &p.worktrees(), &p.runs()] {
+        for d in [&config, &data] {
             std::fs::create_dir_all(d).with_context(|| format!("create {}", d.display()))?;
         }
-        private_dir(&p.data)?;
+        // Git and the sandbox report real paths, so these must be real as well to compare with them.
+        let real = |p: PathBuf| crate::os::real(&p).unwrap_or(p);
+        let p = Paths { home: real(home), config: real(config), data: real(data) };
+        for d in [&p.roles(), &p.skills(), &p.worktrees(), &p.runs(), &p.views(), &p.folders(), &p.tools()] {
+            std::fs::create_dir_all(d).with_context(|| format!("create {}", d.display()))?;
+        }
+        crate::os::private_dir(&p.data)?;
         Ok(p)
     }
     pub fn roles(&self) -> PathBuf {
@@ -48,6 +52,18 @@ impl Paths {
     }
     pub fn worktrees(&self) -> PathBuf {
         self.data.join("worktrees")
+    }
+    /// Copies of other projects that a leader looks at.
+    pub fn views(&self) -> PathBuf {
+        self.data.join("views")
+    }
+    /// Programs that `setup` installed.
+    pub fn tools(&self) -> PathBuf {
+        self.data.join("tools")
+    }
+    /// The history of ordinary folders.
+    pub fn folders(&self) -> PathBuf {
+        self.data.join("folders")
     }
     pub fn runs(&self) -> PathBuf {
         self.data.join("runs")
@@ -67,23 +83,7 @@ impl Paths {
     }
 }
 
-fn private_dir(p: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))?;
-    Ok(())
-}
-
-/// Write a file only its owner can read, replacing it atomically.
-pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&tmp)?;
-    f.write_all(data)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
+pub use crate::os::write_private;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -115,10 +115,15 @@ pub struct HarnessConfig {
     /// The most a role may ask of this CLI.
     pub max_access: Access,
     pub max_parallel: usize,
+    /// Keep this account back: only a task that names it gets it, never as a stand-in for another.
+    /// It leads only when it is the first of `leader_harnesses`.
+    pub on_request: bool,
     pub model: String,
+    /// Models to choose from, when the CLI has no way to list them.
+    pub models: Vec<String>,
     /// Login directories the CLI must be able to update, relative to home.
     pub state_dirs: Vec<String>,
-    /// Command that installs it, shown to the user. Rolica never runs it.
+    /// Command that installs it, shown to the user.
     pub install: String,
     /// Command that signs in, shown to the user. Rolica never runs it.
     pub login: String,
@@ -140,7 +145,9 @@ impl Default for HarnessConfig {
             args: vec![],
             max_access: Access::Read,
             max_parallel: 3,
+            on_request: false,
             model: String::new(),
+            models: vec![],
             state_dirs: vec![],
             install: String::new(),
             login: String::new(),
@@ -155,6 +162,8 @@ impl Default for HarnessConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub port: u16,
+    /// Folder for new projects and for work without a project, relative to home or absolute.
+    pub home_folder: String,
     pub max_agents: usize,
     /// Stop handing new work to an account past this share of its quota.
     pub quota_reserve_percent: u8,
@@ -164,6 +173,14 @@ pub struct Config {
     pub max_extra_tasks: u32,
     /// Start no agent while the disk with Rolica's data has less room than this.
     pub min_free_mb: u64,
+    /// Show a desktop notification when a plan, a result or a question waits for the user.
+    pub notify: bool,
+    /// Use a CLI only when it is exactly what its publisher released.
+    pub official_only: bool,
+    /// Lists of plugins and skills that the store searches.
+    pub marketplaces: Vec<String>,
+    /// Improve roles after a mission that did not go smoothly.
+    pub learn_roles: bool,
     pub idle_timeout_minutes: u64,
     pub run_timeout_minutes: u64,
     pub check_timeout_minutes: u64,
@@ -189,12 +206,17 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             port: 4747,
+            home_folder: "Rolica".into(),
             max_agents: 4,
             quota_reserve_percent: 95,
             max_attempts: 3,
             max_review_rounds: 3,
             max_extra_tasks: 8,
             min_free_mb: 500,
+            notify: true,
+            official_only: true,
+            marketplaces: strings(&["anthropics/claude-plugins-official", "anthropics/skills"]),
+            learn_roles: true,
             idle_timeout_minutes: 20,
             run_timeout_minutes: 90,
             check_timeout_minutes: 20,
@@ -208,6 +230,7 @@ impl Default for Config {
                 ".cargo/git",
                 ".local/share/pnpm",
                 ".bun/install/cache",
+                ".local/share/uv",
                 "go/pkg",
                 ".gradle/caches",
                 ".m2/repository",
@@ -252,8 +275,9 @@ fn default_harnesses() -> BTreeMap<String, HarnessConfig> {
             max_access: Access::Write,
             max_parallel: 4,
             model: "sonnet".into(),
+            models: strings(&["fable", "opus", "sonnet", "haiku"]),
             state_dirs: strings(&[".claude"]),
-            install: "npm install -g @anthropic-ai/claude-code".into(),
+            install: "rolica setup install claude".into(),
             login: "claude auth login".into(),
             login_args: strings(&["auth", "login"]),
             login_check: strings(&["auth", "status"]),
@@ -268,7 +292,7 @@ fn default_harnesses() -> BTreeMap<String, HarnessConfig> {
             args: strings(&["app-server"]),
             max_access: Access::Write,
             state_dirs: strings(&[".codex"]),
-            install: "npm install -g @openai/codex".into(),
+            install: "rolica setup install codex".into(),
             login: "codex login".into(),
             login_args: strings(&["login"]),
             login_check: strings(&["login", "status"]),
@@ -283,7 +307,7 @@ fn default_harnesses() -> BTreeMap<String, HarnessConfig> {
             args: strings(&["acp", "--print-logs", "--log-level", "ERROR"]),
             max_access: Access::Write,
             state_dirs: strings(&[".local/share/opencode", ".local/state/opencode", ".config/opencode"]),
-            install: "npm install -g opencode-ai".into(),
+            install: "rolica setup install opencode".into(),
             login: "opencode auth login".into(),
             login_args: strings(&["auth", "login"]),
             ..Default::default()
@@ -298,7 +322,7 @@ fn default_harnesses() -> BTreeMap<String, HarnessConfig> {
             state_dirs: strings(&[".copilot"]),
             // Kept in the system keyring by default, which agents cannot open. Signing in
             // through `rolica login` makes the CLI use a file in its own folder instead.
-            install: "npm install -g @github/copilot".into(),
+            install: "rolica setup install copilot".into(),
             login: "rolica login copilot".into(),
             login_args: strings(&["login", "--device-code"]),
             ..Default::default()
@@ -311,6 +335,7 @@ fn default_harnesses() -> BTreeMap<String, HarnessConfig> {
             args: strings(&["acp", "--process-per-session"]),
             max_access: Access::Read,
             state_dirs: strings(&[".gemini"]),
+            install: "rolica setup install agy".into(),
             login: "rolica login agy".into(),
             login_args: strings(&["login", "--no-browser"]),
             login_check: strings(&["login", "--status"]),
@@ -345,6 +370,53 @@ impl Config {
         anyhow::ensure!(cfg.max_attempts >= 1, "max_attempts must be at least 1");
         Ok(cfg)
     }
+}
+
+/// The settings in use. They can change while Rolica runs; whoever reads them sees one version as a whole.
+pub struct Settings(std::sync::RwLock<&'static Config>);
+impl Settings {
+    pub fn new(c: Config) -> Self {
+        Settings(std::sync::RwLock::new(Box::leak(Box::new(c))))
+    }
+    /// The old version stays in memory for those who still read it; a few kilobytes for each change by hand.
+    pub fn replace(&self, c: Config) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Box::leak(Box::new(c));
+    }
+}
+impl std::ops::Deref for Settings {
+    type Target = Config;
+    fn deref(&self) -> &Config {
+        *self.0.read().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Change one setting in the file, keeping its comments. `value` as JSON; null takes the default back.
+pub fn change(text: &str, key: &str, value: &serde_json::Value) -> Result<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse()?;
+    let path: Vec<&str> = key.split('.').collect();
+    let (last, tables) = path.split_last().context("no key")?;
+    let mut t = doc.as_table_mut();
+    for name in tables {
+        t = t
+            .entry(name)
+            .or_insert_with(|| toml_edit::Item::Table(Default::default()))
+            .as_table_mut()
+            .with_context(|| format!("{name} is not a section"))?;
+    }
+    if value.is_null() {
+        t.remove(last);
+    } else {
+        #[derive(Serialize)]
+        struct One<'a> {
+            v: &'a serde_json::Value,
+        }
+        let line = toml::to_string(&One { v: value })?;
+        let parsed: toml_edit::DocumentMut = line.parse()?;
+        t[last] = parsed["v"].clone();
+    }
+    let out = doc.to_string();
+    Config::parse(&out)?;
+    Ok(out)
 }
 
 fn merge(base: &mut toml::Table, over: toml::Table) {
@@ -383,6 +455,16 @@ mod tests {
         assert_eq!(c.harness["agy"].max_access, Access::Write);
         assert_eq!(c.harness["agy"].command, "agy");
         assert_eq!(c.harness["claude"].model, "sonnet");
+    }
+    #[test]
+    fn one_setting_at_a_time() {
+        let t = change("# mine\nmax_agents = 2 # few\n", "harness.claude.model", &"opus".into()).unwrap();
+        assert!(t.starts_with("# mine\nmax_agents = 2 # few\n"));
+        assert_eq!(Config::parse(&t).unwrap().harness["claude"].model, "opus");
+        let t = change(&t, "marketplaces", &serde_json::json!(["a/b"])).unwrap();
+        assert_eq!(Config::parse(&t).unwrap().marketplaces, ["a/b"]);
+        assert_eq!(Config::parse(&change(&t, "max_agents", &serde_json::Value::Null).unwrap()).unwrap().max_agents, 4);
+        assert!(change(&t, "max_agents", &0.into()).is_err() && change(&t, "nope", &1.into()).is_err());
     }
     #[test]
     fn typos_are_errors() {

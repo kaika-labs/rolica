@@ -5,7 +5,7 @@ Usage: mock_model.py PORT LOG. The CLI believes it talks to a model; the "model"
 file with whatever shell tool it is offered, then reports through Rolica's MCP server.
 Say LIMIT (with WAIT: come back in two hours), LOGIN or NOREPORT in the brief to get those behaviours.
 """
-import json, re, sys
+import json, re, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = open(sys.argv[2], "a", buffering=1)
@@ -56,9 +56,18 @@ def decide(body):
         return ("error", 401, {"error": {"type": "invalid_request_error", "code": "invalid_api_key", "message": "401 Unauthorized"}})
     name = key.group(1)
     shell = next((n for n in ("exec_command", "shell_command", "shell", "bash", "local_shell") if n in tools), None)
+    refuse = "TRYRM" in talk
+    if refuse and not done and shell:
+        done_first = {"cmd": "rm -f nothing.txt", "command": "rm -f nothing.txt", "description": "Try what is not allowed"}
+        ns, props = tools[shell]
+        return ("call", shell, ns, {k: ["sh", "-c", done_first[k]] if props[k].get("type") == "array" else done_first[k] for k in props if k in done_first})
+    if refuse and len(done) == 1 and "skill" in tools and "KNOWSKILL" not in json.dumps(items):
+        return ("call", "skill", None, {next(iter(tools["skill"][1]), "skill"): "sign-off"})
+    if refuse:
+        done = done[(2 if "skill" in tools else 1):]
     if not done and shell:
         ns, props = tools[shell]
-        cmd = f"echo made-by-{name} > {name}.txt; cat {name}.txt; id -u; cat ~/.ssh/id"
+        cmd = f"echo made-by-{name} > {name}.txt; cat {name}.txt; id -u; echo offline=$npm_config_offline.; cat ~/.ssh/id"
         args = {}
         for k in props:
             if k in ("cmd", "command"):
@@ -100,7 +109,7 @@ class H(BaseHTTPRequestHandler):
         except ValueError:
             return self.reply(400, '{"error":{"message":"not JSON"}}')
         d = decide(body)
-        LOG.write(json.dumps({"path": self.path, "tools": list(offered(body)), "reply": d, "model": body.get("model")}) + "\n")
+        LOG.write(json.dumps({"at": time.strftime("%T"), "path": self.path, "tools": list(offered(body)), "reply": d, "model": body.get("model"), "heard": [w for w in ("your role does not allow", "WORD-AFTER", "KNOWSKILL") if w in raw.decode()]}) + "\n")
         if d[0] == "error":
             return self.reply(d[1], json.dumps(d[2]), wait="WAIT" in raw.decode())
         self.send_events(d) if self.path.endswith("/responses") else self.chat(d, body)

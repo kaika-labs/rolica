@@ -1,0 +1,1650 @@
+//! The store: skills, MCP servers and plugins from anywhere, shared by all roles and all CLIs.
+//!
+//! Adding something takes two steps. `look` fetches a source into a waiting area and says what is
+//! in it and what it would start; `take` puts the chosen things into the store. Nothing that was
+//! fetched is ever executed by either step.
+use crate::{
+    config::Paths,
+    fetch,
+    model::{Time, now},
+    os, plain,
+    roles::valid_name,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    Skill,
+    Mcp,
+    Plugin,
+}
+
+impl std::str::FromStr for What {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        Ok(match s {
+            "skill" => What::Skill,
+            "mcp" => What::Mcp,
+            "plugin" => What::Plugin,
+            _ => bail!("loại phải là skill, mcp hoặc plugin"),
+        })
+    }
+}
+
+impl std::fmt::Display for What {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            What::Skill => "skill",
+            What::Mcp => "mcp",
+            What::Plugin => "plugin",
+        })
+    }
+}
+
+/// A value that only the user can give: a key, a folder, an address.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Need {
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub default: String,
+}
+
+/// An MCP server. `${NAME}` in its values is filled in when it starts, never before.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct McpDef {
+    pub title: String,
+    pub about: String,
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub needs: Vec<Need>,
+    /// Only these tools, for everybody; empty for all.
+    pub tools: Vec<String>,
+    /// Folders outside the project that the server may change.
+    pub write: Vec<String>,
+}
+
+impl McpDef {
+    pub fn check(&self) -> Result<()> {
+        ensure!(self.url.is_empty() != self.command.is_empty(), "một MCP server cần đúng một trong hai: url hoặc command");
+        ensure!(
+            self.url.is_empty() || self.url.starts_with("https://") || self.url.starts_with("http://"),
+            "địa chỉ MCP phải bắt đầu bằng http:// hoặc https://"
+        );
+        Ok(())
+    }
+    /// What it starts or talks to, as the user should see it before agreeing.
+    pub fn runs(&self) -> String {
+        if self.url.is_empty() { std::iter::once(&self.command).chain(&self.args).cloned().collect::<Vec<_>>().join(" ") } else { self.url.clone() }
+    }
+}
+
+/// The pieces of a plugin, so that every CLI can use it and not only the one it was made for.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Parts {
+    pub name: String,
+    pub version: String,
+    pub about: String,
+    pub skills: Vec<Doc>,
+    pub commands: Vec<Doc>,
+    pub agents: Vec<Doc>,
+    pub mcps: BTreeMap<String, McpDef>,
+    /// In Claude Code's format.
+    pub hooks: Value,
+    pub needs: Vec<Need>,
+    /// Set when it only works inside this CLI.
+    pub only: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Doc {
+    pub name: String,
+    pub about: String,
+    pub path: PathBuf,
+}
+
+/// Something that can be taken from a source.
+#[derive(Clone, Debug, Serialize)]
+pub struct Offer {
+    pub what: What,
+    pub name: String,
+    pub about: String,
+    /// Commands and addresses it brings along.
+    pub runs: Vec<String>,
+    pub needs: Vec<Need>,
+    pub holds: Vec<String>,
+    #[serde(skip)]
+    path: PathBuf,
+    #[serde(skip)]
+    def: Option<McpDef>,
+    #[serde(skip)]
+    secrets: BTreeMap<String, String>,
+}
+
+/// A line in a list of things to install.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Entry {
+    pub name: String,
+    pub about: String,
+    pub source: String,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub what: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Found {
+    pub id: String,
+    pub source: String,
+    pub version: String,
+    pub offers: Vec<Offer>,
+    /// For a source that is itself a list of others.
+    pub list: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Origin {
+    pub source: String,
+    #[serde(default)]
+    pub version: String,
+    pub at: Option<Time>,
+    #[serde(default)]
+    pub by: String,
+}
+
+/// Something in the store.
+#[derive(Clone, Debug, Serialize)]
+pub struct Item {
+    pub what: What,
+    pub name: String,
+    pub title: String,
+    pub about: String,
+    pub origin: Origin,
+    pub runs: Vec<String>,
+    pub needs: Vec<Need>,
+    /// Needed values that have not been given yet.
+    pub missing: Vec<String>,
+    pub holds: Vec<String>,
+    pub only: String,
+    pub tools: Vec<String>,
+    pub path: PathBuf,
+}
+
+/// An offer as it waits to be taken.
+type Kept = (What, String, Vec<Need>, PathBuf, Option<McpDef>, Values);
+type Records = BTreeMap<String, BTreeMap<String, Origin>>;
+pub type Values = BTreeMap<String, String>;
+
+#[derive(Clone)]
+pub struct Store {
+    paths: Paths,
+}
+
+/// Any name as one of ours.
+pub fn slug(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.truncate(40);
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() { "x".into() } else { out }
+}
+
+/// The header of a Markdown file: plain `key: value` lines and folded blocks, which is all that skills use.
+pub fn front(text: &str) -> (BTreeMap<String, String>, &str) {
+    let mut out = BTreeMap::new();
+    let text = text.trim_start_matches('\u{feff}');
+    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else { return (out, text) };
+    let Some(end) = rest.find("\n---") else { return (out, text) };
+    let body = rest[end + 4..].split_once('\n').map(|x| x.1).unwrap_or("");
+    let mut key = String::new();
+    for l in rest[..end].lines() {
+        if l.starts_with([' ', '\t']) {
+            if let Some(v) = out.get_mut(&key) {
+                let v: &mut String = v;
+                if !v.is_empty() {
+                    v.push(' ');
+                }
+                v.push_str(l.trim());
+            }
+        } else if let Some((k, v)) = l.split_once(':') {
+            key = k.trim().to_string();
+            let v = v.trim();
+            let v = if matches!(v, ">" | "|" | ">-" | "|-" | ">+" | "|+") { "" } else { v };
+            out.insert(key.clone(), v.to_string());
+        }
+    }
+    for v in out.values_mut() {
+        for q in ['"', '\''] {
+            if v.len() > 1 && v.starts_with(q) && v.ends_with(q) {
+                *v = v[1..v.len() - 1].replace("\\\"", "\"");
+            }
+        }
+    }
+    (out, body)
+}
+
+fn read_json(p: &Path) -> Result<Value> {
+    let t = std::fs::read_to_string(p).with_context(|| p.display().to_string())?;
+    serde_json::from_str(t.trim_start_matches('\u{feff}')).with_context(|| format!("{} không phải JSON hợp lệ", p.display()))
+}
+
+fn word(v: &Value) -> String {
+    v.as_str().unwrap_or("").trim().to_string()
+}
+
+fn is_secret(name: &str) -> bool {
+    let n = name.to_uppercase();
+    ["KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL"].iter().any(|w| n.contains(w))
+}
+
+/// Variables that a definition mentions: `${NAME}` and `${NAME:-default}`.
+fn mentioned(texts: &[&str]) -> Vec<(String, String)> {
+    let re = regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)(?::-([^}]*))?\}").expect("valid");
+    let mut out: Vec<(String, String)> = vec![];
+    for c in texts.iter().flat_map(|t| re.captures_iter(t)) {
+        let (n, d) = (c[1].to_string(), c.get(2).map(|m| m.as_str().to_string()).unwrap_or_default());
+        if !n.starts_with("CLAUDE_") && n != "extensionPath" && n != "__dirname" && !out.iter().any(|o| o.0 == n) {
+            out.push((n, d));
+        }
+    }
+    out
+}
+
+/// One server in any of the notations the CLIs use.
+fn server(v: &Value) -> Result<McpDef> {
+    let mut d = McpDef { about: word(&v["description"]), url: word(&v["url"]), command: word(&v["command"]), ..Default::default() };
+    for k in ["serverUrl", "httpUrl"] {
+        if d.url.is_empty() {
+            d.url = word(&v[k]);
+        }
+    }
+    // OpenCode writes the program and its arguments as one list.
+    let mut args = v["args"].as_array().cloned().unwrap_or_default();
+    if let Some(l) = v["command"].as_array() {
+        d.command = word(l.first().unwrap_or(&Value::Null));
+        args = l[1.min(l.len())..].to_vec();
+    }
+    d.args = args.iter().map(|a| a.as_str().map(String::from).unwrap_or_else(|| a.to_string())).collect();
+    if d.args.is_empty() && d.command.contains(' ') && !Path::new(&d.command).exists() {
+        let mut w = d.command.split_whitespace().map(String::from).collect::<Vec<_>>();
+        d.command = w.remove(0);
+        d.args = w;
+    }
+    let map = |v: &Value| -> BTreeMap<String, String> {
+        v.as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect()
+    };
+    d.env = map(&v["env"]);
+    d.env.extend(map(&v["environment"]));
+    d.headers = map(&v["headers"]);
+    d.headers.extend(map(&v["http_headers"]));
+    d.check()?;
+    let texts: Vec<&str> = d.env.values().chain(d.headers.values()).chain(&d.args).chain([&d.url]).map(String::as_str).collect();
+    d.needs = mentioned(&texts)
+        .into_iter()
+        .map(|(name, default)| Need { secret: is_secret(&name), required: default.is_empty(), about: word(&v["needs"][&name]), name, default })
+        .collect();
+    Ok(d)
+}
+
+/// Keys written into the pasted text go to the private file and not into the definition.
+fn hide_keys(d: &mut McpDef) -> Values {
+    let mut out = Values::new();
+    let mut hide = |k: &str, v: &mut String| {
+        if v.len() < 6 || v.contains("${") || !(is_secret(k) || v.starts_with("Bearer ")) {
+            return;
+        }
+        let name: String = k.to_uppercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        out.insert(name.clone(), std::mem::replace(v, format!("${{{name}}}")));
+        d.needs.push(Need { name, secret: true, required: true, ..Default::default() });
+    };
+    for (k, v) in d.env.iter_mut().chain(d.headers.iter_mut()) {
+        hide(k, v);
+    }
+    out
+}
+
+/// All servers in a settings file of any CLI.
+fn servers(v: &Value) -> Result<BTreeMap<String, McpDef>> {
+    let mut out = BTreeMap::new();
+    let map = ["mcpServers", "servers", "mcp", "mcp_servers"]
+        .iter()
+        .find_map(|k| v[*k].as_object())
+        .or_else(|| v.as_object())
+        .context("không thấy MCP server nào")?;
+    let one = v["command"].is_string() || v["url"].is_string();
+    if one {
+        let name = [word(&v["name"]), word(&v["url"]), word(&v["command"])].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+        out.insert(slug(&name), server(v)?);
+        return Ok(out);
+    }
+    for (k, s) in map.iter().filter(|(_, s)| s.is_object()) {
+        out.insert(slug(k), server(s).with_context(|| k.clone())?);
+    }
+    ensure!(!out.is_empty(), "không thấy MCP server nào");
+    Ok(out)
+}
+
+fn need(name: &str, v: &Value) -> Need {
+    let about = [word(&v["title"]), word(&v["description"])].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(": ");
+    let default = match &v["default"] {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        Value::Array(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(","),
+        x => x.to_string(),
+    };
+    Need {
+        name: name.into(),
+        about,
+        secret: v["sensitive"] == json!(true)
+            || v["isSecret"] == json!(true)
+            || (v["sensitive"].is_null() && v["isSecret"].is_null() && is_secret(name)),
+        required: (v["required"] == json!(true) || v["isRequired"] == json!(true)) && default.is_empty(),
+        default,
+    }
+}
+
+fn docs(dir: &Path) -> Vec<Doc> {
+    let mut out: Vec<Doc> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let p = if p.is_dir() { p.join("SKILL.md") } else { p };
+            let named = p.extension().is_some_and(|x| x == "md") && !p.ends_with("README.md");
+            if !named || !p.is_file() {
+                return None;
+            }
+            let file = if p.ends_with("SKILL.md") { p.parent()?.file_name()? } else { p.file_stem()? };
+            Some(Doc { name: file.to_string_lossy().into_owned(), about: about(&p), path: p })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// What a plugin folder holds. Understands Claude Code plugins, Gemini extensions, MCP bundles and OpenCode plugins.
+pub fn read_plugin(dir: &Path) -> Result<Parts> {
+    let mut p = Parts { name: dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), ..Default::default() };
+    let manifest = dir.join(".claude-plugin/plugin.json");
+    let gemini = dir.join("gemini-extension.json");
+    let head = if manifest.is_file() {
+        read_json(&manifest)?
+    } else if gemini.is_file() {
+        read_json(&gemini)?
+    } else {
+        json!({})
+    };
+    for (to, k) in [(&mut p.name, "name"), (&mut p.version, "version"), (&mut p.about, "description")] {
+        if let Some(s) = head[k].as_str() {
+            *to = s.trim().into();
+        }
+    }
+    // A path in a manifest may not lead out of the plugin.
+    let inside = |rel: &str| -> Option<PathBuf> {
+        let q = os::real(&dir.join(rel.trim_start_matches("./"))).ok()?;
+        q.starts_with(os::real(dir).ok()?).then_some(q)
+    };
+    let list = |v: &Value| -> Vec<String> {
+        match v {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            _ => vec![],
+        }
+    };
+    for (to, k) in [(&mut p.skills, "skills"), (&mut p.commands, "commands"), (&mut p.agents, "agents")] {
+        to.extend(docs(&dir.join(k)));
+        for q in list(&head[k]).iter().filter_map(|r| inside(r)) {
+            let more = if q.join("SKILL.md").is_file() || q.is_file() {
+                let file = if q.is_dir() { q.join("SKILL.md") } else { q.clone() };
+                vec![Doc { name: q.file_stem().unwrap_or_default().to_string_lossy().into_owned(), about: about(&file), path: file }]
+            } else {
+                docs(&q)
+            };
+            to.extend(more);
+        }
+        let mut seen = BTreeSet::new();
+        to.retain(|d| seen.insert(d.path.clone()));
+    }
+    let mut add = |v: &Value| -> Result<()> {
+        p.mcps.extend(servers(v)?);
+        Ok(())
+    };
+    if dir.join(".mcp.json").is_file() {
+        add(&read_json(&dir.join(".mcp.json"))?)?;
+    }
+    match &head["mcpServers"] {
+        v @ Value::Object(_) => add(&json!({"mcpServers":v}))?,
+        v => {
+            for q in list(v).iter().filter_map(|r| inside(r)).filter(|q| q.extension().is_some_and(|x| x == "json")) {
+                add(&read_json(&q)?)?;
+            }
+        }
+    }
+    let mut hooks = vec![];
+    if dir.join("hooks/hooks.json").is_file() {
+        hooks.push(read_json(&dir.join("hooks/hooks.json"))?);
+    }
+    match &head["hooks"] {
+        v @ Value::Object(_) => hooks.push(v.clone()),
+        v => {
+            for q in list(v).iter().filter_map(|r| inside(r)) {
+                hooks.push(read_json(&q)?);
+            }
+        }
+    }
+    let mut merged = serde_json::Map::new();
+    for h in hooks {
+        let h = if h["hooks"].is_object() { &h["hooks"] } else { &h };
+        for (event, l) in h.as_object().into_iter().flatten() {
+            if let (Some(l), Value::Array(to)) = (l.as_array(), merged.entry(event.clone()).or_insert(json!([]))) {
+                to.extend(l.iter().cloned());
+            }
+        }
+    }
+    p.hooks = Value::Object(merged);
+    for (k, v) in head["userConfig"].as_object().into_iter().flatten() {
+        p.needs.push(need(&format!("user_config.{k}"), v));
+    }
+    for s in head["settings"].as_array().into_iter().flatten() {
+        // Gemini extensions name the environment variable they want.
+        p.needs.push(Need {
+            name: word(&s["envVar"]),
+            about: [word(&s["name"]), word(&s["description"])].join(": "),
+            secret: s["sensitive"] == json!(true),
+            required: false,
+            default: String::new(),
+        });
+    }
+    for d in p.mcps.values() {
+        for n in &d.needs {
+            if !p.needs.iter().any(|o| o.name == n.name) {
+                p.needs.push(n.clone());
+            }
+        }
+    }
+    let package = dir.join("package.json");
+    if !manifest.is_file() && !gemini.is_file() && package.is_file() {
+        let v = read_json(&package)?;
+        if ["dependencies", "peerDependencies", "devDependencies"].iter().any(|k| !v[*k]["@opencode-ai/plugin"].is_null()) {
+            p.only = "opencode".into();
+            (p.name, p.version, p.about) = (word(&v["name"]), word(&v["version"]), word(&v["description"]));
+        }
+    }
+    p.name = slug(&p.name);
+    Ok(p)
+}
+
+fn about(file: &Path) -> String {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    front(&text).0.remove("description").unwrap_or_default()
+}
+
+/// `node`, `npx` and `uvx` need the package's name and version; both registries tell.
+fn npm(spec: &str) -> Result<(String, String, String)> {
+    let at = spec[1.min(spec.len())..].find('@').map(|i| i + 1);
+    let (name, want) = at.map_or((spec, "latest"), |i| (&spec[..i], &spec[i + 1..]));
+    ensure!(!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"@/._-".contains(&b)), "tên gói npm không hợp lệ: {spec}");
+    let v = fetch::json(&format!("https://registry.npmjs.org/{}/{want}", name.replace('/', "%2f")))?;
+    Ok((name.into(), word(&v["version"]), word(&v["description"])))
+}
+
+fn pypi(spec: &str) -> Result<(String, String, String)> {
+    let (name, want) = spec.split_once("==").or_else(|| spec.split_once('@')).unwrap_or((spec, ""));
+    let bare = name.split('[').next().unwrap_or(name);
+    ensure!(!bare.is_empty() && bare.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)), "tên gói PyPI không hợp lệ: {spec}");
+    let v = fetch::json(&format!("https://pypi.org/pypi/{bare}/json"))?;
+    let version = if want.is_empty() || want == "latest" { word(&v["info"]["version"]) } else { want.into() };
+    Ok((name.into(), version, word(&v["info"]["summary"])))
+}
+
+/// A server as the MCP Registry describes it.
+fn from_registry(s: &Value) -> Result<(String, McpDef)> {
+    let full = word(&s["name"]);
+    let mut d = McpDef { title: word(&s["title"]), about: word(&s["description"]), ..Default::default() };
+    let values = |list: &Value, needs: &mut Vec<Need>| -> Vec<String> {
+        let mut out = vec![];
+        for a in list.as_array().into_iter().flatten() {
+            let value = word(&a["value"]);
+            let hint = [word(&a["valueHint"]), word(&a["name"])].into_iter().find(|x| !x.is_empty()).unwrap_or("value".into());
+            let var = hint.trim_start_matches('-').to_uppercase().replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+            if a["type"] == "named" {
+                if value.is_empty() && a["isRequired"] != json!(true) {
+                    continue;
+                }
+                out.push(word(&a["name"]));
+            }
+            if !value.is_empty() {
+                out.push(value);
+            } else if a["type"] != "named" || a["isRequired"] == json!(true) {
+                if a["isRequired"] != json!(true) && a["default"].is_null() {
+                    continue;
+                }
+                needs.push(need(&var, a));
+                out.push(format!("${{{var}}}"));
+            }
+        }
+        out
+    };
+    let mut needs = vec![];
+    let packages: Vec<&Value> = s["packages"].as_array().into_iter().flatten().collect();
+    let pick = packages.iter().find(|p| matches!(p["registryType"].as_str(), Some("npm" | "pypi")) && p["transport"]["type"] == "stdio");
+    if let Some(p) = pick {
+        let (id, v) = (word(&p["identifier"]), word(&p["version"]));
+        let runtime = values(&p["runtimeArguments"], &mut needs);
+        if p["registryType"] == "npm" {
+            d.command = "npx".into();
+            d.args = vec!["-y".into()];
+            d.args.extend(runtime.into_iter().filter(|a| a != "-y"));
+            d.args.push(if v.is_empty() { id } else { format!("{id}@{v}") });
+        } else {
+            d.command = "uvx".into();
+            d.args = runtime;
+            d.args.push(if v.is_empty() { id } else { format!("{id}=={v}") });
+        }
+        d.args.extend(values(&p["packageArguments"], &mut needs));
+        for e in p["environmentVariables"].as_array().into_iter().flatten() {
+            let n = need(&word(&e["name"]), e);
+            d.env.insert(n.name.clone(), format!("${{{}}}", n.name));
+            needs.push(n);
+        }
+    } else if let Some(r) = s["remotes"].as_array().and_then(|r| r.iter().find(|r| r["type"] == "streamable-http").or(r.first())) {
+        d.url = word(&r["url"]);
+        let asked = regex::Regex::new(r"\{[^}]*\}").expect("valid");
+        for h in r["headers"].as_array().into_iter().flatten() {
+            let var = word(&h["name"]).to_uppercase().replace('-', "_");
+            let v = word(&h["value"]);
+            // `Bearer {token}`: the part in braces is what is asked for.
+            let v = if v.is_empty() { format!("${{{var}}}") } else { asked.replace(&v, format!("$${{{var}}}")).into_owned() };
+            if v.contains("${") {
+                needs.push(need(&var, h));
+            }
+            d.headers.insert(word(&h["name"]), v);
+        }
+    } else {
+        bail!("{full} chỉ có dạng Docker hoặc dạng khác mà Rolica không tự chạy được; hãy dán cấu hình của nó");
+    }
+    d.needs = needs;
+    d.check()?;
+    Ok((slug(full.rsplit('/').next().unwrap_or(&full)), d))
+}
+
+/// Where a source leads.
+#[derive(Debug, PartialEq)]
+enum Source {
+    Git { url: String, at: String, sub: String },
+    Folder(PathBuf),
+    File(PathBuf),
+    Download(String),
+    Remote(String),
+    Npm(String, Vec<String>),
+    Pypi(String, Vec<String>),
+    Registry(String),
+    Text(String),
+}
+
+fn parse(src: &str, home: &Path) -> Result<Source> {
+    let s = src.trim();
+    ensure!(!s.is_empty(), "hãy cho biết nguồn");
+    if s.starts_with('{') || s.starts_with("---") || s.contains("[mcp_servers") {
+        return Ok(Source::Text(s.into()));
+    }
+    let words: Vec<String> = s.split_whitespace().map(String::from).collect();
+    let after = |n: usize| -> (String, Vec<String>) {
+        let rest: Vec<String> = words[n..].iter().filter(|w| !matches!(w.as_str(), "-y" | "--yes")).cloned().collect();
+        (rest.first().cloned().unwrap_or_default(), rest.get(1..).unwrap_or(&[]).to_vec())
+    };
+    match words[0].as_str() {
+        "npx" | "bunx" => {
+            let (p, a) = after(1);
+            return Ok(Source::Npm(p, a));
+        }
+        "uvx" => {
+            let (p, a) = after(1);
+            return Ok(Source::Pypi(p, a));
+        }
+        // The line that most server pages show: claude mcp add name -- npx -y package
+        "claude" | "codex" | "gemini" if words.get(1).is_some_and(|w| w == "mcp") => {
+            if let Some(i) = words.iter().position(|w| w == "--") {
+                return parse(&words[i + 1..].join(" "), home);
+            }
+            if let Some(u) = words.iter().find(|w| w.starts_with("https://") || w.starts_with("http://")) {
+                return Ok(Source::Remote(u.clone()));
+            }
+            bail!("không hiểu dòng lệnh này; hãy dán phần sau dấu --");
+        }
+        _ => {}
+    }
+    for (p, f) in [("npm:", Source::Npm as fn(String, Vec<String>) -> Source), ("pypi:", Source::Pypi)] {
+        if let Some(r) = s.strip_prefix(p) {
+            let mut w = r.split_whitespace().map(String::from);
+            return Ok(f(w.next().unwrap_or_default(), w.collect()));
+        }
+    }
+    if let Some(r) = s.strip_prefix("mcp:") {
+        return Ok(Source::Registry(r.into()));
+    }
+    let local = os::expand(s, home);
+    if local.is_absolute() || s.starts_with("./") || s.starts_with("../") {
+        let p = os::real(&local).with_context(|| format!("không tìm thấy {s}"))?;
+        return Ok(if p.is_dir() { Source::Folder(p) } else { Source::File(p) });
+    }
+    if let Some(rest) =
+        s.strip_prefix("https://github.com/").or_else(|| s.strip_prefix("http://github.com/")).or_else(|| s.strip_prefix("github.com/"))
+    {
+        let archive = rest.contains("/releases/download/") || rest.contains("/archive/");
+        if !archive {
+            let mut seg = rest.trim_end_matches('/').splitn(4, '/');
+            let (o, r) = (seg.next().unwrap_or(""), seg.next().unwrap_or("").trim_end_matches(".git"));
+            ensure!(!o.is_empty() && !r.is_empty(), "địa chỉ GitHub thiếu tên kho");
+            let (mut at, mut sub) = (String::new(), String::new());
+            if let (Some("tree" | "blob"), Some(t)) = (seg.next(), seg.next()) {
+                let (a, b) = t.split_once('/').unwrap_or((t, ""));
+                (at, sub) = (a.into(), b.trim_end_matches("/SKILL.md").trim_end_matches("SKILL.md").into());
+            }
+            return Ok(Source::Git { url: format!("https://github.com/{o}/{r}"), at, sub });
+        }
+    }
+    if s.starts_with("https://") || s.starts_with("http://") {
+        let (bare, at) = s.split_once('#').unwrap_or((s, ""));
+        let path = bare.split('?').next().unwrap_or(bare);
+        if path.ends_with(".git") || s.starts_with("https://gitlab.com/") || s.starts_with("https://codeberg.org/") {
+            return Ok(Source::Git { url: bare.into(), at: at.into(), sub: String::new() });
+        }
+        if [".zip", ".tgz", ".tar.gz", ".mcpb", ".dxt", ".md", ".skill", ".json"].iter().any(|e| path.ends_with(e)) {
+            return Ok(Source::Download(s.into()));
+        }
+        return Ok(Source::Remote(s.into()));
+    }
+    if s.starts_with("git@") || s.starts_with("ssh://") {
+        return Ok(Source::Git { url: s.into(), at: String::new(), sub: String::new() });
+    }
+    let (path, at) = s.split_once('@').unwrap_or((s, ""));
+    let mut seg = path.splitn(3, '/');
+    let ok = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    if let (Some(o), Some(r)) = (seg.next(), seg.next())
+        && ok(o)
+        && ok(r)
+    {
+        return Ok(Source::Git { url: format!("https://github.com/{o}/{r}"), at: at.into(), sub: seg.next().unwrap_or("").into() });
+    }
+    bail!("không hiểu \"{s}\". Hãy nhập địa chỉ trang web, chủ/kho trên GitHub, thư mục hoặc tệp trên máy, npm:gói, pypi:gói, hay dán cấu hình MCP")
+}
+
+/// Fetch a repository as plain files. Its hooks, filters and submodules stay asleep.
+fn clone(url: &str, at: &str, to: &Path) -> Result<String> {
+    let git = |args: &[&str]| -> Result<String> {
+        let mut c = Command::new("git");
+        c.args(["-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false", "-c", "protocol.ext.allow=never", "-c", "core.fsmonitor=false"]);
+        c.args(["-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false", "-c", "core.longpaths=true"]);
+        c.args(args).env("GIT_TERMINAL_PROMPT", "0").env("GIT_LFS_SKIP_SMUDGE", "1").stdin(std::process::Stdio::null());
+        os::detach(&mut c);
+        let o = c.output().context("cần có Git để tải kho này")?;
+        ensure!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr).trim());
+        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let dir = to.to_string_lossy();
+    ensure!(!at.starts_with('-') && !url.starts_with('-'), "nguồn không hợp lệ");
+    let commit = at.len() >= 40 && at.bytes().all(|b| b.is_ascii_hexdigit());
+    if commit {
+        git(&["init", "-q", &dir])?;
+        git(&["-C", &dir, "fetch", "-q", "--depth", "1", "--no-tags", url, at])?;
+        git(&["-C", &dir, "checkout", "-q", "--detach", "FETCH_HEAD"])?;
+    } else {
+        let mut a = vec!["clone", "-q", "--depth", "1", "--no-tags", "--single-branch"];
+        if !at.is_empty() {
+            a.extend(["--branch", at]);
+        }
+        a.extend(["--", url, &dir]);
+        git(&a).with_context(|| format!("không tải được {url}"))?;
+    }
+    let head = git(&["-C", &dir, "rev-parse", "HEAD"])?;
+    std::fs::remove_dir_all(to.join(".git"))?;
+    Ok(head)
+}
+
+impl Store {
+    pub fn new(paths: &Paths) -> Self {
+        Store { paths: paths.clone() }
+    }
+    fn plugins(&self) -> PathBuf {
+        self.paths.config.join("plugins")
+    }
+    /// The files of MCP servers that came as a bundle.
+    pub fn bundles(&self) -> PathBuf {
+        self.paths.config.join("bundles")
+    }
+    fn stage(&self) -> PathBuf {
+        self.paths.data.join("stage")
+    }
+    fn records_file(&self) -> PathBuf {
+        self.paths.config.join("store.toml")
+    }
+    fn secrets_file(&self) -> PathBuf {
+        self.paths.data.join("secrets.toml")
+    }
+    fn records(&self) -> Records {
+        std::fs::read_to_string(self.records_file()).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
+    }
+    fn record(&self, what: What, name: &str, o: Option<Origin>) -> Result<()> {
+        let mut r = self.records();
+        let m = r.entry(what.to_string()).or_default();
+        match o {
+            Some(o) => m.insert(name.into(), o),
+            None => m.remove(name),
+        };
+        Ok(std::fs::write(self.records_file(), toml::to_string_pretty(&r)?)?)
+    }
+    fn all_values(&self) -> BTreeMap<String, Values> {
+        std::fs::read_to_string(self.secrets_file()).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
+    }
+    /// What the user gave for one server or plugin.
+    pub fn values(&self, name: &str) -> Values {
+        self.all_values().remove(name).unwrap_or_default()
+    }
+    /// An empty value takes a setting back.
+    pub fn set_values(&self, name: &str, values: &Values) -> Result<()> {
+        let mut all = self.all_values();
+        let m = all.entry(name.into()).or_default();
+        for (k, v) in values {
+            if v.trim().is_empty() {
+                m.remove(k);
+            } else {
+                m.insert(k.clone(), v.trim().into());
+            }
+        }
+        if m.is_empty() {
+            all.remove(name);
+        }
+        os::write_private(&self.secrets_file(), toml::to_string(&all)?.as_bytes())
+    }
+
+    // ---- what is there
+
+    pub fn mcps(&self) -> Result<BTreeMap<String, McpDef>> {
+        match std::fs::read_to_string(self.paths.mcps()) {
+            Ok(t) => toml::from_str(&t).context("mcps.toml"),
+            Err(_) => Ok(BTreeMap::new()),
+        }
+    }
+    fn save_mcps(&self, m: &BTreeMap<String, McpDef>) -> Result<()> {
+        os::write_private(&self.paths.mcps(), toml::to_string_pretty(m)?.as_bytes())
+    }
+
+    /// Named skills live in Rolica's own folder, the project, or Claude's folder.
+    pub fn skill_dir(&self, name: &str, project: Option<&Path>) -> Option<PathBuf> {
+        if !valid_name(name) {
+            return None;
+        }
+        let mut roots = vec![self.paths.skills()];
+        if let Some(p) = project {
+            roots.push(p.join(".claude/skills"));
+            roots.push(p.join(".agents/skills"));
+        }
+        roots.push(self.paths.home.join(".claude/skills"));
+        roots.into_iter().map(|r| r.join(name)).find(|d| d.join("SKILL.md").is_file())
+    }
+
+    pub fn plugin_dir(&self, name: &str) -> Option<PathBuf> {
+        let d = self.plugins().join(name);
+        (valid_name(name) && d.is_dir()).then_some(d)
+    }
+
+    pub fn plugin(&self, name: &str) -> Result<Parts> {
+        read_plugin(&self.plugin_dir(name).with_context(|| format!("không có plugin {name}"))?)
+    }
+
+    pub fn has(&self, what: What, name: &str) -> bool {
+        match what {
+            What::Skill => self.skill_dir(name, None).is_some(),
+            What::Mcp => self.mcps().is_ok_and(|m| m.contains_key(name)),
+            What::Plugin => self.plugin_dir(name).is_some(),
+        }
+    }
+
+    /// What a name in the store stands for. Only a name used twice needs to be told apart.
+    pub fn kind_of(&self, name: &str, what: Option<&str>) -> Result<What> {
+        if let Some(w) = what {
+            return w.parse();
+        }
+        let all: Vec<What> = [What::Skill, What::Mcp, What::Plugin].into_iter().filter(|w| self.has(*w, name)).collect();
+        match all[..] {
+            [one] => Ok(one),
+            [] => bail!("kho không có {name}"),
+            _ => bail!("có nhiều thứ tên {name}; hãy nói rõ: {}", all.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(" hay ")),
+        }
+    }
+
+    /// Everything, with a line per broken piece.
+    pub fn items(&self) -> (Vec<Item>, Vec<String>) {
+        let (mut out, mut bad) = (vec![], vec![]);
+        let rec = self.records();
+        let origin = |w: What, n: &str| rec.get(&w.to_string()).and_then(|m| m.get(n)).cloned().unwrap_or_default();
+        let values = self.all_values();
+        let missing = |name: &str, needs: &[Need]| -> Vec<String> {
+            needs
+                .iter()
+                .filter(|n| n.required && values.get(name).is_none_or(|v| !v.contains_key(&n.name)) && std::env::var_os(&n.name).is_none())
+                .map(|n| n.name.clone())
+                .collect()
+        };
+        for (dir, own) in [(self.paths.skills(), true), (self.paths.home.join(".claude/skills"), false)] {
+            for d in docs(&dir).into_iter().filter(|d| d.path.ends_with("SKILL.md") && valid_name(&d.name)) {
+                if out.iter().any(|i: &Item| i.name == d.name) {
+                    continue;
+                }
+                let mut o = origin(What::Skill, &d.name);
+                if !own {
+                    o.source = "~/.claude/skills".into();
+                }
+                out.push(Item {
+                    what: What::Skill,
+                    title: d.name.clone(),
+                    name: d.name,
+                    about: d.about,
+                    origin: o,
+                    runs: vec![],
+                    needs: vec![],
+                    missing: vec![],
+                    holds: vec![],
+                    only: String::new(),
+                    tools: vec![],
+                    path: d.path.parent().unwrap_or(&dir).into(),
+                });
+            }
+        }
+        match self.mcps() {
+            Ok(m) => {
+                for (name, d) in m {
+                    out.push(Item {
+                        what: What::Mcp,
+                        title: if d.title.is_empty() { name.clone() } else { d.title.clone() },
+                        about: d.about.clone(),
+                        origin: origin(What::Mcp, &name),
+                        runs: vec![d.runs()],
+                        missing: missing(&name, &d.needs),
+                        needs: d.needs,
+                        holds: vec![],
+                        only: String::new(),
+                        tools: d.tools,
+                        path: PathBuf::new(),
+                        name,
+                    });
+                }
+            }
+            Err(e) => bad.push(format!("{e:#}")),
+        }
+        for e in std::fs::read_dir(self.plugins()).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !valid_name(&name) {
+                continue;
+            }
+            match read_plugin(&e.path()) {
+                Ok(p) => out.push(Item {
+                    what: What::Plugin,
+                    title: name.clone(),
+                    about: p.about.clone(),
+                    origin: origin(What::Plugin, &name),
+                    runs: runs(&p),
+                    missing: missing(&name, &p.needs),
+                    holds: holds(&p),
+                    needs: p.needs,
+                    only: p.only,
+                    tools: vec![],
+                    path: e.path(),
+                    name,
+                }),
+                Err(e) => bad.push(format!("plugin {name}: {e:#}")),
+            }
+        }
+        out.sort_by(|a, b| (a.what, &a.name).cmp(&(b.what, &b.name)));
+        (out, bad)
+    }
+
+    pub fn names(&self, what: What) -> Vec<String> {
+        self.items().0.into_iter().filter(|i| i.what == what).map(|i| i.name).collect()
+    }
+
+    // ---- adding
+
+    /// Fetch a source and say what it offers.
+    pub fn look(&self, source: &str) -> Result<Found> {
+        let id = crate::model::new_id("stg");
+        let dir = self.stage().join(&id);
+        // What was looked at but never taken.
+        for e in std::fs::read_dir(self.stage()).into_iter().flatten().flatten() {
+            if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 86400)) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+        std::fs::create_dir_all(&dir)?;
+        let r = self.look_into(source, &dir);
+        match r {
+            Ok((version, offers, list)) => {
+                ensure!(!offers.is_empty() || !list.is_empty(), "không thấy skill, MCP server hay plugin nào ở đó");
+                std::fs::write(dir.join("source"), source.trim())?;
+                let keep: Vec<Kept> =
+                    offers.iter().map(|o| (o.what, o.name.clone(), o.needs.clone(), o.path.clone(), o.def.clone(), o.secrets.clone())).collect();
+                os::write_private(&dir.join("offers.json"), &serde_json::to_vec(&(&version, keep))?)?;
+                Ok(Found { id, source: source.trim().into(), version, offers, list })
+            }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(e)
+            }
+        }
+    }
+
+    fn look_into(&self, source: &str, dir: &Path) -> Result<(String, Vec<Offer>, Vec<Entry>)> {
+        let tree = dir.join("files");
+        let just = |name: String, d: McpDef, secrets: Values, version: String| Ok((version, vec![offer_mcp(name, d, secrets)], vec![]));
+        match parse(source, &self.paths.home)? {
+            Source::Text(t) if t.starts_with("---") => {
+                let name = slug(front(&t).0.get("name").context("phần đầu của skill thiếu name")?);
+                std::fs::create_dir_all(tree.join(&name))?;
+                std::fs::write(tree.join(&name).join("SKILL.md"), &t)?;
+                Ok((String::new(), discover(&tree)?, vec![]))
+            }
+            Source::Text(t) => {
+                let v: Value = if t.starts_with('{') {
+                    serde_json::from_str(&t).context("đoạn cấu hình không phải JSON hợp lệ")?
+                } else {
+                    serde_json::to_value(toml::from_str::<toml::Table>(&t)?)?
+                };
+                let offers = servers(&v)?
+                    .into_iter()
+                    .map(|(n, mut d)| {
+                        let s = hide_keys(&mut d);
+                        offer_mcp(n, d, s)
+                    })
+                    .collect();
+                Ok((String::new(), offers, vec![]))
+            }
+            Source::Npm(p, args) => {
+                let (name, version, about) = npm(&p)?;
+                // An OpenCode plugin is also a package.
+                let meta = fetch::json(&format!("https://registry.npmjs.org/{}/{version}", name.replace('/', "%2f")))?;
+                if ["dependencies", "peerDependencies"].iter().any(|k| !meta[*k]["@opencode-ai/plugin"].is_null()) {
+                    let d = tree.join(slug(&name));
+                    std::fs::create_dir_all(&d)?;
+                    std::fs::write(
+                        d.join("package.json"),
+                        json!({"name":name,"version":version,"description":about,"dependencies":{"@opencode-ai/plugin":"*"}}).to_string(),
+                    )?;
+                    return Ok((version, discover(&tree)?, vec![]));
+                }
+                let mut a = vec!["-y".to_string(), format!("{name}@{version}")];
+                a.extend(args);
+                just(
+                    slug(name.trim_start_matches('@')),
+                    McpDef { about, command: "npx".into(), args: a, ..Default::default() },
+                    Values::new(),
+                    version,
+                )
+            }
+            Source::Pypi(p, args) => {
+                let (name, version, about) = pypi(&p)?;
+                let mut a = vec![format!("{name}=={version}")];
+                a.extend(args);
+                just(slug(&name), McpDef { about, command: "uvx".into(), args: a, ..Default::default() }, Values::new(), version)
+            }
+            Source::Registry(name) => {
+                let v = fetch::json(&format!("https://registry.modelcontextprotocol.io/v0/servers?limit=100&search={}", query(&name)))?;
+                let s = v["servers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .rfind(|s| {
+                        s["server"]["name"] == json!(name) && s["_meta"]["io.modelcontextprotocol.registry/official"]["isLatest"] != json!(false)
+                    })
+                    .with_context(|| format!("sổ đăng ký MCP không có {name}"))?;
+                let (n, d) = from_registry(&s["server"])?;
+                just(n, d, Values::new(), word(&s["server"]["version"]))
+            }
+            Source::Remote(url) => {
+                let host = url.split('/').nth(2).unwrap_or("mcp").trim_start_matches("mcp.").trim_start_matches("www.");
+                just(slug(host.split('.').next().unwrap_or(host)), McpDef { url: url.clone(), ..Default::default() }, Values::new(), String::new())
+            }
+            Source::Download(url) => {
+                let name = url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("tep").to_string();
+                let file =
+                    dir.join(slug(&name) + Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default().as_str());
+                let sums = fetch::download(&url, &file, &|_, _| {})?;
+                Ok((sums.sha256[..12].into(), self.open(&file, &tree)?, vec![]))
+            }
+            Source::File(f) => Ok((String::new(), self.open(&f, &tree)?, vec![])),
+            Source::Folder(f) => {
+                ensure!(f != self.paths.home && f.parent().is_some(), "thư mục này quá rộng");
+                let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("nguon".into());
+                os::copy_dir(&f, &tree.join(&name))?;
+                Ok((String::new(), discover(&tree)?, marketplace(&tree.join(&name), &f.to_string_lossy(), "")?))
+            }
+            Source::Git { url, at, sub } => {
+                let name = url.trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or("kho").to_string();
+                let root = tree.join(&name);
+                std::fs::create_dir_all(&tree)?;
+                let head = clone(&url, &at, &root)?;
+                let list = marketplace(&root, source.trim().split('@').next().unwrap_or(source).trim_end_matches('/'), &at)?;
+                if sub.is_empty() {
+                    // A long list is read as a list; one plugin per line instead of all their pieces.
+                    let offers = if list.len() > 1 { vec![] } else { discover(&tree)? };
+                    return Ok((head[..12].into(), offers, list));
+                }
+                let from = root.join(sub.trim_matches('/'));
+                let from = os::real(&from)
+                    .ok()
+                    .filter(|f| f.is_dir() && f.starts_with(os::real(&root).unwrap_or_default()))
+                    .with_context(|| format!("kho không có thư mục {sub}"))?;
+                Ok((head[..12].into(), discover(&from)?, vec![]))
+            }
+        }
+    }
+
+    /// A single file: an archive, a bundle, a skill or a settings file.
+    fn open(&self, f: &Path, tree: &Path) -> Result<Vec<Offer>> {
+        let ext = f.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        let stem = slug(&f.file_stem().unwrap_or_default().to_string_lossy());
+        match ext.as_str() {
+            "md" => {
+                let t = std::fs::read_to_string(f)?;
+                let name = front(&t).0.get("name").map(|n| slug(n)).unwrap_or(stem);
+                std::fs::create_dir_all(tree.join(&name))?;
+                std::fs::write(tree.join(&name).join("SKILL.md"), &t)?;
+            }
+            "json" => {
+                return Ok(servers(&read_json(f)?)?
+                    .into_iter()
+                    .map(|(n, mut d)| {
+                        let s = hide_keys(&mut d);
+                        offer_mcp(n, d, s)
+                    })
+                    .collect());
+            }
+            _ => fetch::unpack(f, &tree.join(stem), false)?,
+        }
+        discover(tree)
+    }
+
+    pub fn waits(&self, id: &str) -> bool {
+        !id.is_empty() && self.stage().join(id).join("offers.json").is_file()
+    }
+
+    /// Put things from the waiting area into the store. `names` empty means all of them.
+    pub fn take(&self, id: &str, names: &[String], values: &Values, by: &str, replace: bool) -> Result<Vec<Item>> {
+        ensure!(id.starts_with("stg_") && id[4..].bytes().all(|b| b.is_ascii_alphanumeric()), "mã không hợp lệ");
+        let dir = self.stage().join(id);
+        let source = std::fs::read_to_string(dir.join("source")).context("bước xem trước đã hết hạn, hãy xem lại nguồn")?;
+        let (version, kept): (String, Vec<Kept>) = serde_json::from_slice(&std::fs::read(dir.join("offers.json"))?)?;
+        let offers = kept.into_iter().map(|k| Offer {
+            what: k.0,
+            name: k.1,
+            about: String::new(),
+            runs: vec![],
+            needs: k.2,
+            holds: vec![],
+            path: k.3,
+            def: k.4,
+            secrets: k.5,
+        });
+        let chosen: Vec<Offer> =
+            offers.filter(|o| names.is_empty() || names.contains(&o.name) || names.contains(&format!("{}:{}", o.what, o.name))).collect();
+        ensure!(!chosen.is_empty(), "không có mục nào được chọn");
+        for o in &chosen {
+            let there = match o.what {
+                What::Skill => self.paths.skills().join(&o.name).exists(),
+                w => self.has(w, &o.name),
+            };
+            let same = self.records().get(&o.what.to_string()).and_then(|m| m.get(&o.name)).is_some_and(|r| r.source == source);
+            ensure!(replace || same || !there, "kho đã có {} tên {} từ nguồn khác; chọn thay thế nếu bạn muốn", o.what, o.name);
+        }
+        for o in &chosen {
+            let target = match o.what {
+                What::Skill => Some(self.paths.skills().join(&o.name)),
+                What::Plugin => Some(self.plugins().join(&o.name)),
+                What::Mcp => None,
+            };
+            if let Some(t) = target {
+                put(&o.path, &t)?;
+            }
+            if let Some(d) = &o.def {
+                let mut all = self.mcps()?;
+                let mut d = d.clone();
+                if let Some(old) = all.get(&o.name) {
+                    d.tools = old.tools.clone();
+                    d.write = old.write.clone();
+                }
+                if !o.path.as_os_str().is_empty() {
+                    // A bundle brings its own files.
+                    let to = self.bundles().join(&o.name);
+                    put(&o.path, &to)?;
+                    fill_dir(&mut d, "${__dirname}", &to);
+                }
+                all.insert(o.name.clone(), d);
+                self.save_mcps(&all)?;
+            }
+            let mut mine: Values = o.secrets.clone();
+            mine.extend(values.iter().filter(|(k, _)| o.needs.iter().any(|n| n.name == **k)).map(|(k, v)| (k.clone(), v.clone())));
+            if !mine.is_empty() {
+                self.set_values(&o.name, &mine)?;
+            }
+            self.record(o.what, &o.name, Some(Origin { source: source.clone(), version: version.clone(), at: Some(now()), by: by.into() }))?;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(self.items().0.into_iter().filter(|i| chosen.iter().any(|c| c.what == i.what && c.name == i.name)).collect())
+    }
+
+    pub fn remove(&self, what: What, name: &str) -> Result<()> {
+        ensure!(valid_name(name), "tên không hợp lệ");
+        match what {
+            What::Skill => {
+                let d = self.paths.skills().join(name);
+                ensure!(d.is_dir(), "kho của Rolica không có skill {name}");
+                std::fs::remove_dir_all(d)?;
+            }
+            What::Plugin => std::fs::remove_dir_all(self.plugin_dir(name).with_context(|| format!("không có plugin {name}"))?)?,
+            What::Mcp => {
+                let mut m = self.mcps()?;
+                ensure!(m.remove(name).is_some(), "không có MCP server {name}");
+                self.save_mcps(&m)?;
+                let _ = std::fs::remove_dir_all(self.bundles().join(name));
+            }
+        }
+        if what != What::Skill {
+            let mut all = self.all_values();
+            if all.remove(name).is_some() {
+                os::write_private(&self.secrets_file(), toml::to_string(&all)?.as_bytes())?;
+            }
+        }
+        self.record(what, name, None)
+    }
+
+    /// Limit a server to some of its tools, or let it change more folders.
+    pub fn tune(&self, name: &str, tools: Option<Vec<String>>, write: Option<Vec<String>>) -> Result<()> {
+        let mut m = self.mcps()?;
+        let d = m.get_mut(name).with_context(|| format!("không có MCP server {name}"))?;
+        if let Some(t) = tools {
+            d.tools = t;
+        }
+        if let Some(w) = write {
+            d.write = w;
+        }
+        self.save_mcps(&m)
+    }
+
+    /// A skill written by the leader or the user, with the previous text kept.
+    pub fn write_skill(&self, name: &str, about: &str, body: &str, by: &str) -> Result<()> {
+        ensure!(valid_name(name), "tên skill chỉ gồm a-z, 0-9 và dấu gạch ngang");
+        ensure!(about.trim().len() >= 20, "hãy nói rõ khi nào dùng skill này");
+        ensure!((50..60_000).contains(&body.trim().len()), "nội dung skill quá ngắn hoặc quá dài");
+        let d = self.paths.skills().join(name);
+        let f = d.join("SKILL.md");
+        if let Ok(old) = std::fs::read_to_string(&f) {
+            let h = self.paths.skills().join(".history");
+            std::fs::create_dir_all(&h)?;
+            std::fs::write(h.join(format!("{name}-{}.md", now().as_second())), old)?;
+        }
+        std::fs::create_dir_all(&d)?;
+        std::fs::write(&f, format!("---\nname: {name}\ndescription: {}\n---\n\n{}\n", about.trim().replace(['\n', '\r'], " "), body.trim()))?;
+        self.record(What::Skill, name, Some(Origin { source: "viết trong Rolica".into(), version: String::new(), at: Some(now()), by: by.into() }))
+    }
+
+    /// Fetch again from where it came. Tells whether anything changed.
+    pub fn update(&self, what: What, name: &str) -> Result<bool> {
+        let o = self.records().get(&what.to_string()).and_then(|m| m.get(name)).cloned().with_context(|| format!("không biết {name} đến từ đâu"))?;
+        let f = self.look(&o.source)?;
+        if !f.version.is_empty() && f.version == o.version {
+            let _ = std::fs::remove_dir_all(self.stage().join(&f.id));
+            return Ok(false);
+        }
+        self.take(&f.id, &[format!("{what}:{name}")], &Values::new(), &o.by, false)?;
+        Ok(true)
+    }
+
+    // ---- finding
+
+    /// Look for something by words, in the lists and in the MCP Registry.
+    pub fn search(&self, words: &str, lists: &[String]) -> (Vec<Entry>, Vec<String>) {
+        let (mut out, mut bad) = (vec![], vec![]);
+        // Without internet every list fails for the same reason, which is said once.
+        let mut miss = |from: &str, e: anyhow::Error| {
+            let why = plain::error(&e);
+            let said = if why == plain::OFFLINE { why } else { format!("Không hỏi được {from}: {why}") };
+            if !bad.contains(&said) {
+                bad.push(said);
+            }
+        };
+        let hit = |e: &Entry| {
+            let t = format!("{} {}", e.name, e.about).to_lowercase();
+            words.to_lowercase().split_whitespace().all(|w| t.contains(w))
+        };
+        #[derive(Deserialize)]
+        struct Picks {
+            pick: Vec<Entry>,
+        }
+        let picks: Picks = toml::from_str(include_str!("../assets/picks.toml")).expect("valid");
+        out.extend(picks.pick.into_iter().map(|e| Entry { from: "Rolica gợi ý".into(), ..e }).filter(|e| hit(e)));
+        for l in lists {
+            match self.list(l) {
+                Ok(v) => out.extend(v.into_iter().filter(|e| hit(e))),
+                Err(e) => miss(l, e),
+            }
+        }
+        if !words.trim().is_empty() {
+            match fetch::json(&format!("https://registry.modelcontextprotocol.io/v0/servers?version=latest&limit=30&search={}", query(words.trim())))
+            {
+                Ok(v) => {
+                    for s in v["servers"].as_array().into_iter().flatten().map(|s| &s["server"]) {
+                        let name = word(&s["name"]);
+                        let e = Entry {
+                            source: format!("mcp:{name}"),
+                            about: word(&s["description"]),
+                            from: "Sổ đăng ký MCP".into(),
+                            what: "mcp".into(),
+                            name,
+                        };
+                        if !out.iter().any(|o| o.source == e.source) {
+                            out.push(e);
+                        }
+                    }
+                }
+                Err(e) => miss("sổ đăng ký MCP", e),
+            }
+        }
+        (out, bad)
+    }
+
+    /// The entries of a marketplace, kept for a day.
+    fn list(&self, source: &str) -> Result<Vec<Entry>> {
+        let dir = self.paths.data.join("lists");
+        std::fs::create_dir_all(&dir)?;
+        let f = dir.join(format!("{}.json", slug(source)));
+        let fresh = f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() < 86400));
+        if fresh && let Ok(v) = serde_json::from_slice(&std::fs::read(&f)?) {
+            return Ok(v);
+        }
+        let got = match parse(source, &self.paths.home)? {
+            Source::Git { url, at, sub } if url.starts_with("https://github.com/") && sub.is_empty() => {
+                let raw = url.replace("https://github.com/", "https://raw.githubusercontent.com/");
+                let at = if at.is_empty() { "HEAD" } else { &at };
+                entries(&fetch::json(&format!("{raw}/{at}/.claude-plugin/marketplace.json"))?, url.trim_start_matches("https://github.com/"), "")
+            }
+            _ => self.look(source).map(|f| f.list),
+        };
+        match got {
+            Ok(v) => {
+                std::fs::write(&f, serde_json::to_vec(&v)?)?;
+                Ok(v)
+            }
+            // An old list is better than none.
+            Err(e) => std::fs::read(&f).ok().and_then(|t| serde_json::from_slice(&t).ok()).ok_or(e),
+        }
+    }
+}
+
+fn query(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// Replace a folder as one step, so a run never sees half of it.
+fn put(from: &Path, to: &Path) -> Result<()> {
+    let parent = to.parent().context("no parent")?;
+    std::fs::create_dir_all(parent)?;
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let (new, old) = (parent.join(format!(".new-{name}")), parent.join(format!(".old-{name}")));
+    for d in [&new, &old] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    os::copy_dir(from, &new)?;
+    if to.exists() {
+        std::fs::rename(to, &old)?;
+    }
+    std::fs::rename(&new, to)?;
+    let _ = std::fs::remove_dir_all(old);
+    Ok(())
+}
+
+fn fill_dir(d: &mut McpDef, var: &str, dir: &Path) {
+    let to = dir.to_string_lossy();
+    for s in d.args.iter_mut().chain(d.env.values_mut()).chain([&mut d.command]) {
+        *s = s.replace(var, &to);
+    }
+}
+
+fn holds(p: &Parts) -> Vec<String> {
+    let mut out = vec![];
+    for (n, w) in [(p.skills.len(), "skill"), (p.commands.len(), "lệnh"), (p.agents.len(), "agent"), (p.mcps.len(), "MCP server")] {
+        if n > 0 {
+            out.push(format!("{n} {w}"));
+        }
+    }
+    let h: usize = p.hooks.as_object().into_iter().flatten().map(|(_, l)| l.as_array().map_or(0, Vec::len)).sum();
+    if h > 0 {
+        out.push(format!("{h} hook"));
+    }
+    out
+}
+
+fn runs(p: &Parts) -> Vec<String> {
+    let mut out: Vec<String> = p.mcps.values().map(McpDef::runs).collect();
+    for (event, l) in p.hooks.as_object().into_iter().flatten() {
+        for h in l.as_array().into_iter().flatten().flat_map(|m| m["hooks"].as_array().into_iter().flatten()) {
+            let c = [word(&h["command"]), word(&h["url"])].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+            if !c.is_empty() {
+                out.push(format!("{event}: {c}"));
+            }
+        }
+    }
+    out
+}
+
+fn offer_mcp(name: String, d: McpDef, secrets: Values) -> Offer {
+    Offer {
+        what: What::Mcp,
+        about: d.about.clone(),
+        runs: vec![d.runs()],
+        needs: d.needs.iter().filter(|n| !secrets.contains_key(&n.name)).cloned().collect(),
+        holds: vec![],
+        path: PathBuf::new(),
+        def: Some(d),
+        secrets,
+        name,
+    }
+}
+
+/// Look through a folder for plugins, bundles, skills and server definitions.
+fn discover(root: &Path) -> Result<Vec<Offer>> {
+    let mut out: Vec<Offer> = vec![];
+    let mut todo = vec![(root.to_path_buf(), 0)];
+    let mut seen = 0;
+    while let Some((d, depth)) = todo.pop() {
+        seen += 1;
+        if seen > 5000 || out.len() > 500 {
+            break;
+        }
+        let is = |p: &str| d.join(p).is_file();
+        let bundle =
+            is("manifest.json").then(|| read_json(&d.join("manifest.json")).ok()).flatten().filter(|m| m["server"]["mcp_config"].is_object());
+        if let Some(m) = bundle {
+            let mut def = server(&m["server"]["mcp_config"])?;
+            let os_name = if cfg!(windows) {
+                "win32"
+            } else if cfg!(target_os = "macos") {
+                "darwin"
+            } else {
+                "linux"
+            };
+            if let Some(o) = m["server"]["mcp_config"]["platform_overrides"][os_name].as_object() {
+                let mut v = m["server"]["mcp_config"].clone();
+                for (k, x) in o {
+                    v[k] = x.clone();
+                }
+                def = server(&v)?;
+            }
+            def.title = word(&m["display_name"]);
+            def.about = word(&m["description"]);
+            def.needs = m["user_config"].as_object().into_iter().flatten().map(|(k, v)| need(&format!("user_config.{k}"), v)).collect();
+            let mut o = offer_mcp(slug(&word(&m["name"])), def, Values::new());
+            o.path = d;
+            out.push(o);
+            continue;
+        }
+        let opencode = is("package.json") && read_plugin(&d).is_ok_and(|p| p.only == "opencode");
+        let plugin = is(".claude-plugin/plugin.json") || is("gemini-extension.json") || is("hooks/hooks.json") || opencode;
+        if plugin {
+            let p = read_plugin(&d)?;
+            out.push(Offer {
+                what: What::Plugin,
+                name: p.name.clone(),
+                about: p.about.clone(),
+                runs: runs(&p),
+                needs: p.needs.clone(),
+                holds: holds(&p),
+                path: d,
+                def: None,
+                secrets: Values::new(),
+            });
+            continue;
+        }
+        if is("SKILL.md") {
+            let text = std::fs::read_to_string(d.join("SKILL.md"))?;
+            let (h, _) = front(&text);
+            let folder = d.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let name = slug(h.get("name").filter(|n| !n.is_empty()).unwrap_or(&folder));
+            let about = h.get("description").cloned().unwrap_or_default();
+            out.push(Offer {
+                what: What::Skill,
+                name,
+                about,
+                runs: vec![],
+                needs: vec![],
+                holds: vec![],
+                path: d,
+                def: None,
+                secrets: Values::new(),
+            });
+            continue;
+        }
+        for f in [".mcp.json", "mcp.json"] {
+            if is(f) {
+                for (n, mut def) in read_json(&d.join(f)).and_then(|v| servers(&v)).unwrap_or_default() {
+                    let s = hide_keys(&mut def);
+                    out.push(offer_mcp(n, def, s));
+                }
+            }
+        }
+        if depth < 6 {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let n = e.file_name();
+                let skip = [".git", "node_modules", "target", "dist", "tests", "test"].iter().any(|s| n == *s);
+                if !skip && e.file_type().is_ok_and(|t| t.is_dir()) {
+                    todo.push((e.path(), depth + 1));
+                }
+            }
+        }
+    }
+    let mut names = BTreeSet::new();
+    out.retain(|o| names.insert((o.what, o.name.clone())));
+    out.sort_by(|a, b| (a.what, &a.name).cmp(&(b.what, &b.name)));
+    Ok(out)
+}
+
+fn marketplace(root: &Path, source: &str, at: &str) -> Result<Vec<Entry>> {
+    let f = root.join(".claude-plugin/marketplace.json");
+    if f.is_file() { entries(&read_json(&f)?, source, at) } else { Ok(vec![]) }
+}
+
+/// The plugins a marketplace lists, each with a source that `look` understands.
+fn entries(v: &Value, base: &str, at: &str) -> Result<Vec<Entry>> {
+    let list = v["plugins"].as_array().context("danh sách không có plugins")?;
+    let at = if at.is_empty() { String::new() } else { format!("@{at}") };
+    let from = [word(&v["name"]), base.to_string()].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+    let mut out = vec![];
+    for p in list {
+        let s = &p["source"];
+        let pin = [word(&s["sha"]), word(&s["ref"])].into_iter().find(|x| !x.is_empty()).map(|x| format!("@{x}")).unwrap_or_default();
+        let sub = word(&s["path"]);
+        let slash = |sub: &str| if sub.is_empty() { String::new() } else { format!("/{}", sub.trim_matches('/')) };
+        let source = match s.as_str() {
+            Some(rel) => {
+                let rel = rel.trim_start_matches("./").trim_matches('/');
+                // Everything in one folder, sorted into plugins only by the list: offer the skills themselves.
+                if rel.is_empty() && p["skills"].is_array() {
+                    for k in p["skills"].as_array().into_iter().flatten().filter_map(|k| k.as_str()) {
+                        let k = k.trim_start_matches("./").trim_matches('/');
+                        out.push(Entry {
+                            name: k.rsplit('/').next().unwrap_or(k).into(),
+                            about: word(&p["description"]),
+                            source: format!("{base}/{k}{at}"),
+                            from: from.clone(),
+                            what: "skill".into(),
+                        });
+                    }
+                    continue;
+                }
+                format!("{base}{}{at}", slash(rel))
+            }
+            None => match s["source"].as_str().unwrap_or("") {
+                "github" => format!("{}{}{pin}", word(&s["repo"]), slash(&sub)),
+                "url" | "git-subdir" => {
+                    let u = word(&s["url"]);
+                    match u.strip_prefix("https://github.com/") {
+                        Some(r) => format!("{}{}{pin}", r.trim_end_matches(".git"), slash(&sub)),
+                        None => format!("{u}{}", pin.replacen('@', "#", 1)),
+                    }
+                }
+                "npm" => format!("npm:{}", word(&s["package"])),
+                // It would have to run a command on this computer to find the plugin.
+                _ => continue,
+            },
+        };
+        out.push(Entry { name: word(&p["name"]), about: word(&p["description"]), source, from: from.clone(), what: "plugin".into() });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let t = tempfile::tempdir().unwrap();
+        let root = os::real(t.path()).unwrap();
+        let paths = Paths { home: root.join("home"), config: root.join("c"), data: root.join("d") };
+        for d in [&paths.home, &paths.skills(), &paths.data] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        (t, Store::new(&paths))
+    }
+
+    #[test]
+    fn sources_as_people_write_them() {
+        let h = Path::new("/nowhere");
+        let git = |u: &str, a: &str, s: &str| Source::Git { url: format!("https://github.com/{u}"), at: a.into(), sub: s.into() };
+        assert_eq!(parse("anthropics/skills", h).unwrap(), git("anthropics/skills", "", ""));
+        assert_eq!(parse(" anthropics/skills/skills/pdf@v2 ", h).unwrap(), git("anthropics/skills", "v2", "skills/pdf"));
+        assert_eq!(parse("https://github.com/a/b/tree/main/x/y", h).unwrap(), git("a/b", "main", "x/y"));
+        assert_eq!(parse("https://github.com/a/b/blob/main/x/SKILL.md", h).unwrap(), git("a/b", "main", "x"));
+        assert_eq!(parse("https://github.com/a/b.git", h).unwrap(), git("a/b", "", ""));
+        assert_eq!(parse("npx -y @x/y --flag", h).unwrap(), Source::Npm("@x/y".into(), vec!["--flag".into()]));
+        assert_eq!(parse("claude mcp add foo -- npx -y @x/y", h).unwrap(), Source::Npm("@x/y".into(), vec![]));
+        assert_eq!(parse("claude mcp add --transport http n https://mcp.n.com/mcp", h).unwrap(), Source::Remote("https://mcp.n.com/mcp".into()));
+        assert_eq!(
+            parse("https://github.com/a/b/releases/download/v1/x.mcpb", h).unwrap(),
+            Source::Download("https://github.com/a/b/releases/download/v1/x.mcpb".into())
+        );
+        assert!(parse("just words", h).is_err() && parse("", h).is_err() && parse("~/nothing/here", h).is_err());
+    }
+
+    #[test]
+    fn headers_of_skills() {
+        let (h, b) = front("---\nname: x\ndescription: >-\n  Reads: files\n  and more\nlicense: \"MIT\"\n---\nBody");
+        assert_eq!((h["description"].as_str(), h["license"].as_str(), b), ("Reads: files and more", "MIT", "Body"));
+        assert_eq!(front("no header").0.len(), 0);
+    }
+
+    #[test]
+    fn pasted_settings_of_any_cli() {
+        let (_t, s) = store();
+        let f = s.look(r#"{"mcpServers":{"My Tool":{"command":"node","args":["a.js"],"env":{"API_KEY":"sk-123456","MODE":"x"}},"web":{"url":"https://e.com/mcp","headers":{"Authorization":"Bearer ${TOKEN}"}}}}"#).unwrap();
+        assert_eq!(f.offers.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["my-tool", "web"]);
+        s.take(&f.id, &[], &Values::from([("TOKEN".into(), "t1".into()), ("OTHER".into(), "no".into())]), "user", false).unwrap();
+        let m = s.mcps().unwrap();
+        assert_eq!(m["my-tool"].env["API_KEY"], "${API_KEY}");
+        assert_eq!(s.values("my-tool")["API_KEY"], "sk-123456");
+        assert_eq!(s.values("web"), Values::from([("TOKEN".into(), "t1".into())]));
+        assert!(!std::fs::read_to_string(s.paths.mcps()).unwrap().contains("sk-123456"));
+        assert!(s.items().0.iter().all(|i| i.missing.is_empty()));
+        s.remove(What::Mcp, "my-tool").unwrap();
+        assert!(s.values("my-tool").is_empty() && !s.has(What::Mcp, "my-tool"));
+        for t in [
+            "[mcp_servers.x]\ncommand = \"npx\"\nargs = [\"-y\", \"p\"]",
+            r#"{"mcp":{"x":{"type":"local","command":["npx","-y","p"],"environment":{"A":"b"}}}}"#,
+        ] {
+            let f = s.look(t).unwrap();
+            assert_eq!((f.offers[0].name.as_str(), f.offers[0].runs[0].as_str()), ("x", "npx -y p"));
+        }
+        assert!(s.look(r#"{"mcpServers":{"x":{}}}"#).is_err());
+    }
+
+    #[test]
+    fn plugins_skills_and_bundles_from_a_folder() {
+        let (t, s) = store();
+        let src = t.path().join("src");
+        let w = |p: &str, text: &str| {
+            let p = src.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        w(
+            "tool/.claude-plugin/plugin.json",
+            r#"{"name":"tool","version":"2","description":"D","mcpServers":{"db":{"command":"${CLAUDE_PLUGIN_ROOT}/run","env":{"K":"${user_config.key}"}}},"skills":"../../secret","userConfig":{"key":{"type":"string","title":"Key","description":"Your key","sensitive":true,"required":true}}}"#,
+        );
+        w("tool/skills/one/SKILL.md", "---\nname: one\ndescription: First\n---\nx");
+        w("tool/commands/go.md", "---\ndescription: Go\n---\nx");
+        w("tool/hooks/hooks.json", r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"check.sh"}]}]}}"#);
+        w("alone/SKILL.md", "---\nname: Alone Skill\ndescription: By itself\n---\nx");
+        w("bundle/manifest.json", r#"{"name":"b","server":{"type":"node","mcp_config":{"command":"node","args":["${__dirname}/i.js"]}}}"#);
+        let f = s.look(src.to_str().unwrap()).unwrap();
+        assert_eq!(f.offers.iter().map(|o| format!("{}:{}", o.what, o.name)).collect::<Vec<_>>(), ["skill:alone-skill", "mcp:b", "plugin:tool"]);
+        let p = &f.offers[2];
+        assert_eq!(p.holds, ["1 skill", "1 lệnh", "1 MCP server", "1 hook"]);
+        assert_eq!(p.runs, ["${CLAUDE_PLUGIN_ROOT}/run", "PreToolUse: check.sh"]);
+        s.take(&f.id, &["plugin:tool".into(), "b".into(), "alone-skill".into()], &Values::new(), "user", false).unwrap();
+        assert!(s.take(&f.id, &[], &Values::new(), "user", false).is_err(), "only once");
+        let i = s.items().0;
+        assert_eq!(i.iter().find(|i| i.name == "tool").unwrap().missing, ["user_config.key"]);
+        assert!(Path::new(&s.mcps().unwrap()["b"].args[0]).parent().unwrap().join("manifest.json").exists());
+        assert!(s.skill_dir("alone-skill", None).is_some());
+        // The same name from elsewhere needs the user's word.
+        std::fs::rename(&src, t.path().join("src2")).unwrap();
+        let f = s.look(t.path().join("src2/alone").to_str().unwrap()).unwrap();
+        assert!(s.take(&f.id, &[], &Values::new(), "user", false).unwrap_err().to_string().contains("nguồn khác"));
+        s.take(&f.id, &[], &Values::new(), "user", true).unwrap();
+    }
+
+    #[test]
+    fn marketplaces() {
+        let v = json!({"name":"m","plugins":[
+            {"name":"a","source":"./plugins/a"},{"name":"b","source":{"source":"git-subdir","url":"https://github.com/o/r.git","path":"p","sha":"abc"}},
+            {"name":"c","source":{"source":"command","command":"evil"}},{"name":"d","source":"./","skills":["./skills/x"]}]});
+        let e = entries(&v, "me/repo", "").unwrap();
+        assert_eq!(e.iter().map(|e| e.source.as_str()).collect::<Vec<_>>(), ["me/repo/plugins/a", "o/r/p@abc", "me/repo/skills/x"]);
+        assert_eq!(e[2].what, "skill");
+    }
+
+    #[test]
+    fn servers_from_the_registry() {
+        let (n, d) = from_registry(&json!({"name":"com.x/files","packages":[{"registryType":"npm","identifier":"files","version":"1.2","transport":{"type":"stdio"},
+            "runtimeArguments":[{"type":"positional","value":"-y"}],"packageArguments":[{"type":"positional","valueHint":"folder","isRequired":true},{"type":"named","name":"--x"}],
+            "environmentVariables":[{"name":"T","isSecret":true,"isRequired":true}]}]})).unwrap();
+        assert_eq!((n.as_str(), d.runs().as_str()), ("files", "npx -y files@1.2 ${FOLDER}"));
+        assert!(d.needs.iter().map(|n| (n.name.as_str(), n.secret)).eq([("FOLDER", false), ("T", true)]));
+        let (_, d) = from_registry(&json!({"name":"com.x/web","remotes":[{"type":"streamable-http","url":"https://x/mcp","headers":[{"name":"Authorization","value":"Bearer {key}"}]}]})).unwrap();
+        assert_eq!(d.headers["Authorization"], "Bearer ${AUTHORIZATION}");
+        assert!(from_registry(&json!({"name":"d","packages":[{"registryType":"oci"}]})).is_err());
+    }
+}

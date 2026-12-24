@@ -1,7 +1,7 @@
 +++
 name = "verifier"
-title = "Verifier"
-description = "Independent last check that a claim, fix or whole mission is really done, by reproducing the evidence. Use as the final gate. Not a replacement for QA on large features."
+title = "Chạy kiểm tra"
+description = "Kiểm tra độc lập lần cuối rằng một kết quả thật sự đã xong, bằng cách tự làm lại bằng chứng. Dùng làm bước chốt. Không thay được QA với tính năng lớn."
 access = "verify"
 gate = true
 +++

@@ -1,13 +1,9 @@
-//! Kernel-enforced limits for everything an agent starts.
-//!
-//! The CLIs have their own permission prompts, but they differ and at least one
-//! of them edits files without asking. Landlock applies to the whole process
-//! tree and cannot be lifted from inside, so it is the boundary Rolica trusts.
+//! Landlock for files and other processes, seccomp for sockets that lead out.
+use super::Policy;
 use anyhow::{Context, Result, bail};
 use landlock::{
     ABI, Access as _, AccessFs, BitFlags, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetStatus, Scope,
 };
-use serde::{Deserialize, Serialize};
 use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -15,27 +11,8 @@ use std::{
 
 const TARGET: ABI = ABI::V9;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Policy {
-    /// Read and write.
-    pub write: Vec<PathBuf>,
-    /// Not readable, even though the rest of the disk is.
-    pub hidden: Vec<PathBuf>,
-    /// Readable although a hidden path contains them.
-    pub reveal: Vec<PathBuf>,
-    /// Refuse to start when the kernel cannot enforce this.
-    pub required: bool,
-}
-
-pub fn supported() -> bool {
-    std::fs::read_to_string("/sys/kernel/security/lsm").map(|s| s.split(',').any(|m| m.trim() == "landlock")).unwrap_or(false)
-}
-
-/// Entry point of `rolica __sandbox POLICY -- CMD...`: restrict this process, then become CMD.
-pub fn exec(policy_file: &Path, cmd: &[String]) -> Result<()> {
-    let policy: Policy = serde_json::from_slice(&std::fs::read(policy_file)?)?;
-    let (program, args) = cmd.split_first().context("no command to run")?;
-    apply(&policy)?;
+pub fn exec(policy: &Policy, program: &str, args: &[String]) -> Result<()> {
+    apply(policy)?;
     Err(std::process::Command::new(program).args(args).exec()).with_context(|| format!("start {program}"))
 }
 
@@ -86,7 +63,7 @@ fn no_unix_sockets() -> Result<()> {
     Ok(())
 }
 
-pub fn apply(policy: &Policy) -> Result<()> {
+fn apply(policy: &Policy) -> Result<()> {
     let read = AccessFs::from_read(TARGET);
     let all = AccessFs::from_all(TARGET);
     let hidden: Vec<PathBuf> = policy.hidden.iter().filter_map(|p| p.canonicalize().ok()).collect();
@@ -139,23 +116,4 @@ fn grant_except(mut rules: RulesetCreated, dir: &Path, hidden: &[PathBuf], acces
         rules = grant_except(rules, &e.path(), hidden, access)?;
     }
     Ok(rules)
-}
-
-/// Wrap a command so that it starts inside `policy`.
-pub fn command(policy: &Policy, policy_file: &Path, program: &str) -> Result<tokio::process::Command> {
-    crate::config::write_private(policy_file, &serde_json::to_vec(policy)?)?;
-    let mut c = tokio::process::Command::new(self_exe()?);
-    c.arg("__sandbox").arg(policy_file).arg("--").arg(program);
-    Ok(c)
-}
-
-/// The running binary. After an upgrade replaced the file, Linux reports the old
-/// path with " (deleted)"; the new file at that path is the right one to start.
-pub fn self_exe() -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os("ROLICA_EXE") {
-        return Ok(p.into());
-    }
-    let p = std::env::current_exe()?;
-    let s = p.to_string_lossy();
-    Ok(s.strip_suffix(" (deleted)").map(PathBuf::from).unwrap_or(p.clone()))
 }

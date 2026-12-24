@@ -1,27 +1,32 @@
 //! The scheduler. The leader decides what should happen; this module decides
 //! what may happen, and is the only place that commits, merges or starts agents.
 use crate::{
-    checks::{self, Change},
-    config::{Access, Config, Paths, Protocol},
+    checks,
+    config::{Access, Config, Paths, Settings},
     context,
     db::{Db, blocking},
+    gate::Kit,
     git::Repo,
-    harness::{self, Ctl, End, Event, Mcp, Spec, clip},
+    harness::{self, Ctl, End, Event, Spec, clip},
+    hooks::About,
+    launch::Ask,
     model::*,
-    prompts,
+    os::{self, process_start},
+    plain, prompts,
     roles::{Library, Role},
-    sandbox::{self, Policy},
+    sandbox::{self, Strength},
+    setup,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use jiff::SignedDuration;
 use rand::Rng;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -47,34 +52,33 @@ pub struct Live {
     pub mission: String,
     pub task: String,
     pub harness: String,
+    /// Folders it works in directly.
+    pub reach: Vec<Reach>,
 }
 
 const DISK_FULL: &str = "ổ đĩa sắp đầy";
 
-fn free_mb(path: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `path` ends with a NUL and `s` outlives the call.
-    let ok = unsafe { libc::statvfs(path.as_ptr(), &mut s) } == 0;
-    ok.then(|| (s.f_bavail as u64).saturating_mul(s.f_frsize as u64) >> 20)
-}
-
 pub struct Engine {
-    pub cfg: Config,
+    pub cfg: Settings,
     pub paths: Paths,
     pub db: Db,
     pub roles: Library,
-    pub sandboxed: bool,
+    /// What this machine enforces on agents.
+    pub strength: Strength,
     pub base_url: String,
     pub user_token: String,
     pub leader_token: String,
     wake: Notify,
     pub live: Mutex<HashMap<String, Live>>,
     tokens: Mutex<HashMap<String, Scope>>,
+    /// What each running agent was given, by its token.
+    pub kits: Mutex<HashMap<String, Arc<Kit>>>,
+    /// Windows that show Rolica right now.
+    pub watching: AtomicUsize,
+    me: OnceLock<Weak<Engine>>,
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Written by the one task whose turn it is to land, read by those that try without waiting.
-    landing: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
+    pub landing: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
     pub inbox_lock: Mutex<()>,
     /// Serialises decisions that read several records before writing.
     pub decide: Mutex<()>,
@@ -85,6 +89,13 @@ pub struct Engine {
     stalled: Mutex<HashMap<String, (u32, Instant)>>,
     pub wrapping: Mutex<HashSet<String>>,
     pub tickets: Mutex<HashMap<String, Instant>>,
+    /// Secret addresses of results that the window shows: token, mission, project.
+    pub previews: Mutex<Vec<(String, String, String)>>,
+    /// Setups that run now, by piece.
+    pub setups: Mutex<HashMap<String, crate::setup::Progress>>,
+    /// CLIs whose origin is being looked up, and who writes down the answers.
+    pub checking: Mutex<HashSet<String>>,
+    pub origins: Mutex<()>,
     stopping: AtomicBool,
 }
 
@@ -122,13 +133,6 @@ pub fn overlap(a: &[String], b: &[String]) -> bool {
     })
 }
 
-fn is_secret_env(k: &str) -> bool {
-    const PREFIX: [&str; 14] =
-        ["CLAUDE", "ANTHROPIC", "CODEX", "OPENAI", "GEMINI", "GOOGLE", "COPILOT", "GITHUB", "GH_", "AWS_", "AZURE", "ROLICA", "SSH_", "DBUS_"];
-    let k = k.to_uppercase();
-    PREFIX.iter().any(|p| k.starts_with(p)) || ["_KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|p| k.contains(p))
-}
-
 impl Engine {
     pub fn new(cfg: Config, paths: Paths, base_url: String) -> Result<Arc<Self>> {
         let db = Db::open(&paths.db())?;
@@ -144,10 +148,10 @@ impl Engine {
             Ok(t)
         };
         let (user_token, leader_token) = (token("user")?, token("leader")?);
-        Ok(Arc::new(Engine {
+        let e = Arc::new(Engine {
             roles: Library::new(&paths),
-            sandboxed: sandbox::supported(),
-            cfg,
+            strength: sandbox::strength(&paths.data),
+            cfg: Settings::new(cfg),
             paths,
             db,
             base_url,
@@ -156,6 +160,9 @@ impl Engine {
             wake: Notify::new(),
             live: Default::default(),
             tokens: Default::default(),
+            kits: Default::default(),
+            watching: Default::default(),
+            me: Default::default(),
             locks: Default::default(),
             landing: Default::default(),
             inbox_lock: Default::default(),
@@ -165,8 +172,22 @@ impl Engine {
             stalled: Default::default(),
             wrapping: Default::default(),
             tickets: Default::default(),
+            previews: Default::default(),
+            setups: Default::default(),
+            checking: Default::default(),
+            origins: Default::default(),
             stopping: AtomicBool::new(false),
-        }))
+        });
+        let _ = e.me.set(Arc::downgrade(&e));
+        Ok(e)
+    }
+
+    /// For work that outlives the call.
+    pub fn me(&self) -> Arc<Engine> {
+        self.me.get().and_then(Weak::upgrade).expect("the engine is used while it lives")
+    }
+    pub fn watched(&self) -> bool {
+        self.watching.load(Ordering::Relaxed) > 0
     }
 
     pub fn poke(&self) {
@@ -193,6 +214,8 @@ impl Engine {
     }
     pub fn revoke(&self, token: &str) {
         self.tokens.lock().unwrap().remove(token);
+        // Its MCP servers end with it.
+        self.kits.lock().unwrap().remove(token);
     }
 
     pub fn repo_lock(&self, project: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -226,6 +249,9 @@ impl Engine {
         tokio::spawn(async move {
             let mut pruned: Option<Instant> = None;
             loop {
+                if let Err(e) = me.ensure_desk().await {
+                    tracing::warn!("the folder for work without a project: {e:#}");
+                }
                 me.probe_all().await;
                 me.poke();
                 if pruned.is_none_or(|t| t.elapsed() > Duration::from_secs(86400)) {
@@ -235,7 +261,8 @@ impl Engine {
                         tokio::time::sleep(Duration::from_millis(20)).await;
                     }
                 }
-                tokio::time::sleep(Duration::from_secs(600)).await;
+                // Somebody who looks at it wants to see what is left now.
+                tokio::time::sleep(Duration::from_secs(if me.watched() { 180 } else { 600 })).await;
             }
         });
         let me = self.clone();
@@ -257,7 +284,7 @@ impl Engine {
     /// A power cut can leave Git's lock files and half-written indexes, and every later command would fail on them.
     async fn mend_worktrees(&self) {
         for p in self.db.list::<Project>("", "").unwrap_or_default() {
-            let repo = self.mission_repo(&p);
+            let repo = self.repo(&p);
             let before = repo.stale_locks(&self.paths.worktrees()).await;
             if !before.is_empty() {
                 // Git may have outlived the last Rolica; give it time to finish.
@@ -271,8 +298,9 @@ impl Engine {
                 tracing::warn!("rebuilt the damaged Git index of {}", wt.display());
             }
             // Only Rolica writes in a mission's own worktree, and it commits all it does. Anything else is half a merge.
-            for m in self.db.list::<Mission>(&p.id, "").unwrap_or_default().iter().filter(|m| m.status.is_open() && m.approved_version > 0) {
-                let wt = Path::new(&m.worktree);
+            let missions = self.db.list::<Mission>("", "").unwrap_or_default();
+            for part in missions.iter().filter(|m| m.status.is_open() && m.approved_version > 0).filter_map(|m| m.part(&p.id)) {
+                let wt = Path::new(&part.worktree);
                 if wt.join(".git").exists()
                     && let Err(e) = repo.reset(wt, "HEAD").await
                 {
@@ -290,9 +318,9 @@ impl Engine {
         }
         for r in self.db.list::<Run>("", "")?.into_iter().filter(|r| r.status == RunStatus::Running) {
             if r.pid > 1 && process_start(r.pid) == Some(r.pid_start) {
-                harness::signal_group(r.pid, libc::SIGKILL);
+                os::end_group(r.pid, true);
             }
-            harness::kill_tagged(&r.id);
+            os::kill_tagged(&r.id);
             self.db.update::<Run>(&r.id, |r| {
                 r.status = RunStatus::Interrupted;
                 r.ended = Some(now());
@@ -340,13 +368,13 @@ impl Engine {
         }
         for r in self.db.list::<Run>("", "").unwrap_or_default() {
             if r.status == RunStatus::Running {
-                harness::signal_group(r.pid, libc::SIGKILL);
+                os::end_group(r.pid, true);
             }
         }
         // Checks still running, for a task or for a whole mission.
         let live: Vec<String> = self.live.lock().unwrap().keys().cloned().collect();
         for tag in live.iter().chain(self.wrapping.lock().unwrap().iter()) {
-            harness::kill_tagged(tag);
+            os::kill_tagged(tag);
         }
         if let Err(e) = self.db.backup(&self.paths.backup()) {
             tracing::error!("backup: {e:#}");
@@ -356,111 +384,9 @@ impl Engine {
         self.stopping.load(Ordering::Relaxed)
     }
 
-    // ---- harness availability ----------------------------------------------
-
-    pub async fn probe_all(&self) {
-        futures_util::future::join_all(self.cfg.harness.iter().map(|(name, h)| self.probe(name, h))).await;
-    }
-
-    async fn probe(&self, name: &str, h: &crate::config::HarnessConfig) {
-        let mut s =
-            HarnessState { name: name.into(), install: h.install.clone(), login: h.login.clone(), max_access: h.max_access, ..Default::default() };
-        let (mut signed_in, mut usage) = (None, None);
-        if !h.enabled {
-            s.status = "disabled".into();
-        } else if let Some(v) = version(&h.command).await {
-            s.installed = true;
-            s.version = v;
-            s.status = "ok".into();
-            (signed_in, usage) = tokio::join!(self.signed_in(name), async { if name == "agy" { agy_usage(&h.command).await } else { None } });
-        } else {
-            s.status = "missing".into();
-        }
-        // Read last, because a run may have reported a limit in the meantime.
-        if let Some(p) = self.db.find::<HarnessState>(name).ok().flatten().filter(|p| p.installed && s.installed) {
-            s.windows = p.windows;
-            if p.until.is_some_and(|u| u > now()) && !(p.status == "login" && signed_in == Some(true)) {
-                (s.status, s.detail, s.until) = (p.status, p.detail, p.until);
-            }
-        }
-        if signed_in == Some(false) {
-            (s.status, s.detail, s.until) = ("login".into(), "not signed in".into(), Some(now() + SignedDuration::from_mins(15)));
-        }
-        if let Some(w) = usage {
-            s.windows = w;
-        }
-        let _ = self.db.put(&s);
-    }
-
-    /// The common environment plus what the user set for this CLI.
-    fn env_for(&self, harness: &str, tmp: &Path, run: &str) -> Vec<(String, String)> {
-        let own = self.cfg.harness.get(harness).map(|h| h.env.clone()).unwrap_or_default();
-        let mut env = self.env(tmp, run);
-        env.retain(|(k, _)| k == harness::TAG || !own.contains_key(k));
-        env.extend(own.into_iter().filter(|(k, _)| k != harness::TAG));
-        env
-    }
-
-    /// A CLI's own command under the limits its agents have, without a project.
-    pub fn confined(&self, name: &str, args: &[String]) -> Result<tokio::process::Command> {
-        let h = &self.cfg.harness[name];
-        let dir = self.paths.data.join("login").join(name);
-        std::fs::create_dir_all(&dir)?;
-        let mut pol = Policy { required: !self.cfg.allow_unsandboxed, ..Default::default() };
-        pol.hidden = self.cfg.hidden_paths.iter().map(|h| self.at_home(h)).collect();
-        pol.hidden.extend([self.paths.data.clone(), self.paths.config.clone()]);
-        pol.reveal = vec![dir.clone()];
-        pol.write = vec![dir.clone()];
-        for d in &h.state_dirs {
-            std::fs::create_dir_all(self.at_home(d))?;
-            pol.write.push(self.at_home(d));
-        }
-        let mut c = sandbox::command(&pol, &dir.join("policy.json"), &h.command)?;
-        c.args(args).current_dir(&dir).env_clear().envs(self.env_for(name, &dir, "login").into_iter().filter(|(k, _)| k != "TERM"));
-        if let Some(t) = std::env::var_os("TERM") {
-            c.env("TERM", t);
-        }
-        Ok(c)
-    }
-
-    /// Ask the CLI itself, from inside the sandbox: a login agents cannot reach is no login.
-    async fn signed_in(&self, name: &str) -> Option<bool> {
-        let args = &self.cfg.harness[name].login_check;
-        if args.is_empty() {
-            return None;
-        }
-        let mut c = self.confined(name, args).ok()?;
-        c.stdin(std::process::Stdio::null()).kill_on_drop(true);
-        let o = tokio::time::timeout(Duration::from_secs(30), c.output()).await.ok()?.ok()?;
-        Some(o.status.success())
-    }
-
-    /// Clear a limit or login problem so the CLI is tried again.
-    pub fn retry_harness(&self, name: &str) -> Result<()> {
-        self.db.update::<HarnessState>(name, |h| {
-            if h.installed && (h.status != "login" || h.detail != "not signed in") {
-                h.status = "ok".into();
-                h.detail.clear();
-                h.until = None;
-            }
-        })?;
-        self.poke();
-        Ok(())
-    }
-
-    pub fn mark_harness(&self, name: &str, status: &str, detail: &str, until: Option<Time>) -> Result<()> {
-        let until = until.unwrap_or_else(|| now() + SignedDuration::from_mins(if status == "login" { 10 } else { 30 }));
-        self.db.update::<HarnessState>(name, |h| {
-            h.status = status.into();
-            h.detail = clip(detail, 400);
-            h.until = Some(until);
-        })?;
-        Ok(())
-    }
-
     /// Agents write to Rolica's own folder and, through Git, to the project's. These may be on different disks.
     pub fn disk_full(&self, p: &Project) -> bool {
-        [&self.paths.data, Path::new(&p.path)].iter().any(|d| free_mb(d).is_some_and(|mb| mb < self.cfg.min_free_mb))
+        [&self.paths.data, Path::new(&p.path)].iter().any(|d| os::free_mb(d).is_some_and(|mb| mb < self.cfg.min_free_mb))
     }
 
     /// Wait until the end of a run can be written down. Without this a full disk would
@@ -469,7 +395,7 @@ impl Engine {
         let mut full = self.disk_full(p);
         while !self.is_stopping() {
             // A tiny write can still succeed on a disk that has no room for the real ones.
-            let room = free_mb(&self.paths.data).is_none_or(|mb| mb >= self.cfg.min_free_mb.min(5));
+            let room = os::free_mb(&self.paths.data).is_none_or(|mb| mb >= self.cfg.min_free_mb.min(5));
             if room && self.db.next("probe").is_ok() {
                 break;
             }
@@ -482,9 +408,30 @@ impl Engine {
         full
     }
 
+    pub fn role_model(&self, role: &Role, harness: &str) -> String {
+        role.models.get(harness).cloned().unwrap_or_else(|| self.cfg.harness.get(harness).map(|h| h.model.clone()).unwrap_or_default())
+    }
+
+    /// The model for a task: the one asked for when that CLI has it, else the role's.
+    fn task_model(&self, t: &Task, role: &Role, harness: &str) -> String {
+        if !t.model.is_empty() && (t.cli.is_empty() || t.cli == harness) && self.offers(harness, &t.model) {
+            t.model.clone()
+        } else {
+            self.role_model(role, harness)
+        }
+    }
+
     /// Choose a CLI for a role, or say why none can take the work now.
-    pub fn pick_harness(&self, p: &Project, order: &[String], access: Access, avoid: &[String]) -> std::result::Result<String, String> {
-        self.mission_repo(p).present().map_err(|e| e.to_string())?;
+    pub fn pick_harness(
+        &self,
+        p: &Project,
+        order: &[String],
+        named: Option<&str>,
+        access: Access,
+        avoid: &[String],
+        model: &dyn Fn(&str) -> String,
+    ) -> std::result::Result<String, String> {
+        self.repo(p).present().map_err(|e| e.to_string())?;
         if self.disk_full(p) {
             return Err(format!("{DISK_FULL} (còn dưới {} MB)", self.cfg.min_free_mb));
         }
@@ -496,30 +443,33 @@ impl Engine {
         let mut seen = HashSet::new();
         for name in order.filter(|n| seen.insert(n.as_str())) {
             let Some(cfg) = self.cfg.harness.get(name) else { continue };
+            let who = setup::title(name);
             let st = self.db.find::<HarnessState>(name).ok().flatten().unwrap_or_default();
             if !cfg.enabled || !st.installed {
                 continue;
             }
             if cfg.max_access < access {
-                why.push(format!("{name} chỉ được phép đọc"));
+                why.push(format!("{who} chỉ được phép đọc"));
+                continue;
+            }
+            if cfg.on_request && named != Some(name.as_str()) {
+                why.push(format!("{who} được để dành, chỉ dùng khi được chỉ định"));
                 continue;
             }
             if st.until.is_some_and(|u| u > now()) {
-                let t = st.until.unwrap().to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%H:%M %d/%m").to_string();
-                why.push(if st.status == "login" {
-                    format!("{name} cần đăng nhập (`{}`)", cfg.login)
-                } else {
-                    format!("{name} hết hạn mức đến {t}")
-                });
+                let t = clock(st.until.unwrap());
+                why.push(if st.status == "login" { format!("{who} cần đăng nhập") } else { format!("{who} hết lượt đến {t}") });
                 continue;
             }
-            if let Some(w) = st.windows.iter().find(|w| w.used_percent >= self.cfg.quota_reserve_percent as f64 && w.resets.is_none_or(|r| r > now()))
-            {
-                why.push(format!("{name} đã dùng {:.0}% hạn mức", w.used_percent));
+            let model = model(name);
+            let spent = |w: &&QuotaWindow| w.used_percent >= self.cfg.quota_reserve_percent as f64 && w.resets.is_none_or(|r| r > now());
+            if let Some(w) = st.windows.iter().filter(|w| w.counts_for(&model)).find(spent) {
+                let again = w.resets.map(|r| format!(", làm mới {}", clock(r))).unwrap_or_default();
+                why.push(format!("{who} đã dùng {:.0}% số lượt{again}", w.used_percent));
                 continue;
             }
             if live.values().filter(|l| l.harness == *name).count() >= cfg.max_parallel {
-                why.push(format!("{name} đang chạy đủ số agent"));
+                why.push(format!("{who} đang bận đủ số người"));
                 continue;
             }
             fit.push(name.clone());
@@ -528,25 +478,27 @@ impl Engine {
             .find(|n| !avoid.contains(n))
             .or(fit.first())
             .cloned()
-            .ok_or_else(|| if why.is_empty() { "chưa cài CLI nào phù hợp với vai trò này".into() } else { why.join("; ") })
+            .ok_or_else(|| if why.is_empty() { "máy chưa có trợ lý AI nào".into() } else { why.join("; ") })
     }
 
     // ---- scheduling ---------------------------------------------------------
 
     fn tick(self: &Arc<Self>) -> Result<()> {
         let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
+        let mut running = vec![];
         for p in self.db.list::<Project>("", "")?.into_iter().filter(|p| !p.archived) {
             for m in self.db.list::<Mission>(&p.id, "")? {
                 if m.paused {
                     continue;
                 }
-                let r = match m.status {
-                    MissionStatus::Running => self.tick_mission(&p, &m),
-                    MissionStatus::WrappingUp => self.tick_wrap_up(&p, &m),
-                    _ => Ok(()),
-                };
-                if let Err(e) = r {
-                    tracing::error!("mission {}: {e:#}", m.id);
+                match m.status {
+                    MissionStatus::Running => running.push(m.clone()),
+                    MissionStatus::WrappingUp => {
+                        if let Err(e) = self.tick_wrap_up(&p, &m) {
+                            tracing::error!("mission {}: {e:#}", m.id);
+                        }
+                    }
+                    _ => {}
                 }
                 if let Err(e) = self.tick_stalled(&p, &m.id) {
                     tracing::error!("mission {}: {e:#}", m.id);
@@ -556,13 +508,24 @@ impl Engine {
                 tracing::error!("leader of {}: {e:#}", p.name);
             }
         }
+        // One agent per mission and round, those with the fewest first, so that no mission takes all the places.
+        let busy = |m: &Mission| self.live.lock().unwrap().values().filter(|l| l.mission == m.id).count();
+        while !running.is_empty() {
+            running.sort_by_key(busy);
+            running.retain(|m| {
+                self.tick_mission(m).unwrap_or_else(|e| {
+                    tracing::error!("mission {}: {e:#}", m.id);
+                    false
+                })
+            });
+        }
         Ok(())
     }
 
     /// Models forget. When only the leader can move a mission and it does nothing, remind it, and in the end tell the user.
     fn tick_stalled(&self, p: &Project, id: &str) -> Result<()> {
         let m = self.db.get::<Mission>(id)?;
-        let Some(why) = self.standstill(&m)? else {
+        let Some((why, said)) = self.standstill(&m)? else {
             self.stalled.lock().unwrap().remove(id);
             return Ok(());
         };
@@ -593,13 +556,16 @@ impl Engine {
             id,
             "system",
             "notice",
-            &format!("\"{}\" đang đứng yên và leader chưa xử lý được: {why}\nHãy nhắn cho leader biết bạn muốn làm gì, hoặc huỷ nhiệm vụ.", m.title),
+            &format!(
+                "\"{}\" đang đứng yên và trưởng nhóm chưa xử lý được. {said}\nHãy nhắn cho trưởng nhóm biết bạn muốn làm gì, hoặc huỷ nhiệm vụ.",
+                m.title
+            ),
             Value::Null,
         )
     }
 
-    /// Why a mission cannot go on without its leader, if that is so.
-    fn standstill(&self, m: &Mission) -> Result<Option<String>> {
+    /// Why a mission cannot go on without its leader, if that is so: for the leader and for the user.
+    fn standstill(&self, m: &Mission) -> Result<Option<(String, String)>> {
         let settled = |s: TaskStatus| matches!(s, TaskStatus::Done | TaskStatus::Cancelled);
         let why = match m.status {
             MissionStatus::Running => {
@@ -611,10 +577,13 @@ impl Engine {
                 if blocked.is_empty() || !stuck {
                     return Ok(None);
                 }
-                blocked.iter().map(|t| format!("`{}` ({}): {}", t.key, t.title, clip(&t.waiting, 300))).collect::<Vec<_>>().join("; ")
+                (
+                    blocked.iter().map(|t| format!("`{}` ({}): {}", t.key, t.title, clip(t.why(), 300))).collect::<Vec<_>>().join("; "),
+                    blocked.iter().map(|t| format!("{}: {}", t.title, clip(&t.waiting, 300))).collect::<Vec<_>>().join(" "),
+                )
             }
             MissionStatus::WrappingUp if m.wrap_ready.is_some() => match m.checks.iter().find(|c| !c.ok) {
-                Some(c) => format!("`{}` fails on the combined result", c.command),
+                Some(c) => (format!("`{}` fails on the combined result", c.command), format!("Bước kiểm tra `{}` chưa đạt.", c.command)),
                 None => return Ok(None),
             },
             _ => return Ok(None),
@@ -622,19 +591,20 @@ impl Engine {
         Ok(Some(why))
     }
 
-    fn tick_mission(self: &Arc<Self>, p: &Project, m: &Mission) -> Result<()> {
-        let tasks = self.db.list::<Task>(&p.id, &m.id)?;
+    /// Start at most one task of a mission. Returns whether it did, so that others may be waiting to start.
+    fn tick_mission(self: &Arc<Self>, m: &Mission) -> Result<bool> {
+        let tasks = self.db.list::<Task>(&m.project, &m.id)?;
         let by_key: HashMap<&str, &Task> = tasks.iter().map(|t| (t.key.as_str(), t)).collect();
         let settled = |s: TaskStatus| matches!(s, TaskStatus::Done | TaskStatus::Cancelled);
         if tasks.iter().all(|t| settled(t.status)) {
-            return self.tasks_finished(m, &tasks);
+            return self.tasks_finished(m, &tasks).map(|_| false);
         }
         for t in tasks.iter().filter(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Integrating)) {
             // Its run left `live` first, so if the task still says so now, nobody will ever finish it.
             let alone = !self.live.lock().unwrap().values().any(|l| l.task == t.id);
             if alone && matches!(self.db.get::<Task>(&t.id)?.status, TaskStatus::Running | TaskStatus::Integrating) {
                 tracing::warn!("task {} was left without a run", t.id);
-                for r in self.db.list::<Run>(&p.id, &m.id)?.iter().filter(|r| r.task == t.id && r.status == RunStatus::Running) {
+                for r in self.db.list::<Run>(&m.project, &m.id)?.iter().filter(|r| r.task == t.id && r.status == RunStatus::Running) {
                     self.db.update::<Run>(&r.id, |r| {
                         r.status = RunStatus::Interrupted;
                         r.ended = Some(now());
@@ -643,7 +613,7 @@ impl Engine {
                 self.fail_attempt(&t.id, "its last run ended without a trace")?;
             }
         }
-        let mut busy: Vec<&Task> = tasks.iter().filter(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Integrating)).collect();
+        let busy: Vec<&Task> = tasks.iter().filter(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Integrating)).collect();
         for t in tasks.iter().filter(|t| t.status == TaskStatus::Pending) {
             if t.not_before.is_some_and(|n| n > now()) || !t.depends_on.iter().all(|k| by_key.get(k.as_str()).is_none_or(|d| settled(d.status))) {
                 continue;
@@ -658,19 +628,31 @@ impl Engine {
                 Ok(())
             };
             if t.access == Access::Write
-                && let Some(o) = busy.iter().find(|o| o.access == Access::Write && overlap(&t.files, &o.files))
+                && let Some(o) = busy.iter().find(|o| o.access == Access::Write && o.place == t.place && overlap(&t.files, &o.files))
             {
                 wait(&format!("chờ \"{}\" vì cùng sửa một chỗ", o.title))?;
                 continue;
             }
+            // Folders worked in directly have no copies, so there only one agent may be at a time, of any mission.
+            let taken = self
+                .live
+                .lock()
+                .unwrap()
+                .values()
+                .flat_map(|l| l.reach.clone())
+                .find(|o| t.reach.iter().any(|r| (r.write || o.write) && nested(&r.path, &o.path)));
+            if let Some(o) = taken {
+                wait(&format!("chờ agent khác làm xong trong {}", o.path))?;
+                continue;
+            }
             if self.live.lock().unwrap().values().filter(|l| !l.task.is_empty()).count() >= self.cfg.max_agents {
-                wait("chờ một agent rảnh")?;
+                wait("chờ một người rảnh")?;
                 continue;
             }
             let role = match self.roles.get(&t.role) {
                 Ok(r) => r,
                 Err(e) => {
-                    self.block(t, &format!("{e:#}"))?;
+                    self.block(t, &format!("{e:#}"), "Không còn vai trò này trong đội.")?;
                     continue;
                 }
             };
@@ -679,11 +661,17 @@ impl Engine {
             if t.attempts >= 1 {
                 avoid.push(t.last_harness.clone());
             }
-            match self.pick_harness(p, &role.harnesses, t.access, &avoid) {
+            let place = self.db.get::<Project>(&t.place)?;
+            // Asked for by name, so it comes first; the others still step in when it cannot work.
+            let order: Vec<String> = Some(&t.cli).filter(|c| !c.is_empty()).into_iter().chain(&role.harnesses).cloned().collect();
+            if !t.cli.is_empty() && t.attempts == 0 {
+                avoid.retain(|a| *a != t.cli);
+            }
+            match self.pick_harness(&place, &order, Some(&t.cli), t.access, &avoid, &|h| self.task_model(t, &role, h)) {
                 Err(why) => {
                     if why.starts_with(crate::git::NO_REPO) && t.waiting != why {
                         self.say(
-                            &p.id,
+                            &m.project,
                             &m.id,
                             "system",
                             "notice",
@@ -693,7 +681,7 @@ impl Engine {
                     }
                     if why.starts_with(DISK_FULL) && !self.told_full.swap(true, Ordering::Relaxed) {
                         self.say(
-                            &p.id,
+                            &m.project,
                             &m.id,
                             "system",
                             "notice",
@@ -701,14 +689,14 @@ impl Engine {
                             Value::Null,
                         )?;
                     }
-                    if t.waiting != why && ["hết hạn mức", "đăng nhập", "đã dùng"].iter().any(|w| why.contains(w)) && !why.contains("đang chạy")
+                    if t.waiting != why && ["hết lượt", "đăng nhập", "đã dùng"].iter().any(|w| why.contains(w)) && !why.contains("đang bận")
                     {
                         self.say(
-                            &p.id,
+                            &m.project,
                             &m.id,
                             "system",
                             "notice",
-                            &format!("\"{}\" đang chờ vì không còn CLI nào nhận được: {why}. Rolica tự chạy tiếp khi có hạn mức.", t.title),
+                            &format!("\"{}\" đang chờ vì không còn trợ lý nào nhận được: {why}. Rolica tự chạy tiếp khi có lượt.", t.title),
                             Value::Null,
                         )?;
                     }
@@ -716,33 +704,46 @@ impl Engine {
                 }
                 Ok(h) => {
                     self.told_full.store(false, Ordering::Relaxed);
-                    self.launch(p, m, t, role, h)?;
-                    busy.push(t);
+                    self.launch(&place, m, t, role, h)?;
+                    return Ok(true);
                 }
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     fn launch(self: &Arc<Self>, p: &Project, m: &Mission, t: &Task, role: Role, harness: String) -> Result<()> {
-        let model = role.models.get(&harness).cloned().unwrap_or_else(|| self.cfg.harness[&harness].model.clone());
+        let model = self.task_model(t, &role, &harness);
         // Continuing its own session saves the agent from reading everything again.
         let session = self
             .db
-            .list::<Run>(&p.id, &m.id)?
+            .list::<Run>(&m.project, &m.id)?
             .into_iter()
             .rfind(|r| r.task == t.id)
-            .filter(|r| r.harness == harness && r.status == RunStatus::Completed)
+            .filter(|r| r.harness == harness && r.model == model && r.status == RunStatus::Completed)
             .map(|r| r.session)
             .unwrap_or_default();
+        // The role may have been given more since the user approved the plan.
+        let beyond: Vec<&String> =
+            role.mcps.iter().filter(|x| !m.grants.mcps.contains(x)).chain(role.plugins.iter().filter(|x| !m.grants.plugins.contains(x))).collect();
+        if !beyond.is_empty() {
+            let names = beyond.iter().map(|b| b.as_str()).collect::<Vec<_>>().join(", ");
+            return self.block(
+                t,
+                &format!("its role now uses {names}, which the user did not approve for this mission"),
+                &format!("Vai trò này vừa có thêm {names}, thứ bạn chưa đồng ý cho nhiệm vụ này."),
+            );
+        }
         let run = Run {
             id: new_id("run"),
-            project: p.id.clone(),
+            project: m.project.clone(),
             mission: m.id.clone(),
             task: t.id.clone(),
             role: role.name.clone(),
+            role_version: role.version,
             harness: harness.clone(),
             model,
+            used_model: String::new(),
             status: RunStatus::Running,
             session,
             pid: 0,
@@ -764,7 +765,10 @@ impl Engine {
             t.started.get_or_insert_with(now);
         })?;
         let (ctl, rx) = mpsc::unbounded_channel();
-        self.live.lock().unwrap().insert(run.id.clone(), Live { ctl, project: p.id.clone(), mission: m.id.clone(), task: t.id.clone(), harness });
+        self.live.lock().unwrap().insert(
+            run.id.clone(),
+            Live { ctl, project: m.project.clone(), mission: m.id.clone(), task: t.id.clone(), harness, reach: t.reach.clone() },
+        );
         let (me, p, m) = (self.clone(), p.clone(), m.clone());
         tokio::spawn(async move {
             let end = match me.run_task(&p, &m, &t, &role, &run, rx).await {
@@ -788,26 +792,30 @@ impl Engine {
         Ok(())
     }
 
-    pub fn mission_repo(&self, p: &Project) -> Repo {
-        Repo { root: PathBuf::from(&p.path), skip: p.links.clone() }
+    pub fn repo(&self, p: &Project) -> Repo {
+        match p.kind {
+            Kind::Git => Repo { root: PathBuf::from(&p.path), skip: p.links.clone(), folder: None },
+            _ => Repo { root: self.paths.folders().join(&p.id), skip: vec![], folder: Some(PathBuf::from(&p.path)) },
+        }
     }
 
     /// Merge what the user committed since the mission began, if that goes without conflict.
     /// Conflicts are left for the end of the mission, where a task of their own resolves them.
     async fn take_base(&self, p: &Project, m: &Mission, repo: &Repo, wt: &Path) -> Result<()> {
-        let base = repo.head(&format!("refs/heads/{}", p.base_branch)).await?;
+        let base = repo.base(&p.base_branch).await?;
         if !repo.is_ancestor(&base, &repo.wt_head(wt).await?).await?
             && repo.merge_into(wt, &base, &format!("Merge {} into the mission", p.base_branch), false).await?.is_empty()
         {
             // Reviews compare with this, and must not show the user's own commits.
-            self.db.update::<Mission>(&m.id, |m| m.base_commit = base)?;
+            self.update_part(&m.id, &p.id, |part| part.base_commit = base)?;
         }
         Ok(())
     }
 
     async fn run_task(self: &Arc<Self>, p: &Project, m: &Mission, t: &Task, role: &Role, run: &Run, rx: mpsc::UnboundedReceiver<Ctl>) -> Result<End> {
-        let repo = self.mission_repo(p);
-        let mission_wt = PathBuf::from(&m.worktree);
+        let repo = self.repo(p);
+        let part = m.part(&p.id).context("this mission does not work in that project")?;
+        let mission_wt = PathBuf::from(&part.worktree);
         let wt = self.paths.worktrees().join(format!("{}-{}", slug(&p.name), t.id));
         let mut conflicts = false;
         let mut fresh = false;
@@ -831,7 +839,7 @@ impl Engine {
                     repo.reset(&wt, &head).await?;
                 }
             } else {
-                let branch = format!("{}--{}", m.branch, slug(&t.key));
+                let branch = format!("{}--{}", part.branch, slug(&t.key));
                 repo.add_worktree(&wt, &branch, &head).await?;
                 if !t.merge_rev.is_empty() {
                     repo.merge_into(&wt, &t.merge_rev, "Merge the base branch", true).await?;
@@ -857,12 +865,22 @@ impl Engine {
             }
         }
         let m = &self.db.get::<Mission>(&m.id)?; // its base may have moved just now
-        let tasks = self.db.list::<Task>(&p.id, &m.id)?;
+        let tasks = self.db.list::<Task>(&m.project, &m.id)?;
         let by_key: HashMap<&str, &Task> = tasks.iter().map(|t| (t.key.as_str(), t)).collect();
-        let range = t.gate.then(|| (m.base_commit.clone(), "HEAD".to_string()));
-        let prompt = prompts::task(&prompts::TaskPrompt {
+        let part = m.part(&p.id).context("this mission does not work in that project")?;
+        let range = t.gate.then(|| (part.base_commit.clone(), "HEAD".to_string()));
+        let mut others = vec![];
+        for o in m.parts.iter().filter(|o| o.project != p.id) {
+            let op = self.project(&o.project)?;
+            others.push((op, o.clone()));
+        }
+        let mut prompt = prompts::task(&prompts::TaskPrompt {
             mission: m,
             task: t,
+            place: p,
+            others: &others,
+            left_out: &repo.left_out(),
+            broken_before: &part.broken_before,
             deps: t.depends_on.iter().filter_map(|k| by_key.get(k.as_str()).copied()).collect(),
             review_range: range,
             previous_review: (t.gate && t.rounds > 0).then(|| t.report.as_ref().map(|r| prompts::findings("You", r))).flatten(),
@@ -870,7 +888,27 @@ impl Engine {
             doubts: if t.gate { authors(t, &by_key).iter().map(|a| a.doubts.as_str()).collect() } else { String::new() },
             conflicts,
             submodules: wt.join(".gitmodules").exists(),
+            beside: tasks.iter().filter(|o| o.id != t.id && matches!(o.status, TaskStatus::Running)).collect(),
         });
+        if let Some(news) = self.news_for(&t.id) {
+            prompt.push_str(&format!("\n{news}\n"));
+        }
+        let about = About { project: &t.place, role: &role.name, cli: &run.harness };
+        let said = self
+            .fire(
+                "task.before",
+                &about,
+                None,
+                json!({"mission":{"id":m.id,"title":m.title},"task":{"key":t.key,"title":t.title,"brief":t.brief},"run":run.id}),
+            )
+            .await;
+        if let Some(why) = said.refused {
+            self.block(t, &format!("a hook of the user refused to start it: {why}"), &format!("Một việc tự động bạn đặt không cho bắt đầu: {why}"))?;
+            return Ok(End::Stopped);
+        }
+        for text in &said.text {
+            prompt.push_str(&format!("\n{text}\n"));
+        }
         let notes = context::load(&repo, &repo.wt_head(&mission_wt).await?).await.unwrap_or_default();
         self.db.update::<Task>(&t.id, |t| {
             if !t.gate {
@@ -879,17 +917,21 @@ impl Engine {
         })?;
 
         let token = self.grant(Scope::Worker { task: t.id.clone(), run: run.id.clone() });
-        let (spec, _) = blocking(|| {
-            self.spec(p, role, run, &wt, t.access, &token, prompt, |skills| {
-                prompts::worker_system(role, &self.app_context(), &notes, skills, self.sandboxed)
-            })
-        })?;
+        let mut reveal: Vec<PathBuf> = others.iter().flat_map(|(op, o)| [PathBuf::from(&o.worktree), self.repo(op).root.join(".git")]).collect();
+        reveal.extend(t.reach.iter().map(|r| r.path.clone().into()));
+        let write = t.reach.iter().filter(|r| r.write && t.access == Access::Write).map(|r| r.path.clone().into()).collect();
+        let ask = Ask { p, role, run, cwd: &wt, access: t.access, token: &token, prompt, task: &t.id, reveal, write };
+        let spec = blocking(|| self.spec(ask, |skills| prompts::worker_system(role, &self.app_context(), &notes, skills, self.strength.writes)));
+        let spec = spec.inspect_err(|_| self.revoke(&token))?;
         let me = self.clone();
-        let run_id = run.id.clone();
+        let (run_id, tid) = (run.id.clone(), t.id.clone());
         let mut nudges = 0;
         let next: harness::NextTurn = Box::new(move |_| {
             if me.reported(&run_id) {
                 return None;
+            }
+            if let Some(news) = me.news_for(&tid) {
+                return Some(news);
             }
             nudges += 1;
             (nudges <= 2).then(|| prompts::NUDGE.to_string())
@@ -905,222 +947,6 @@ impl Engine {
 
     pub fn app_context(&self) -> String {
         std::fs::read_to_string(self.paths.app_context()).unwrap_or_default()
-    }
-
-    /// Everything a CLI needs to run as this role: environment, tools, limits.
-    #[allow(clippy::too_many_arguments)]
-    pub fn spec(
-        &self,
-        p: &Project,
-        role: &Role,
-        run: &Run,
-        cwd: &Path,
-        access: Access,
-        token: &str,
-        prompt: String,
-        system: impl FnOnce(&[(String, String, String)]) -> String,
-    ) -> Result<(Spec, PathBuf)> {
-        let cfg = &self.cfg.harness[&run.harness];
-        let dir = self.paths.runs().join(&run.id);
-        let tmp = dir.join("tmp");
-        std::fs::create_dir_all(&tmp)?;
-        let mut skills = vec![];
-        let plugin = dir.join("role-kit");
-        for name in &role.skills {
-            let Some(src) = self.roles.skill_dir(name, Some(cwd)) else { continue };
-            let dst = plugin.join("skills").join(name);
-            copy_dir(&src, &dst)?;
-            let text = std::fs::read_to_string(dst.join("SKILL.md"))?;
-            let desc = text.lines().find_map(|l| l.strip_prefix("description:")).unwrap_or("").trim().to_string();
-            skills.push((name.clone(), desc, dst.join("SKILL.md").to_string_lossy().into_owned()));
-        }
-        let mut mcp = vec![Mcp::Http {
-            name: "rolica".into(),
-            url: format!("{}/mcp", self.base_url),
-            headers: vec![("Authorization".into(), format!("Bearer {token}"))],
-        }];
-        let defs = self.roles.mcps()?;
-        for m in &role.mcps {
-            mcp.push(defs.get(m).with_context(|| format!("MCP server {m} is not defined in mcps.toml"))?.resolve(m)?);
-        }
-        let system = system(&skills);
-        let claude = cfg.protocol == Protocol::Claude;
-        let plugin_dir = (claude && !skills.is_empty()).then(|| plugin.clone());
-        let mut args = cfg.args.clone();
-        if claude {
-            std::fs::create_dir_all(plugin.join(".claude-plugin"))?;
-            std::fs::write(
-                plugin.join(".claude-plugin/plugin.json"),
-                r#"{"name":"role-kit","version":"1.0.0","description":"Skills for this role"}"#,
-            )?;
-            crate::config::write_private(&dir.join("mcp.json"), harness::claude::mcp_json(&mcp).to_string().as_bytes())?;
-            crate::config::write_private(&dir.join("system.md"), system.as_bytes())?;
-            args.extend(harness::claude::args(
-                &run.model,
-                access,
-                &dir.join("mcp.json"),
-                &mcp,
-                plugin_dir.as_deref(),
-                &dir.join("system.md"),
-                (!run.session.is_empty()).then_some(run.session.as_str()),
-            ));
-        }
-        let mut policy = self.policy(p, cwd, access != Access::Read);
-        policy.reveal.push(dir.clone());
-        policy.write.push(tmp.clone());
-        for (name, h) in &self.cfg.harness {
-            for d in &h.state_dirs {
-                let d = self.at_home(d);
-                if name == &run.harness {
-                    std::fs::create_dir_all(&d)?;
-                    policy.write.push(d);
-                } else if !cfg.state_dirs.iter().any(|o| self.at_home(o) == d) {
-                    policy.hidden.push(d);
-                }
-            }
-        }
-        if claude {
-            policy.write.push(self.paths.home.join(".claude.json"));
-        }
-        Ok((
-            Spec {
-                protocol: cfg.protocol,
-                program: cfg.command.clone(),
-                args,
-                cwd: cwd.into(),
-                env: self.env_for(&run.harness, &tmp, &run.id),
-                system,
-                prompt,
-                model: run.model.clone(),
-                access,
-                mcp,
-                resume: (!run.session.is_empty()).then(|| run.session.clone()),
-                policy,
-                run_dir: dir.clone(),
-                idle: Duration::from_secs(self.cfg.idle_timeout_minutes * 60),
-                total: Duration::from_secs(self.cfg.run_timeout_minutes * 60),
-            },
-            dir,
-        ))
-    }
-
-    fn at_home(&self, p: &str) -> PathBuf {
-        // `join` keeps an absolute path as it is.
-        self.paths.home.join(p)
-    }
-
-    fn policy(&self, p: &Project, cwd: &Path, writable: bool) -> Policy {
-        let root = PathBuf::from(&p.path);
-        let mut pol = Policy { required: !self.cfg.allow_unsandboxed, ..Default::default() };
-        pol.hidden = self.cfg.hidden_paths.iter().map(|h| self.at_home(h)).collect();
-        // Untracked files in the user's checkout (.env and the like) stay private;
-        // agents see committed files through their own worktree.
-        pol.hidden.extend([self.paths.data.clone(), self.paths.config.clone(), root.clone()]);
-        pol.reveal = vec![root.join(".git"), cwd.into()];
-        pol.reveal.extend(p.links.iter().map(|l| root.join(l)));
-        pol.write = self.cfg.cache_dirs.iter().map(|c| self.at_home(c)).collect();
-        if writable {
-            pol.write.push(cwd.into());
-        }
-        pol
-    }
-
-    fn env(&self, tmp: &Path, tag: &str) -> Vec<(String, String)> {
-        let mut env: BTreeMap<String, String> = std::env::vars()
-            .filter(|(k, _)| matches!(k.as_str(), "CLAUDE_CONFIG_DIR" | "CODEX_HOME") || self.cfg.pass_env.contains(k) || !is_secret_env(k))
-            .collect();
-        let t = tmp.to_string_lossy().into_owned();
-        for k in ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"] {
-            env.insert(k.into(), t.clone());
-        }
-        env.insert("TMPPREFIX".into(), format!("{t}/zsh")); // where zsh keeps here-documents
-        env.insert(harness::TAG.into(), tag.into());
-        for k in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-            env.remove(k);
-        }
-        env.insert("GIT_CEILING_DIRECTORIES".into(), self.paths.worktrees().to_string_lossy().into_owned());
-        for (k, v) in [
-            ("GIT_OPTIONAL_LOCKS", "0"),
-            ("GIT_TERMINAL_PROMPT", "0"),
-            ("NO_COLOR", "1"),
-            ("TERM", "dumb"),
-            ("DISABLE_AUTOUPDATER", "1"),
-            ("ENABLE_TOOL_SEARCH", "false"),
-        ] {
-            env.insert(k.into(), v.into());
-        }
-        env.into_iter().collect()
-    }
-
-    /// The CLIs must be able to refresh their own login, so their folders stay
-    /// writable. Settings in there steer future sessions; changes are reported.
-    fn cli_settings(&self) -> BTreeMap<PathBuf, String> {
-        fn walk(p: &Path, depth: u8, out: &mut BTreeMap<PathBuf, String>) {
-            let Ok(m) = p.metadata() else { return };
-            if m.is_dir() && depth < 4 {
-                for e in std::fs::read_dir(p).into_iter().flatten().flatten().take(500) {
-                    walk(&e.path(), depth + 1, out);
-                }
-            } else if m.is_file() && m.len() < 2_000_000 {
-                use sha2::{Digest, Sha256};
-                let mut text = std::fs::read(p).unwrap_or_default();
-                // Codex notes every folder it opened in here; that is not a setting.
-                if p.ends_with(".codex/config.toml")
-                    && let Ok(mut t) = toml::from_str::<toml::Table>(&String::from_utf8_lossy(&text))
-                {
-                    t.remove("projects");
-                    text = t.to_string().into_bytes();
-                }
-                // OpenCode adds a "$schema" line, and a file with nothing else, by itself.
-                if p.parent().is_some_and(|d| d.ends_with(".config/opencode"))
-                    && let Ok(Value::Object(mut o)) = serde_json::from_slice::<Value>(&text)
-                {
-                    o.remove("$schema");
-                    text = if o.is_empty() { vec![] } else { Value::Object(o).to_string().into_bytes() };
-                }
-                // Claude Code keeps its state in here too; only the servers it starts matter.
-                if p.ends_with(".claude.json")
-                    && let Ok(v) = serde_json::from_slice::<Value>(&text)
-                {
-                    let local: BTreeMap<&String, &Value> = v["projects"]
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .map(|(k, p)| (k, &p["mcpServers"]))
-                        .filter(|(_, m)| m.as_object().is_some_and(|m| !m.is_empty()))
-                        .collect();
-                    text = json!([v["mcpServers"], local]).to_string().into_bytes();
-                }
-                if !text.is_empty() {
-                    out.insert(p.into(), hex::encode(Sha256::digest(&text)));
-                }
-            }
-        }
-        let mut out = BTreeMap::new();
-        for f in [
-            ".claude.json",
-            ".claude/settings.json",
-            ".claude/settings.local.json",
-            ".claude/CLAUDE.md",
-            ".claude/hooks",
-            ".claude/agents",
-            ".claude/commands",
-            ".claude/skills",
-            ".claude/plugins/installed_plugins.json",
-            ".codex/config.toml",
-            ".codex/AGENTS.md",
-            ".config/opencode/opencode.json",
-            ".config/opencode/opencode.jsonc",
-            ".config/opencode/config.json",
-            ".gemini/settings.json",
-            ".gemini/GEMINI.md",
-            ".gemini/config",
-            ".gemini/antigravity-cli/settings.json",
-            ".copilot/mcp-config.json",
-        ] {
-            walk(&self.at_home(f), 0, &mut out);
-        }
-        out
     }
 
     pub fn activity(&self, run: &str, text: &str) {
@@ -1176,7 +1002,7 @@ impl Engine {
                 "system",
                 "notice",
                 &format!(
-                    "Cấu hình CLI của bạn thay đổi trong lúc agent {} chạy: {}. Nếu không phải bạn sửa, hãy kiểm tra lại.",
+                    "Cấu hình trợ lý AI của bạn thay đổi trong lúc {} đang làm: {}. Nếu không phải bạn sửa, hãy kiểm tra lại.",
                     run.role,
                     touched.join(", ")
                 ),
@@ -1237,10 +1063,15 @@ impl Engine {
                 self.db.update_soon::<Run>(id, |r| r.usage = u)?;
             }
             Event::Quota(w) if !w.is_empty() => {
-                self.db.update_soon::<HarnessState>(name, |h| h.windows = w)?;
+                self.db.update_soon::<HarnessState>(name, |h| (h.windows, h.measured) = (w, Some(now())))?;
             }
             Event::Quota(_) => {}
+            Event::Models(m) => self.learn_models(name, m)?,
+            Event::Model(m) => {
+                self.db.update::<Run>(id, |r| r.used_model = m)?;
+            }
             Event::Notice(t) => self.db.log(id, "notice", &t, Value::Null)?,
+            Event::Again(t) => self.db.log(id, "prompt", &t, json!({"again":true}))?,
         }
         Ok(())
     }
@@ -1269,7 +1100,10 @@ impl Engine {
         }
         match end {
             _ if r.reported => {}
-            End::Limited { until, detail } => self.mark_harness(&r.harness, "limited", detail, *until)?,
+            End::Limited { until, detail } => {
+                self.mark_harness(&r.harness, "limited", detail, *until)?;
+                self.announce("quota", &r.project, json!({"cli":r.harness,"until":until,"detail":detail}));
+            }
             End::Login(d) => self.mark_harness(&r.harness, "login", d, None)?,
             _ => {}
         }
@@ -1299,11 +1133,15 @@ impl Engine {
                     return Ok(());
                 }
                 self.say(
-                    &p.id,
+                    &m.project,
                     &m.id,
                     "system",
                     "notice",
-                    &format!("{} hết hạn mức hoặc hết phiên. \"{}\" được chuyển cho agent khác cùng vai trò.", run.harness, t.title),
+                    &format!(
+                        "{} hết lượt hoặc cần đăng nhập lại. \"{}\" được chuyển cho người khác cùng vai trò.",
+                        setup::title(&run.harness),
+                        t.title
+                    ),
                     Value::Null,
                 )
             }
@@ -1332,7 +1170,7 @@ impl Engine {
     async fn handoff(&self, p: &Project, t: &Task, run: &Run, why: &str) -> String {
         let mut s = format!("Reason it stopped: {}\n", clip(why, 600));
         if t.access == Access::Write
-            && let Ok(files) = self.mission_repo(p).changed_files(Path::new(&t.worktree)).await
+            && let Ok(files) = self.repo(p).changed_files(Path::new(&t.worktree)).await
         {
             s.push_str(&if files.is_empty() {
                 "It had not changed any files.\n".into()
@@ -1354,12 +1192,12 @@ impl Engine {
         s
     }
 
-    fn is(&self, task: &str, status: TaskStatus) -> bool {
+    pub fn is(&self, task: &str, status: TaskStatus) -> bool {
         self.db.find::<Task>(task).is_ok_and(|t| t.is_some_and(|t| t.status == status))
     }
 
     /// Change a task, unless it was cancelled in the meantime: that decision stands.
-    fn unless_cancelled(&self, id: &str, f: impl FnOnce(&mut Task)) -> Result<Option<Task>> {
+    pub fn unless_cancelled(&self, id: &str, f: impl FnOnce(&mut Task)) -> Result<Option<Task>> {
         let mut done = false;
         let t = self.db.update::<Task>(id, |t| {
             if t.status != TaskStatus::Cancelled {
@@ -1376,7 +1214,7 @@ impl Engine {
             if t.attempts < self.cfg.max_attempts {
                 t.status = TaskStatus::Pending;
                 t.not_before = Some(now() + SignedDuration::from_secs(10 * 3i64.pow(t.attempts.min(5))));
-                t.waiting = format!("thử lại sau lỗi: {}", clip(why.lines().next().unwrap_or(""), 200));
+                t.waiting = format!("sẽ tự làm lại, vì {}", plain::run(why));
             }
         })?
         else {
@@ -1384,28 +1222,34 @@ impl Engine {
         };
         tracing::warn!("task {} ({}) attempt {} failed: {}", t.key, t.id, t.attempts, clip(why, 600));
         if t.attempts >= self.cfg.max_attempts {
-            self.block(&t, &format!("failed {} times; last error: {}", t.attempts, clip(why, 1200)))?;
+            self.block(
+                &t,
+                &format!("failed {} times; last error: {}", t.attempts, clip(why, 1200)),
+                &format!("Đã thử {} lần chưa được, vì {}.", t.attempts, plain::run(why)),
+            )?;
         }
         self.poke();
         Ok(())
     }
 
-    /// Hand a task to the leader.
-    pub fn block(&self, t: &Task, why: &str) -> Result<()> {
+    /// Hand a task to the leader, who is told `why`; the user reads `said`.
+    pub fn block(&self, t: &Task, why: &str, said: &str) -> Result<()> {
         let blocked = self.unless_cancelled(&t.id, |t| {
             t.status = TaskStatus::Blocked;
-            t.waiting = clip(why, 600);
+            t.waiting = clip(said, 600);
+            t.reason = clip(why, 1200);
         })?;
         if blocked.is_none() {
             return Ok(());
         }
+        self.announce("task.blocked", &t.project, json!({"mission":t.mission,"key":t.key,"title":t.title,"reason":clip(why, 2000)}));
         self.tell_leader(&t.project, &t.mission, format!("Task `{}` (\"{}\", role {}, mission_id {}) is blocked: {why}\nLook at it with read_task, then use retry_task with new guidance, add_tasks, or cancel_task.", t.key, t.title, t.role, t.mission))
     }
 
     async fn task_reported(self: &Arc<Self>, p: &Project, m: &Mission, t: Task, role: &Role, run: &Run) -> Result<()> {
         let report = t.report.clone().context("report missing")?;
         if report.status == ReportStatus::Blocked {
-            return self.block(&t, &report.summary);
+            return self.block(&t, &report.summary, &report.summary);
         }
         if t.gate {
             return self.gate_reported(m, t, report, run);
@@ -1431,8 +1275,8 @@ impl Engine {
         self.task_done(&t.id, "")
     }
 
-    fn task_done(&self, id: &str, commit: &str) -> Result<()> {
-        self.db.update::<Task>(id, |t| {
+    pub fn task_done(&self, id: &str, commit: &str) -> Result<()> {
+        let t = self.db.update::<Task>(id, |t| {
             // Work that has landed is done, even if it was cancelled at the last moment.
             if t.status == TaskStatus::Cancelled && commit.is_empty() {
                 return;
@@ -1451,18 +1295,28 @@ impl Engine {
                 t.commit = commit.into();
             }
         })?;
+        self.announce(
+            "task.done",
+            &t.project,
+            json!({"mission":t.mission,"key":t.key,"title":t.title,"role":t.role,"summary":t.report.as_ref().map(|r| clip(&r.summary, 2000))}),
+        );
         self.poke();
         Ok(())
     }
 
     /// Send work back with something concrete to fix, or to the leader when that keeps happening.
-    fn rework(&self, t: &Task, feedback: String, limit: u32) -> Result<()> {
+    pub fn rework(&self, t: &Task, feedback: String, limit: u32) -> Result<()> {
         if t.rounds + 1 > limit {
-            return self.block(t, &format!("still not right after {} rounds. Latest problem:\n{}", t.rounds, clip(&feedback, 3000)));
+            return self.block(
+                t,
+                &format!("still not right after {} rounds. Latest problem:\n{}", t.rounds, clip(&feedback, 3000)),
+                &format!("Đã sửa {} lần mà vẫn chưa đạt.", t.rounds),
+            );
         }
         self.unless_cancelled(&t.id, |t| {
             t.rounds += 1;
             t.status = TaskStatus::Pending;
+            t.lessons.push(clip(&feedback, 1500));
             t.feedback = vec![feedback];
             t.committed = false; // conflicts to resolve may be waiting in the files
             t.handoff.clear();
@@ -1496,10 +1350,18 @@ impl Engine {
             return self.task_done(&t.id, "");
         }
         if t.rounds + 1 > self.cfg.max_review_rounds {
-            return self.block(&t, &format!("still asks for changes after {} rounds:\n{}", t.rounds, prompts::findings(&t.title, &r)));
+            return self.block(
+                &t,
+                &format!("still asks for changes after {} rounds:\n{}", t.rounds, prompts::findings(&t.title, &r)),
+                &format!("Đã sửa {} lần mà người kiểm tra vẫn chưa đồng ý.", t.rounds),
+            );
         }
         if authors.is_empty() {
-            return self.block(&t, &format!("asks for changes but no task before it writes code:\n{}", prompts::findings(&t.title, &r)));
+            return self.block(
+                &t,
+                &format!("asks for changes but no task before it writes code:\n{}", prompts::findings(&t.title, &r)),
+                "Người kiểm tra muốn sửa, nhưng chưa có ai được giao phần cần sửa.",
+            );
         }
         let named: Vec<String> = r.findings.iter().filter(|f| !f.file.is_empty()).map(|f| f.file.clone()).collect();
         let hit: Vec<&&Task> = authors.iter().filter(|a| !named.is_empty() && !a.files.is_empty() && overlap(&a.files, &named)).collect();
@@ -1508,6 +1370,7 @@ impl Engine {
         for a in &targets {
             self.db.update::<Task>(&a.id, |a| {
                 a.feedback.push(text.clone());
+                a.lessons.push(clip(&text, 1500));
                 if matches!(a.status, TaskStatus::Done) {
                     a.status = TaskStatus::Pending;
                     a.handoff.clear();
@@ -1534,165 +1397,6 @@ impl Engine {
         Ok(())
     }
 
-    // ---- integration --------------------------------------------------------
-
-    async fn integrate(self: &Arc<Self>, p: &Project, m: &Mission, t: &Task, role: &Role, run: &Run) -> Result<()> {
-        let repo = self.mission_repo(p);
-        let wt = PathBuf::from(&t.worktree);
-        let mission_wt = PathBuf::from(&m.worktree);
-        let lock = self.repo_lock(&p.id);
-        let rounds = self.cfg.max_review_rounds;
-
-        repo.unnest(&wt).await?;
-        if !role.paths.is_empty() {
-            let out: Vec<String> = repo.changed_files(&wt).await?.into_iter().filter(|f| !role.paths.iter().any(|a| under(f, a))).collect();
-            if !out.is_empty() {
-                repo.restore(&wt, &out).await?;
-                self.db.log(&run.id, "notice", &format!("Bỏ các thay đổi ngoài phạm vi của vai trò: {}", out.join(", ")), Value::Null)?;
-            }
-        }
-        let marked = repo.conflict_markers(&wt).await?;
-        let changed = repo.changed_files(&wt).await?;
-        if marked.iter().any(|f| changed.contains(f)) {
-            return self.rework(t, format!("Conflict markers are still in: {}", marked.join(", ")), rounds);
-        }
-        if let Some(problem) = blocking(|| risky(&wt, &changed)) {
-            return self.rework(t, problem, rounds);
-        }
-        if role.name == "context-keeper" {
-            if context::size(&wt) > 60_000 {
-                return self.rework(t, "The project context is over 60 KB. Condense it to what a newcomer needs.".into(), rounds);
-            }
-            let base = repo.wt_head(&mission_wt).await?;
-            // A note it was asked to check and left alone still holds, so it counts as checked too.
-            let stale =
-                context::load(&repo, &base).await?.into_iter().filter(|n| !n.stale.is_empty()).map(|n| format!("{}/{}", context::DIR, n.file));
-            let checked: HashSet<String> =
-                changed.iter().filter(|f| f.starts_with(context::DIR) && f.ends_with(".md")).cloned().chain(stale).collect();
-            let real = wt.canonicalize()?;
-            for f in &checked {
-                // The engine is not confined, so it must not follow links an agent made, in any part of the path.
-                if !wt.join(f).canonicalize().is_ok_and(|p| p == real.join(f) && p.is_file()) {
-                    continue;
-                }
-                if let Ok(s) = std::fs::read_to_string(wt.join(f)) {
-                    std::fs::write(wt.join(f), context::stamp(&s, &base))?;
-                }
-            }
-        }
-        let summary = t.report.as_ref().map(|r| clip(r.summary.trim(), 1500)).unwrap_or_default();
-        let msg = format!("{}\n\n{}\n\nRolica-Mission: {}\nRolica-Role: {} ({})\n", t.title, summary, m.title, t.role, run.harness);
-        repo.commit_all(&wt, &msg).await?;
-        self.db.update::<Task>(&t.id, |t| t.committed = true)?;
-
-        let landing = self.landing.lock().unwrap().entry(p.id.clone()).or_default().clone();
-        for n in 0..6 {
-            // Two quick tries; after that the task waits for a turn in which nothing else lands.
-            let _turn = if n >= 2 { Some(landing.write().await) } else { None };
-            // Bring in what others merged, then test exactly what would land.
-            let (head, mine) = {
-                let _g = lock.lock().await;
-                let head = repo.wt_head(&mission_wt).await?;
-                if !repo.is_ancestor(&head, &repo.wt_head(&wt).await?).await? {
-                    let files = repo.merge_into(&wt, &head, "Merge concurrent work", true).await?;
-                    if !files.is_empty() {
-                        return self.rework(t, format!("Your work conflicts with work merged in the meantime, in: {}", files.join(", ")), rounds);
-                    }
-                }
-                (head, repo.wt_head(&wt).await?)
-            };
-            if mine == head {
-                return self.task_done(&t.id, ""); // nothing to change is a valid result
-            }
-            // Judged by all that would land, not only by what this round touched.
-            let only_notes = repo.files_between(&head, &mine).await?.iter().all(|f| f.starts_with(".rolica/"));
-            if !only_notes && !p.checks.is_empty() {
-                self.db.update::<Task>(&t.id, |t| t.waiting = "đang chạy kiểm tra của dự án".into())?;
-                let mut doubts = String::new();
-                let wanted = || self.is(&t.id, TaskStatus::Integrating);
-                for c in &p.checks {
-                    let bad = match self.shell_all(p, &wt, std::slice::from_ref(c), &run.id, wanted).await?.pop() {
-                        Some(r) if !r.ok => r,
-                        _ => continue,
-                    };
-                    // Is it this work that breaks the check, or was it broken all along?
-                    let known = self.db.get::<Mission>(&m.id)?;
-                    if known.old_failures.get(c).is_some_and(|old| checks::compare(old, &bad.failures) == Change::Same) {
-                        continue;
-                    }
-                    if self.db.get::<Task>(&t.id)?.status != TaskStatus::Integrating {
-                        return Ok(());
-                    }
-                    repo.look_at(&wt, &head).await?;
-                    let before = self.shell_all(p, &wt, std::slice::from_ref(c), &run.id, wanted).await;
-                    repo.back_on(&wt, &t.branch).await?;
-                    if !wanted() {
-                        return Ok(());
-                    }
-                    let before = before?.pop().context("the check did not run")?;
-                    if before.ok {
-                        return self.rework(t, format!("The project check `{c}` fails with your change:\n```\n{}\n```", bad.output), rounds);
-                    }
-                    self.broken_before(p, m, &before)?;
-                    let old: Vec<u32> = before.failures.keys().copied().collect();
-                    match checks::compare(&old, &bad.failures) {
-                        Change::Same => {}
-                        Change::Worse(new) => {
-                            let text = format!(
-                                "The project check `{c}` was failing before, but your change adds failures:\n```\n{}\n```\nFix these; the older failures are not yours. The end of the output:\n```\n{}\n```",
-                                clip(&new.join("\n"), 3000),
-                                bad.output
-                            );
-                            return self.rework(t, text, rounds);
-                        }
-                        Change::Unclear(new) => doubts.push_str(&if new.is_empty() {
-                            format!("- `{c}` fails before and after this work, but its output names no failures that could be compared.\n")
-                        } else {
-                            format!(
-                                "- `{c}` fails before and after this work, but not in the same way. New in its output:\n```\n{}\n```\n",
-                                clip(&new.join("\n"), 2000)
-                            )
-                        }),
-                    }
-                }
-                self.db.update::<Task>(&t.id, |t| t.doubts = doubts)?;
-            }
-            repo.reset(&wt, &mine).await?;
-            let _others = if n >= 2 { None } else { Some(landing.read().await) };
-            let _g = lock.lock().await;
-            if self.db.get::<Task>(&t.id)?.status != TaskStatus::Integrating {
-                return Ok(());
-            }
-            if repo.wt_head(&mission_wt).await? != head {
-                continue;
-            }
-            let files = repo.merge_into(&mission_wt, &mine, &format!("Merge: {}", t.title), false).await?;
-            ensure!(files.is_empty(), "unexpected conflict in {}", files.join(", "));
-            return self.task_done(&t.id, &mine);
-        }
-        bail!("other work kept landing first; trying again")
-    }
-
-    /// A check that fails without the team's work says nothing about that work. Remember it and tell the user once.
-    fn broken_before(&self, p: &Project, m: &Mission, bad: &CheckResult) -> Result<()> {
-        let mut new = false;
-        self.db.update::<Mission>(&m.id, |m| {
-            new = !m.broken_before.contains(&bad.command);
-            if new {
-                m.broken_before.push(bad.command.clone());
-                m.old_failures.insert(bad.command.clone(), bad.failures.keys().copied().collect());
-            }
-        })?;
-        if new {
-            let text = format!(
-                "Lệnh kiểm tra `{}` đã thất bại từ trước khi đội sửa gì. Đội vẫn làm tiếp và không tính lỗi cũ cho từng việc. Lỗi mới vẫn bị trả lại; chỗ nào không rõ cũ hay mới thì agent kiểm tra xem xét.",
-                bad.command
-            );
-            self.say(&p.id, &m.id, "system", "notice", &text, Value::Null)?;
-        }
-        Ok(())
-    }
-
     /// Run project commands under the same limits as the agents, for as long as somebody `wants` the result.
     /// Whoever cancels also ends them at once, but may come just before one starts.
     pub async fn shell_all(&self, p: &Project, wt: &Path, cmds: &[String], tag: &str, wants: impl Fn() -> bool) -> Result<Vec<CheckResult>> {
@@ -1700,7 +1404,7 @@ impl Engine {
         let dir = self.paths.runs().join(&mark);
         let tmp = dir.join("tmp");
         std::fs::create_dir_all(&tmp)?;
-        let mut policy = self.policy(p, wt, true);
+        let mut policy = self.policy(p, wt, true, &mark);
         policy.write.push(tmp.clone());
         policy.hidden.extend(self.cfg.harness.values().flat_map(|h| h.state_dirs.iter().map(|d| self.at_home(d))));
         let mut out = vec![];
@@ -1709,8 +1413,9 @@ impl Engine {
                 break;
             }
             let t0 = Instant::now();
-            let mut c = sandbox::command(&policy, &dir.join("policy.json"), "sh")?;
-            c.args(["-c", &format!("exec 2>&1; {cmd}")])
+            let (sh, args) = os::shell(cmd);
+            let mut c = sandbox::command(&policy, &dir.join("policy.json"), sh)?;
+            c.args(args)
                 .current_dir(wt)
                 .env_clear()
                 .envs(self.env(&tmp, &mark))
@@ -1718,8 +1423,8 @@ impl Engine {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
-                .process_group(0)
                 .kill_on_drop(true);
+            os::own_group(&mut c);
             let mut child = c.spawn()?;
             let pid = child.id().unwrap_or(0);
             let mut heard = checks::Output::new(&mark);
@@ -1741,10 +1446,19 @@ impl Engine {
                     false
                 }
             };
-            harness::signal_group(pid, libc::SIGKILL);
-            blocking(|| harness::kill_tagged(&mark));
+            os::end_group(pid, true);
+            blocking(|| os::kill_tagged(&mark));
             let (output, failures) = heard.finish();
-            out.push(CheckResult { command: cmd.clone(), ok, output, failures, new: vec![], unclear: false, seconds: t0.elapsed().as_secs_f64() });
+            out.push(CheckResult {
+                project: p.id.clone(),
+                command: cmd.clone(),
+                ok,
+                output,
+                failures,
+                new: vec![],
+                unclear: false,
+                seconds: t0.elapsed().as_secs_f64(),
+            });
             if !ok {
                 break;
             }
@@ -1756,7 +1470,7 @@ impl Engine {
     /// End the project commands of runs whose result no longer matters.
     pub fn kill_checks(&self, f: impl Fn(&Live) -> bool) {
         let tags: Vec<String> = self.live.lock().unwrap().iter().filter(|(_, l)| f(l)).map(|(id, _)| format!("{id}-sh-")).collect();
-        tokio::task::spawn_blocking(move || tags.iter().for_each(|t| harness::kill_tagged(t)));
+        tokio::task::spawn_blocking(move || tags.iter().for_each(|t| os::kill_tagged(t)));
     }
 
     pub fn stop_runs(&self, f: impl Fn(&Live) -> bool) {
@@ -1765,22 +1479,45 @@ impl Engine {
         }
     }
 
-    pub async fn drop_worktrees(&self, p: &Project, m: &Mission, keep_mission_branch: bool) -> Result<()> {
-        let repo = self.mission_repo(p);
-        let lock = self.repo_lock(&p.id);
-        let _g = lock.lock().await;
-        for t in self.db.list::<Task>(&p.id, &m.id)? {
-            if !t.worktree.is_empty() {
+    /// Remove the copies a mission worked in. Of the projects in `keep` its branch stays.
+    pub async fn drop_worktrees(&self, m: &Mission, keep: &[String]) -> Result<()> {
+        let tasks = self.db.list::<Task>(&m.project, &m.id)?;
+        for part in &m.parts {
+            let Ok(p) = self.project(&part.project) else { continue };
+            let repo = self.repo(&p);
+            let lock = self.repo_lock(&p.id);
+            let _g = lock.lock().await;
+            for t in tasks.iter().filter(|t| t.place == p.id && !t.worktree.is_empty()) {
                 repo.remove_worktree(Path::new(&t.worktree)).await?;
                 repo.delete_branch(&t.branch).await;
             }
+            repo.remove_worktree(Path::new(&part.worktree)).await?;
+            if !keep.contains(&p.id) {
+                repo.delete_branch(&part.branch).await;
+            }
         }
-        repo.remove_worktree(Path::new(&m.worktree)).await?;
-        if !keep_mission_branch {
-            repo.delete_branch(&m.branch).await;
-        }
+        let _ = std::fs::remove_dir_all(self.shared(&m.id));
         Ok(())
     }
+
+    pub fn update_part(&self, mission: &str, project: &str, f: impl FnOnce(&mut Part)) -> Result<Mission> {
+        self.db.update::<Mission>(mission, |m| {
+            if let Some(p) = m.parts.iter_mut().find(|p| p.project == project) {
+                f(p);
+            }
+        })
+    }
+
+    /// Whether a CLI is known to have this model, or does not say what it has.
+    fn offers(&self, harness: &str, model: &str) -> bool {
+        self.db.find::<HarnessState>(harness).ok().flatten().is_none_or(|h| h.models.is_empty() || h.models.iter().any(|m| m == model))
+    }
+}
+
+/// Whether one of two folders lies in the other.
+pub fn nested(a: &str, b: &str) -> bool {
+    let (a, b) = (Path::new(a), Path::new(b));
+    a.starts_with(b) || b.starts_with(a)
 }
 
 /// The nearest tasks before `t` that write code.
@@ -1802,56 +1539,6 @@ pub fn authors<'a>(t: &Task, by_key: &HashMap<&str, &'a Task>) -> Vec<&'a Task> 
     out
 }
 
-/// Whether a link at `file` (relative to the repository) points out of the repository.
-fn leaves(file: &str, target: &Path) -> bool {
-    use std::path::Component;
-    let mut depth = Path::new(file).components().count() as i64 - 1;
-    for c in target.components() {
-        match c {
-            Component::ParentDir => depth -= 1,
-            Component::Normal(_) => depth += 1,
-            Component::CurDir => {}
-            _ => return true,
-        }
-        if depth < 0 {
-            return true;
-        }
-    }
-    false
-}
-
-/// Whether `file` is `area` or lies in it.
-fn under(file: &str, area: &str) -> bool {
-    file.strip_prefix(area.trim_end_matches('/')).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-/// Things that should never be committed by an agent.
-fn risky(wt: &Path, files: &[String]) -> Option<String> {
-    static KEYS: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
-        regex::bytes::Regex::new(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bghp_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{60,}|\bsk-ant-[A-Za-z0-9_-]{40,}|\bAKIA[0-9A-Z]{16}\b|\bxox[bp]-[A-Za-z0-9-]{20,}").unwrap()
-    });
-    for f in files {
-        let p = wt.join(f);
-        let Ok(meta) = p.symlink_metadata() else { continue };
-        if meta.is_symlink() {
-            if std::fs::read_link(&p).is_ok_and(|l| leaves(f, &l)) {
-                return Some(format!("`{f}` is a symlink that points outside the repository. Remove it or point it at a file inside."));
-            }
-            continue;
-        }
-        if meta.len() > 20_000_000 {
-            return Some(format!(
-                "`{f}` is {} MB. Build output and large data do not belong in the repository; remove it or add it to .gitignore.",
-                meta.len() / 1_000_000
-            ));
-        }
-        if std::fs::read(&p).is_ok_and(|b| KEYS.is_match(&b)) {
-            return Some(format!("`{f}` contains what looks like a real credential. Remove it."));
-        }
-    }
-    None
-}
-
 fn link(p: &Project, wt: &Path) -> Result<()> {
     for l in &p.links {
         let (src, dst) = (Path::new(&p.path).join(l), wt.join(l));
@@ -1859,68 +1546,14 @@ fn link(p: &Project, wt: &Path) -> Result<()> {
             if let Some(d) = dst.parent() {
                 std::fs::create_dir_all(d)?;
             }
-            std::os::unix::fs::symlink(src, dst)?;
+            os::link_dir(&src, &dst)?;
         }
     }
     Ok(())
-}
-
-fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for e in std::fs::read_dir(src)? {
-        let e = e?;
-        let to = dst.join(e.file_name());
-        let ft = e.file_type()?;
-        if ft.is_dir() {
-            copy_dir(&e.path(), &to)?;
-        } else if ft.is_file() {
-            std::fs::copy(e.path(), to)?;
-        }
-    }
-    Ok(())
-}
-
-/// Kernel start time of a process, to tell it from a later one with the same id.
-pub fn process_start(pid: u32) -> Option<u64> {
-    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    s.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// Version of a CLI, or None when it is missing. Editors install stand-ins that
 /// exist but only print where to get the real thing, so the output must look right.
-pub async fn version(cmd: &str) -> Option<String> {
-    let mut c = tokio::process::Command::new(cmd);
-    c.arg("--version").stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let o = tokio::time::timeout(Duration::from_secs(20), c.output()).await.ok()?.ok()?;
-    if !o.status.success() {
-        return None;
-    }
-    static V: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\d+\.\d+(\.\d+)?\S*").unwrap());
-    V.find(&String::from_utf8_lossy(&o.stdout)).map(|m| m.as_str().trim_end_matches('.').to_string())
-}
-
-async fn agy_usage(cmd: &str) -> Option<Vec<QuotaWindow>> {
-    let mut c = tokio::process::Command::new(cmd);
-    c.arg("usage").stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let o = tokio::time::timeout(Duration::from_secs(30), c.output()).await.ok()?.ok()?;
-    let w = parse_agy_usage(&String::from_utf8_lossy(&o.stdout));
-    (!w.is_empty()).then_some(w)
-}
-fn parse_agy_usage(s: &str) -> Vec<QuotaWindow> {
-    s.lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split('\t').collect();
-            let left: f64 = f.get(2)?.trim().trim_end_matches('%').parse().ok()?;
-            let name = match f[1].to_lowercase() {
-                n if n.contains("week") => "seven_day",
-                n if n.contains("five") => "five_hour",
-                _ => return None,
-            };
-            Some(QuotaWindow { name: name.into(), used_percent: 100.0 - left, resets: f.get(3).and_then(|t| t.trim().parse().ok()) })
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1936,45 +1569,5 @@ mod tests {
     fn slugs() {
         assert_eq!(slug("Thêm đăng nhập!"), "th-m-ng-nh-p");
         assert_eq!(slug("***"), "work");
-    }
-    #[test]
-    fn credentials_do_not_reach_agents() {
-        for k in ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "GH_TOKEN", "CLAUDE_CODE_SESSION_ID", "MY_SECRET", "SSH_AUTH_SOCK", "ROLICA_HOME"] {
-            assert!(is_secret_env(k), "{k}");
-        }
-        for k in ["PATH", "HOME", "LANG", "JAVA_HOME"] {
-            assert!(!is_secret_env(k), "{k}");
-        }
-    }
-    #[test]
-    fn agy_usage_lines() {
-        let w = parse_agy_usage(
-            "Gemini Models\tWeekly Limit Remaining\t56%\t2026-12-27T07:19:37Z\nGemini Models\tFive Hour Limit Remaining\t100%\t2026-12-22T19:59:24Z\n",
-        );
-        assert_eq!(w.len(), 2);
-        assert_eq!(w[0].used_percent, 44.0);
-        assert!(w[0].resets.is_some());
-    }
-    #[test]
-    fn links_out_of_the_repository() {
-        for (f, t) in [("a", "/etc/passwd"), ("a", "../x"), ("d/a", "../../x"), ("d/a", "../b/../../x")] {
-            assert!(leaves(f, Path::new(t)), "{f} -> {t}");
-        }
-        for (f, t) in [("a", "b"), ("d/a", "../b"), ("d/e/a", "./../../b/c")] {
-            assert!(!leaves(f, Path::new(t)), "{f} -> {t}");
-        }
-    }
-    #[test]
-    fn areas() {
-        assert!(under("docs/a.md", "docs/") && under("docs/a.md", "docs") && under("README.md", "README.md"));
-        assert!(!under("docs.rs", "docs") && !under("docs2/a", "docs/"));
-    }
-    #[test]
-    fn risky_files() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("k"), format!("x ghp_{} y", "a".repeat(36))).unwrap();
-        std::fs::write(d.path().join("ok"), "ghp_short").unwrap();
-        assert!(risky(d.path(), &["ok".into()]).is_none());
-        assert!(risky(d.path(), &["k".into()]).is_some());
     }
 }

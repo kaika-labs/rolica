@@ -1,19 +1,28 @@
 <script>
   import { untrack } from 'svelte'
+  import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
-  import { H, W, along, layout } from './layout.js'
-  import { TASK, count, harness, missionState, span } from './lib.js'
+  import { END, ENDH, H, W, along, layout } from './layout.js'
+  import { TASK, missionState, plain, span } from './lib.js'
+  import { look } from './look.svelte.js'
   import { store } from './store.svelte.js'
 
-  let { mission } = $props()
+  /** `inset`: how much of the bottom is covered. */
+  let { mission, inset = 0 } = $props()
 
   let tasks = $derived(store.tasks(mission.id))
   let shape = $derived(tasks.map((t) => `${t.id}:${t.key}:${t.depends_on.join(',')}`).join('|'))
 
+  let box = $state({ w: 0, h: 0 })
   let graph = $derived.by(() => {
     shape
-    return layout(untrack(() => tasks))
+    const all = untrack(() => tasks)
+    // Whichever way the cards come out larger.
+    const [across, down] = [layout(all), layout(all, true)]
+    const room = (g) => Math.min(box.w / (g.width + 56), box.h / (g.height + 56))
+    return box.w && room(down) > room(across) * 1.1 ? down : across
   })
+  const centre = (e) => [e.x + END / 2, e.y + ENDH / 2]
 
   const settled = (t) => t && ['done', 'cancelled'].includes(t.status)
   function edgeState(e) {
@@ -27,26 +36,26 @@
   }
 
   // ---- view: fits by itself until the user moves it -------------------------
-  let box = $state({ w: 0, h: 0 })
   let user = $state(null)
   /** Where to look when not everything fits: the open task, else the work in progress. */
   let focus = $derived.by(() => {
     const sel = graph.pos.get(store.view.task)
     if (sel) return [sel.x + W / 2, sel.y + H / 2]
     const hot = tasks.filter((t) => ['running', 'integrating', 'blocked'].includes(t.status)).map((t) => graph.pos.get(t.id)).filter(Boolean)
-    if (!hot.length) return mission.review_commit ? [graph.width, graph.mid] : mission.approved_version ? [graph.width / 2, graph.mid] : [0, graph.mid]
+    if (!hot.length) return mission.review ? centre(graph.end) : mission.approved_version ? [graph.width / 2, graph.height / 2] : centre(graph.start)
     const mean = (k) => hot.reduce((n, p) => n + p[k], 0) / hot.length
     return [mean('x') + W / 2, mean('y') + H / 2]
   })
   let fit = $derived.by(() => {
     if (!box.w) return { x: 0, y: 0, k: 1 }
     const pad = 28
-    const w = store.view.task ? Math.max(300, box.w - Math.min(620, box.w)) : box.w
+    const h = Math.max(200, box.h - inset)
+    const w = store.view.task ? Math.max(300, box.w - Math.min(640, box.w)) : box.w
     // While agents work their cards must be readable; a finished graph is better seen whole.
-    const least = store.view.task || tasks.some((t) => ['running', 'integrating', 'blocked'].includes(t.status)) ? 0.6 : 0.4
-    const k = Math.min(1.08, Math.max(least, Math.min((w - 2 * pad) / graph.width, (box.h - 2 * pad) / graph.height)))
+    const least = store.view.task || tasks.some((t) => ['running', 'integrating', 'blocked'].includes(t.status)) ? 0.72 : 0.5
+    const k = Math.min(1.08, Math.max(least, Math.min((w - 2 * pad) / graph.width, (h - 2 * pad) / graph.height)))
     const place = (size, view, f) => (size * k + 2 * pad <= view ? (view - size * k) / 2 : Math.min(pad, Math.max(view - size * k - pad, view / 2 - f * k)))
-    return { k, x: place(graph.width, w, focus[0]), y: place(graph.height, box.h, focus[1]) }
+    return { k, x: place(graph.width, w, focus[0]), y: place(graph.height, h, focus[1]) }
   })
   let cam = $derived(user ?? fit)
   // Glide only after the first frame is in place; opening a mission should not fly in from a corner.
@@ -89,6 +98,15 @@
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches
   let live = $derived(graph.edges.filter((e) => edgeState(e) === 'live'))
   let next = 0
+  /** The team's colours in the theme of the moment, as numbers for the canvas. */
+  const dark = matchMedia('(prefers-color-scheme: dark)')
+  let night = $state(dark.matches)
+  $effect(() => {
+    const f = () => (night = dark.matches)
+    dark.addEventListener('change', f)
+    return () => dark.removeEventListener('change', f)
+  })
+  let ink = $derived((look.theme === 'auto' ? night : look.theme === 'dark') ? { run: '79,211,195', ok: '123,207,150', bad: '255,138,120' } : { run: '10,130,118', ok: '29,124,69', bad: '191,51,36' })
 
   function paint(now) {
     frame = 0
@@ -102,7 +120,7 @@
     c.setTransform(1, 0, 0, 1, 0, 0)
     c.clearRect(0, 0, canvas.width, canvas.height)
     if (live.length && now > next) {
-      for (const e of live) dots.push({ p: e.parts, at: now + Math.random() * 500, ms: 1200 + 500 * e.parts.length + Math.random() * 500, color: '85,208,194', r: 2 })
+      for (const e of live) dots.push({ p: e.parts, at: now + Math.random() * 500, ms: 1200 + 500 * e.parts.length + Math.random() * 500, color: ink.run, r: 2.4 })
       // The more lines, the sparser each: the picture stays calm and cheap.
       next = now + Math.max(620, live.length * 90)
     }
@@ -159,8 +177,8 @@
       for (const t of tasks) {
         const o = before.get(t.id)
         if (!o) continue
-        if (o.status !== 'done' && t.status === 'done') burst(graph.edges.filter((e) => e.from === t.id), '127,202,148')
-        if (t.gate && t.rounds > o.rounds) burst(graph.edges.filter((e) => e.to === t.id), '244,124,107', true)
+        if (o.status !== 'done' && t.status === 'done') burst(graph.edges.filter((e) => e.from === t.id), ink.ok)
+        if (t.gate && t.rounds > o.rounds) burst(graph.edges.filter((e) => e.to === t.id), ink.bad, true)
       }
     })
     before = seen
@@ -174,13 +192,19 @@
   const run = (t) => store.runs(t.id).at(-1)
   function line(t, r) {
     if (t.status === 'running') return r?.activity || 'bắt đầu'
-    if (t.status === 'integrating') return t.waiting || 'gộp vào nhiệm vụ'
-    if (t.status === 'done') return t.report?.summary?.replace(/[*#`]/g, '') || 'Xong'
     if (t.waiting) return t.waiting
+    if (t.status === 'integrating') return 'ghép vào kết quả chung'
+    if (t.status === 'done') return plain(t.report?.summary) || 'Xong'
     if (t.feedback.length) return 'làm lại theo góp ý'
     const left = t.depends_on.filter((k) => !settled(tasks.find((x) => x.key === k)))
-    return mission.approved_version && left.length ? `sau ${left.length} việc khác` : t.brief.replace(/[*#`]/g, '')
+    return mission.approved_version && left.length ? `chờ ${left.length} việc khác` : plain(t.brief)
   }
+  /** What a member has just said to another, shown for a moment over its card. */
+  let says = $derived.by(() => {
+    const out = new Map()
+    for (const n of Object.values(store.note)) if (n.mission === mission.id && store.now - new Date(n.at) < 9000) out.set(n.from, n)
+    return out
+  })
   let ms = $derived(missionState(mission))
   let leading = $derived(store.leaderRun(mission.project))
 </script>
@@ -194,103 +218,91 @@
       {/each}
     </svg>
 
-    <div class="end" class:on={leading} style:transform="translate(0,{graph.mid - 24}px)">
-      <span class="ico" style:color="var(--you)"><Icon name="leader" /></span>
-      <span class="cut"><b>Leader</b><small class="cut">{leading ? leading.activity || 'đang nghĩ' : 'điều phối'}</small></span>
+    <div class="end" class:busy={leading} style:transform="translate({graph.start.x}px,{graph.start.y}px)">
+      <Avatar role="leader" size={34} busy={!!leading} />
+      <span class="cut"><b>Trưởng nhóm</b><small class="cut">{leading ? leading.activity || 'đang nghĩ' : 'điều phối'}</small></span>
     </div>
 
     {#each tasks as t (t.id)}
       {@const p = graph.pos.get(t.id)}
       {@const r = run(t)}
-      {@const h = harness(r?.harness)}
+      {@const said = says.get(t.key)}
       {#if p}
-        <button class="node {t.status}" class:sel={store.view.task === t.id} class:off={!seen(p)} style:transform="translate({p.x}px,{p.y}px)" onclick={() => (store.view.task = store.view.task === t.id ? '' : t.id)}>
+        <button class="node {t.status}" class:sel={store.view.task === t.id} class:off={!seen(p) || mission.paused} style:transform="translate({p.x}px,{p.y}px)" onclick={() => (store.view.task = store.view.task === t.id ? '' : t.id)}>
           <span class="glow"></span>
           <span class="card">
-            <span class="top">
-              <span class="ico"><Icon name={t.role} size={15} /></span>
-              <span class="role cut">{store.role(t.role)?.title ?? t.role}</span>
-              {#if r}
-                <span class="cli" style:--c={h.color} title={h.name}>{h.mark}</span>
-              {/if}
-            </span>
-            <span class="title cut">{t.title}</span>
-            <span class="line cut">{line(t, r)}</span>
-            <span class="foot num">
-              <span style:color={TASK[t.status].color}>{TASK[t.status].text}</span>
-              {#if t.gate && t.report?.verdict && t.status === 'done'}<span style:color="var(--ok)">đạt</span>{/if}
-              {#if t.rounds}<span title="Số lần phải làm lại">lần {t.rounds + 1}</span>{/if}
-              <span class="grow"></span>
-              {#if r}
-                <span>{span((r.ended ? new Date(r.ended) : store.now) - new Date(r.started))}</span>
-                {#if r.usage.output_tokens}<span>{count(r.usage.input_tokens + r.usage.output_tokens)}</span>{/if}
-              {/if}
+            <Avatar role={t.role} size={38} cli={r?.harness ?? t.cli} />
+            <span class="txt">
+              <span class="title">{t.title}</span>
+              <span class="line cut">{line(t, r)}</span>
+              <span class="foot num">
+                <b style:color={TASK[t.status].color}>{t.gate && t.report?.verdict === 'pass' && t.status === 'done' ? 'Đạt' : TASK[t.status].text}</b>
+                {#if t.rounds}<span title="Số lần phải làm lại">lần {t.rounds + 1}</span>{/if}
+                <span class="role cut">{store.role(t.role)?.title ?? t.role}</span>
+                {#if r}<span>{span((r.ended ? new Date(r.ended) : store.now) - new Date(r.started))}</span>{/if}
+              </span>
             </span>
           </span>
+          {#if said}<span class="bubble">{said.text}</span>{/if}
         </button>
       {/if}
     {/each}
 
-    <button class="end" class:on={mission.status === 'in_review' && !mission.changes_requested} disabled={!mission.review_commit} style:transform="translate({graph.right}px,{graph.mid - 24}px)" onclick={() => (store.view.review = mission.id)}>
-      <span class="ico" style:color={ms.color}><Icon name={mission.status === 'merged' ? 'merge' : 'you'} /></span>
-      <span class="cut"><b>{mission.status === 'merged' ? 'Đã merge' : 'Bạn review'}</b><small class="cut">{store.project[mission.project]?.base_branch}</small></span>
+    <button class="end" class:on={ms.yours && mission.status === 'in_review'} disabled={!mission.review} style:transform="translate({graph.end.x}px,{graph.end.y}px)" onclick={() => (store.view.review = mission.id)}>
+      <span class="ico" style:color={ms.color}><Icon name={mission.status === 'merged' ? 'check' : 'you'} size={22} /></span>
+      <span class="cut"><b>{mission.status === 'merged' ? 'Đã nhận' : 'Bạn xem'}</b><small class="cut">kết quả</small></span>
     </button>
   </div>
   <canvas bind:this={canvas}></canvas>
   {#if user}
-    <button class="btn quiet refit" onclick={() => (user = null)}><Icon name="fit" size={14} />Vừa khung</button>
+    <button class="btn small refit" onclick={() => (user = null)}><Icon name="fit" size={16} />Vừa khung</button>
   {/if}
 </div>
 
 <style>
-  .flow { position: relative; overflow: hidden; height: 100%; touch-action: none; cursor: grab; background: radial-gradient(circle at 1px 1px, #1e2124 1px, transparent 1.5px) 0 0 / 26px 26px; }
+  .flow { position: relative; overflow: hidden; height: 100%; touch-action: none; cursor: grab; background: radial-gradient(circle at 1px 1px, var(--line) 1px, transparent 1.6px) 0 0 / 26px 26px; }
   .flow:active { cursor: grabbing; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-  .stage { position: absolute; transform-origin: 0 0; will-change: transform; }
+  .stage { position: absolute; transform-origin: 0 0; will-change: transform; font-size: 15px; }
   .stage.glide { transition: transform 0.6s var(--ease); }
   svg { position: absolute; overflow: visible; }
-  path { fill: none; stroke: var(--line2); stroke-width: 1.5; transition: stroke 0.5s; }
-  path.idle { stroke: var(--line); stroke-dasharray: 3 5; }
-  path.live { stroke: rgb(85 208 194 / 0.45); }
-  path.done { stroke: rgb(127 202 148 / 0.4); }
+  path { fill: none; stroke: color-mix(in srgb, var(--dim) 55%, transparent); stroke-width: 1.8; transition: stroke 0.5s; }
+  path.idle { stroke-dasharray: 3 6; opacity: 0.8; }
+  path.live { stroke: color-mix(in srgb, var(--run) 50%, transparent); }
+  path.done { stroke: color-mix(in srgb, var(--ok) 50%, transparent); }
 
-  .node { position: absolute; width: 236px; height: 92px; border-radius: 12px; transition: transform 0.6s var(--ease), opacity 0.4s; animation: enter 0.5s var(--ease) backwards; }
+  .node { position: absolute; width: 288px; height: 112px; border-radius: 16px; transition: transform 0.6s var(--ease), opacity 0.4s; animation: enter 0.5s var(--ease) backwards; }
   @keyframes enter { from { opacity: 0; scale: 0.92; } }
-  .card { position: absolute; inset: 1px; border-radius: 11px; background: var(--panel); padding: 9px 12px 8px; display: grid; grid-template-rows: 18px 20px 1fr auto; box-shadow: 0 6px 20px rgb(0 0 0 / 0.28); transition: background 0.2s; }
+  .card { position: absolute; inset: 1.5px; border: 0; border-radius: 14.5px; padding: 12px 14px 10px; display: flex; gap: 13px; box-shadow: 0 6px 20px var(--shade); transition: background 0.2s; }
   .node:hover .card { background: var(--raise); }
-  .glow { position: absolute; inset: 0; border-radius: 12px; overflow: hidden; background: var(--line2); transition: background 0.4s; }
+  .glow { position: absolute; inset: 0; border-radius: 16px; overflow: hidden; background: var(--line2); transition: background 0.4s; }
   .pending .glow { background: var(--line); }
-  .done .glow { background: rgb(127 202 148 / 0.42); }
+  .done .glow { background: color-mix(in srgb, var(--ok) 50%, var(--line)); }
   .blocked .glow { background: var(--bad); }
   .sel .glow { background: var(--you); }
   /* Rotating a layer is done by the compositor, so many running nodes stay cheap. */
   .running .glow::before, .integrating .glow::before {
-    content: ''; position: absolute; left: 50%; top: 50%; width: 260px; height: 260px; margin: -130px;
-    background: conic-gradient(transparent 0 55%, var(--run) 88%, #d6fff9 97%, transparent);
+    content: ''; position: absolute; left: 50%; top: 50%; width: 320px; height: 320px; margin: -160px;
+    background: conic-gradient(transparent 0 50%, var(--run) 88%, color-mix(in srgb, var(--run) 40%, white) 97%, transparent);
     animation: turn 2.6s linear infinite;
   }
   .off .glow::before { display: none; }
   @keyframes turn { to { transform: rotate(1turn); } }
-  .pending .card { background: #131416; }
   .cancelled { opacity: 0.45; }
-  .top, .foot { display: flex; align-items: center; gap: 7px; }
-  .ico { color: var(--dim); display: grid; }
-  .running .ico, .integrating .ico { color: var(--run); }
-  .done .ico { color: var(--ok); }
-  .blocked .ico { color: var(--bad); }
-  .role { font-size: 11.5px; color: var(--dim); flex: 1; }
-  .cli { width: 17px; height: 17px; border-radius: 5px; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: var(--c); background: color-mix(in srgb, var(--c) 16%, transparent); }
-  .title { font-weight: 600; font-size: 13.5px; }
-  .line { font-size: 11.5px; color: var(--soft); }
-  .foot { font-size: 11px; color: var(--dim); }
-  .grow { flex: 1; }
+  .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .title { font-weight: 600; font-size: 15px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .line { font-size: 13px; color: var(--soft); margin-top: 2px; }
+  .foot { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--dim); margin-top: auto; white-space: nowrap; }
+  .foot b { font-weight: 600; }
+  .role { flex: 1; }
+  .bubble { position: absolute; left: 20px; right: 20px; bottom: calc(100% + 8px); padding: 7px 12px; border-radius: 12px 12px 12px 3px; background: var(--text); color: var(--bg); font-size: 13px; line-height: 1.4; max-height: 62px; overflow: hidden; animation: pop 0.35s var(--ease); z-index: 2; }
+  @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(0.9); } }
 
-  .end { position: absolute; width: 138px; height: 48px; border-radius: 24px; border: 1px solid var(--line2); background: var(--panel); display: flex; align-items: center; gap: 9px; padding: 0 15px; transition: transform 0.6s var(--ease), border-color 0.4s, box-shadow 0.4s; }
-  .end:disabled { opacity: 1; }
-  .end b { display: block; font-size: 12.5px; font-weight: 600; line-height: 1.25; }
-  .end small { display: block; font-size: 11px; color: var(--dim); line-height: 1.3; }
-  .end.on { border-color: var(--you); }
-  button.end.on { animation: call 1.8s ease-out infinite; }
-  @keyframes call { from { box-shadow: 0 0 0 0 rgb(255 180 84 / 0.4); } to { box-shadow: 0 0 0 13px rgb(255 180 84 / 0); } }
-  .refit { position: absolute; right: 12px; bottom: 10px; }
+  .end { position: absolute; width: 168px; height: 56px; border-radius: 28px; border: 1.5px solid var(--line2); background: var(--panel); display: flex; align-items: center; gap: 12px; padding: 0 14px; transition: transform 0.6s var(--ease), border-color 0.4s; }
+  .end b { display: block; font-size: 14px; font-weight: 600; line-height: 1.3; }
+  .end small { display: block; font-size: 12.5px; color: var(--dim); line-height: 1.3; }
+  .end.busy { border-color: var(--run); }
+  .end.on { border-color: var(--you); background: var(--you-soft); animation: call 1.8s ease-out infinite; }
+  @keyframes call { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--you) 45%, transparent); } to { box-shadow: 0 0 0 14px transparent; } }
+  .refit { position: absolute; right: 1rem; bottom: 0.9rem; }
 </style>

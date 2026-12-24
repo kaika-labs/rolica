@@ -1,0 +1,41 @@
+# What Rolica suggests first: servers and skills published by the makers of the service itself.
+[[pick]]
+name = "Trình duyệt web (Playwright)"
+about = "Cho đội mở trang web, bấm nút, điền biểu mẫu và chụp màn hình. Browser automation."
+source = "npm:@playwright/mcp --headless --isolated"
+what = "mcp"
+[[pick]]
+name = "Đọc trang web (Fetch)"
+about = "Lấy nội dung một trang web dưới dạng chữ dễ đọc. Read web pages."
+source = "pypi:mcp-server-fetch"
+what = "mcp"
+[[pick]]
+name = "Đọc Word, Excel, PDF (MarkItDown)"
+about = "Đổi tệp Word, Excel, PowerPoint, PDF, ảnh và âm thanh thành chữ. Convert documents to Markdown."
+source = "pypi:markitdown-mcp"
+what = "mcp"
+[[pick]]
+name = "Tài liệu thư viện lập trình (Context7)"
+about = "Tra tài liệu mới nhất của các thư viện lập trình. Up-to-date library docs."
+source = "https://mcp.context7.com/mcp"
+what = "mcp"
+[[pick]]
+name = "GitHub"
+about = "Đọc và quản lý kho mã, issue và pull request trên GitHub. Repositories, issues, pull requests."
+source = '{"github":{"url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer ${GITHUB_TOKEN}"},"needs":{"GITHUB_TOKEN":"Khoá truy cập GitHub (tạo tại github.com/settings/tokens)"},"description":"Đọc và quản lý kho mã, issue và pull request trên GitHub."}}'
+what = "mcp"
+[[pick]]
+name = "Notion"
+about = "Đọc và viết trang Notion của bạn. Notes, documents, wiki."
+source = "https://mcp.notion.com/mcp"
+what = "mcp"
+[[pick]]
+name = "Linear"
+about = "Xem và cập nhật công việc trong Linear. Issues and projects."
+source = "https://mcp.linear.app/mcp"
+what = "mcp"
+[[pick]]
+name = "Bộ kỹ năng tài liệu (Word, Excel, PowerPoint, PDF)"
+about = "Tạo và sửa tệp Word, Excel, PowerPoint và PDF đúng định dạng. Documents: docx, xlsx, pptx, pdf."
+source = "anthropics/skills"
+what = "skill"

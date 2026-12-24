@@ -8,4 +8,4 @@ for t in npm cargo git; do
 done
 (cd ui && npm ci --no-audit --no-fund && npm run build)
 cargo build --release --locked
-./target/release/rolica install
+./target/release/rolica install # as a command and in the list of applications

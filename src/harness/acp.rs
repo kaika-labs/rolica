@@ -1,16 +1,13 @@
 //! Agent Client Protocol: Antigravity, OpenCode, GitHub Copilot and any other ACP agent.
 use super::*;
+use crate::hooks::Use;
 use anyhow::bail;
 use serde_json::json;
+use std::collections::{HashMap, HashSet};
 
 fn mcp_list(mcp: &[Mcp]) -> Value {
     let pairs = |v: &[(String, String)]| v.iter().map(|(n, v)| json!({"name":n,"value":v})).collect::<Vec<_>>();
-    mcp.iter()
-        .map(|m| match m {
-            Mcp::Http { name, url, headers } => json!({"type":"http","name":name,"url":url,"headers":pairs(headers)}),
-            Mcp::Stdio { name, command, args, env } => json!({"name":name,"command":command,"args":args,"env":pairs(env)}),
-        })
-        .collect()
+    mcp.iter().map(|m| json!({"type":"http","name":m.name,"url":m.url,"headers":pairs(&m.headers)})).collect()
 }
 
 /// Tools that change files. A role without write access is refused these here,
@@ -69,6 +66,9 @@ struct Turn<'a> {
     usage: Usage,
     /// Replayed history of a resumed session is not news.
     quiet: bool,
+    /// Tools that were announced before it was clear what they would do.
+    vague: HashMap<String, Value>,
+    copilot: bool,
 }
 
 pub(super) async fn drive(
@@ -88,6 +88,8 @@ pub(super) async fn drive(
         thought: String::new(),
         usage: Usage::default(),
         quiet: false,
+        vague: HashMap::new(),
+        copilot: false,
     };
     macro_rules! call {
         ($m:expr, $p:expr) => {
@@ -118,6 +120,7 @@ pub(super) async fn drive(
             }
         }
     };
+    t.copilot = init["agentInfo"]["name"] == "Copilot";
     let native_system = init["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == json!(true);
     let meta = if native_system { json!({"antigravity":{"systemPrompt":{"append":spec.system}}}) } else { json!({}) };
     let servers = mcp_list(&spec.mcp);
@@ -141,7 +144,7 @@ pub(super) async fn drive(
             match r {
                 Ok(v) => session = Some((old.clone(), v)),
                 Err(e) => {
-                    let _ = ev.send(Event::Notice(format!("could not resume the earlier session: {e}")));
+                    let _ = ev.send(Event::Notice(format!("không nối lại được phiên trước, bắt đầu phiên mới: {e}")));
                 }
             }
         }
@@ -164,17 +167,30 @@ pub(super) async fn drive(
         && let Some(m) = info["modes"]["availableModes"].as_array().into_iter().flatten().find(|m| wanted.contains(&m["id"].as_str().unwrap_or("")))
         && let Err(e) = call!("session/set_mode", json!({"sessionId":sid,"modeId":m["id"]}))
     {
-        let _ = ev.send(Event::Notice(format!("could not set the mode: {e}")));
+        let _ = ev.send(Event::Notice(format!("không đặt được chế độ: {e}")));
     }
+    let _ = ev.send(Event::Models(models(&info)));
+    let mut model = current_model(&info);
     if !spec.model.is_empty() {
-        let opt = info["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "model" || o["id"] == "model");
-        let r = match opt {
+        let r = match choice(&info) {
             Some(o) => call!("session/set_config_option", json!({"sessionId":sid,"configId":o["id"],"value":spec.model})),
             None => call!("session/set_model", json!({"sessionId":sid,"modelId":spec.model})),
         };
-        if let Err(e) = r {
-            let _ = ev.send(Event::Notice(format!("model {} was refused, using the default: {e}", spec.model)));
+        match r {
+            Ok(_) => model = spec.model.clone(),
+            Err(e) => {
+                let _ = ev.send(Event::Notice(format!("không dùng được model {}, chuyển sang model mặc định: {e}", spec.model)));
+            }
         }
+    }
+    let _ = ev.send(Event::Model(model));
+
+    if !spec.effort.is_empty()
+        && let Some(o) = info["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "thought_level")
+        && o["options"].to_string().contains(&format!("\"{}\"", spec.effort))
+        && let Err(e) = call!("session/set_config_option", json!({"sessionId":sid,"configId":o["id"],"value":spec.effort}))
+    {
+        let _ = ev.send(Event::Notice(format!("không đặt được mức suy nghĩ: {e}")));
     }
 
     let mut prompt = if native_system || resumed { spec.prompt.clone() } else { format!("{}\n\n---\n\n{}", spec.system, spec.prompt) };
@@ -191,7 +207,7 @@ pub(super) async fn drive(
             "cancelled" => return Ok(End::Stopped),
             "refusal" => return Ok(End::Failed("the model declined the request".into())),
             other => {
-                let _ = ev.send(Event::Notice(format!("the turn ended early: {other}")));
+                let _ = ev.send(Event::Notice(format!("lượt này kết thúc sớm: {other}")));
             }
         }
         // Some agents report a spent quota as an ordinary message.
@@ -204,7 +220,10 @@ pub(super) async fn drive(
         }
         let follow = if t.queue.is_empty() { next(&t.last) } else { Some(std::mem::take(&mut t.queue).join("\n\n")) };
         match follow {
-            Some(s) => prompt = s,
+            Some(s) => {
+                let _ = ev.send(Event::Again(s.clone()));
+                prompt = s
+            }
             None => return Ok(End::Done(t.last)),
         }
     }
@@ -231,10 +250,22 @@ impl Turn<'_> {
                 if m.get("id").is_some() {
                     let reply = match name {
                         "session/request_permission" => {
-                            let allow = may(self.spec.access, &m["params"]);
+                            let mut allow = may(self.spec.access, &m["params"]);
+                            let mut why = String::new();
+                            if let (true, Some(g)) = (allow, &self.spec.guard)
+                                && let Some(no) =
+                                    g(Use::asked(&m["params"]["toolCall"]), m["params"]["toolCall"]["toolCallId"].as_str().unwrap_or("").into()).await
+                            {
+                                (allow, why) = (false, format!(": {no}"));
+                            }
                             if !allow {
-                                let _ =
-                                    self.ev.send(Event::Notice(format!("refused: {}", m["params"]["toolCall"]["title"].as_str().unwrap_or("edit"))));
+                                let what = m["params"]["toolCall"]["title"].as_str().unwrap_or("edit");
+                                let _ = self.ev.send(Event::Notice(format!("đã chặn: {what}{why}")));
+                                if !why.is_empty() {
+                                    // The protocol has no room for a reason, so the agent hears it next.
+                                    self.queue
+                                        .push(format!("Rolica refused `{what}`{why}. Do the work another way, or report what you could not do."));
+                                }
                             }
                             json!({"jsonrpc":"2.0","id":m["id"],"result":answer(&m["params"], allow)})
                         }
@@ -269,7 +300,9 @@ impl Turn<'_> {
     fn update(&mut self, u: &Value) {
         match u["sessionUpdate"].as_str().unwrap_or("") {
             "agent_message_chunk" => {
-                if let Some(s) = u["content"]["text"].as_str() {
+                // Copilot tells some things about itself as if the agent said them.
+                let aside = |s: &&str| !(self.copilot && u["messageId"].is_null() && s.starts_with("Info: "));
+                if let Some(s) = u["content"]["text"].as_str().filter(aside) {
                     self.text.push_str(s);
                     let _ = self.ev.send(Event::Delta(s.into()));
                 }
@@ -279,16 +312,26 @@ impl Turn<'_> {
                 self.flush();
                 self.usage.tool_calls += 1;
                 let _ = self.ev.send(Event::Usage(self.usage.clone()));
-                let name = u["name"].as_str().or(u["kind"].as_str()).unwrap_or("tool").to_string();
-                let _ = self.ev.send(Event::Tool {
-                    id: u["toolCallId"].as_str().unwrap_or("").into(),
-                    title: clip(u["title"].as_str().unwrap_or(&name).lines().next().unwrap_or(""), 160),
-                    input: u["rawInput"].clone(),
-                    name,
-                });
+                // OpenCode names the tool first and says a moment later what for.
+                let says = u["rawInput"].as_object().is_some_and(|o| o.keys().any(|k| k != "cwd"));
+                if u["status"] == "pending" && !says {
+                    self.vague.insert(u["toolCallId"].as_str().unwrap_or("").into(), u.clone());
+                    return;
+                }
+                self.started(u);
                 self.finished(u);
             }
-            "tool_call_update" => self.finished(u),
+            "tool_call_update" => {
+                if u["status"] != "pending"
+                    && let Some(mut call) = self.vague.remove(u["toolCallId"].as_str().unwrap_or(""))
+                {
+                    for k in ["title", "kind", "rawInput", "locations"].into_iter().filter(|k| !u[*k].is_null()) {
+                        call[k] = u[k].clone();
+                    }
+                    self.started(&call);
+                }
+                self.finished(u);
+            }
             "usage_update" => {
                 let q = &u["_meta"]["antigravity"]["turnUsage"];
                 if q.is_object() {
@@ -305,10 +348,22 @@ impl Turn<'_> {
         }
     }
 
+    fn started(&self, u: &Value) {
+        let name = u["name"].as_str().or(u["kind"].as_str()).unwrap_or("tool").to_string();
+        let _ = self.ev.send(Event::Tool {
+            id: u["toolCallId"].as_str().unwrap_or("").into(),
+            title: Use::asked(u).plain(&self.spec.cwd),
+            input: u["rawInput"].clone(),
+            name,
+        });
+    }
+
     fn finished(&self, u: &Value) {
         let status = u["status"].as_str().unwrap_or("");
         if matches!(status, "completed" | "failed") {
-            let out = u["rawOutput"].as_str().map(String::from).unwrap_or_else(|| super::claude::flatten(&u["content"]));
+            let raw = &u["rawOutput"];
+            let own = [raw, &raw["content"], &raw["message"]].into_iter().find_map(Value::as_str).map(String::from);
+            let out = own.unwrap_or_else(|| super::claude::flatten(&u["content"]));
             let _ = self.ev.send(Event::ToolEnd {
                 id: u["toolCallId"].as_str().unwrap_or("").into(),
                 ok: status == "completed",
@@ -316,6 +371,28 @@ impl Turn<'_> {
             });
         }
     }
+}
+
+fn choice(info: &Value) -> Option<&Value> {
+    info["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "model" || o["id"] == "model")
+}
+
+/// The model a session starts with, if it says so.
+fn current_model(info: &Value) -> String {
+    let m = info["models"]["currentModelId"].as_str().or_else(|| choice(info)?["currentValue"].as_str());
+    m.unwrap_or_default().into()
+}
+
+/// The models a new session says it offers.
+pub fn models(info: &Value) -> Vec<String> {
+    let ids = |list: &Value, key: &str| -> Vec<String> {
+        list.as_array().into_iter().flatten().filter_map(|m| m[key].as_str()).map(String::from).collect()
+    };
+    let offers = ids(&info["models"]["availableModels"], "modelId");
+    let mut all = if offers.is_empty() { choice(info).map(|o| ids(&o["options"], "value")).unwrap_or_default() } else { offers };
+    let mut seen = HashSet::new();
+    all.retain(|m| seen.insert(m.clone()));
+    all
 }
 
 #[cfg(test)]

@@ -25,7 +25,7 @@
 </script>
 
 {#if file.binary}
-  <p class="dim pad">Tệp nhị phân.</p>
+  <p class="dim pad">Tệp này không phải dạng chữ nên không so sánh từng dòng được.</p>
 {:else if !file.hunks.length}
   <p class="dim pad">Không có thay đổi nội dung.</p>
 {:else}
@@ -56,18 +56,18 @@
 {/if}
 
 <style>
-  .diff { font: 12px/1.65 var(--mono); overflow-x: auto; padding-bottom: 4px; font-variant-ligatures: none; }
-  .at { color: var(--dim); padding: 3px 14px 3px 74px; font-size: 11px; background: var(--raise); white-space: pre; }
+  .diff { font: 0.82rem/1.7 var(--mono); overflow-x: auto; padding-bottom: 0.3rem; font-variant-ligatures: none; }
+  .at { color: var(--dim); padding: 0.2rem 0.9rem 0.2rem 4.6rem; font-size: 0.76rem; background: var(--raise); white-space: pre; }
   .l { display: flex; min-width: max-content; }
-  .n { width: 54px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); user-select: none; font: inherit; opacity: 0.75; }
-  button.n:hover { color: var(--you); opacity: 1; }
-  .m { width: 18px; flex: none; text-align: center; user-select: none; color: var(--dim); }
-  code { white-space: pre; tab-size: 4; padding-right: 16px; font-size: inherit; }
+  .n { width: 3.4rem; flex: none; text-align: right; padding-right: 0.65rem; color: var(--dim); user-select: none; font: inherit; }
+  button.n:hover { color: var(--you-text); text-decoration: underline; }
+  .m { width: 1.2rem; flex: none; text-align: center; user-select: none; color: var(--dim); }
+  code { white-space: pre; tab-size: 4; padding-right: 1rem; font-size: inherit; }
   .add { background: var(--add); }
   .add .m { color: var(--ok); }
   .del { background: var(--del); }
   .del .m { color: var(--bad); }
-  .c { position: sticky; left: 0; display: flex; gap: 8px; align-items: center; font: 13px/1.5 var(--sans); padding: 7px 14px 7px 74px; max-width: 760px; }
-  .c span { flex: 1; border: 1px solid rgb(255 180 84 / 0.45); border-radius: 8px; padding: 6px 11px; background: var(--panel); }
-  .pad { padding: 10px 14px; }
+  .c { position: sticky; left: 0; display: flex; gap: 0.5rem; align-items: center; font: 0.95rem/1.5 var(--sans); padding: 0.45rem 0.9rem 0.45rem 4.6rem; max-width: 50rem; }
+  .c span { flex: 1; border: 1px solid var(--you); border-radius: 0.6rem; padding: 0.4rem 0.75rem; background: var(--you-soft); }
+  .pad { padding: 0.7rem 0.9rem; }
 </style>

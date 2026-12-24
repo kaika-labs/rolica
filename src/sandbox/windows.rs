@@ -1,0 +1,354 @@
+//! A job object that holds the whole process tree, and a token that may write only where a
+//! folder names it. Reading is not limited: Windows offers no simple way to do that.
+use super::Policy;
+use crate::os::{job_name, wide};
+use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::c_void,
+    io::Error,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation},
+    Security::{
+        ACL,
+        Authorization::{
+            ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW,
+            TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+        },
+        CreateRestrictedToken, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, EqualSid, GetAce, GetTokenInformation, PSID, SID_AND_ATTRIBUTES,
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetTokenInformation, TOKEN_ALL_ACCESS, TOKEN_DEFAULT_DACL, TOKEN_GROUPS, TokenDefaultDacl, TokenGroups,
+        WRITE_RESTRICTED,
+    },
+    Storage::FileSystem::FILE_ALL_ACCESS,
+    System::{
+        Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
+        Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+        },
+        Threading::{
+            CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken,
+            PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+        },
+    },
+};
+
+fn last(what: &str) -> anyhow::Error {
+    anyhow::Error::from(Error::last_os_error()).context(what.to_string())
+}
+
+pub fn exec(policy: &Policy, program: &str, args: &[String]) -> Result<()> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let exe = crate::os::which(program, &path).with_context(|| format!("no program named {program}"))?;
+    let job = hold_together(&policy.tag)?;
+    if !policy.required {
+        let (exe, rest) = command_line(&exe, args)?;
+        let code = std::process::Command::new(&exe).raw_arg(rest).status().with_context(|| format!("start {program}"))?;
+        std::process::exit(code.code().unwrap_or(1));
+    }
+    let code = confined(policy, &exe, args);
+    let code = code?;
+    // SAFETY: the job is ours; ending it also ends this process.
+    unsafe { TerminateJobObject(job, code) };
+    std::process::exit(code as i32)
+}
+
+/// Put this process, and with it all it will start, into a job that ends when we or our parent do.
+fn hold_together(tag: &str) -> Result<HANDLE> {
+    // SAFETY: plain calls with checked results; the handles live as long as this process.
+    unsafe {
+        let job = CreateJobObjectW(null(), wide(job_name(tag)).as_ptr());
+        if job.is_null() {
+            return Err(last("create a job"));
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const c_void, size_of_val(&info) as u32);
+        ensure!(ok != 0, last("set up the job"));
+        ensure!(AssignProcessToJobObject(job, GetCurrentProcess()) != 0, last("join the job"));
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let parent = OpenProcess(SYNCHRONIZE, 0, parent_id());
+        if !parent.is_null() {
+            let (job, parent) = (job as usize, parent as usize);
+            std::thread::spawn(move || {
+                WaitForSingleObject(parent as HANDLE, INFINITE);
+                TerminateJobObject(job as HANDLE, 1);
+            });
+        }
+        Ok(job)
+    }
+}
+
+fn parent_id() -> u32 {
+    // SAFETY: the snapshot is checked and closed, and the entry says how large it is.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if all == INVALID_HANDLE_VALUE {
+            return 0;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(all, &mut e);
+        let mut found = 0;
+        while more != 0 {
+            if e.th32ProcessID == std::process::id() {
+                found = e.th32ParentProcessID;
+                break;
+            }
+            more = Process32NextW(all, &mut e);
+        }
+        CloseHandle(all);
+        found
+    }
+}
+
+struct Sid(PSID);
+impl Sid {
+    fn parse(s: &str) -> Result<Sid> {
+        let mut p: PSID = null_mut();
+        // SAFETY: the text ends with a NUL and the result is freed on drop.
+        ensure!(unsafe { ConvertStringSidToSidW(wide(s).as_ptr(), &mut p) } != 0, last("identity"));
+        Ok(Sid(p))
+    }
+    /// An identity that stands for one folder. Nobody else has it, so naming it there gives
+    /// rights only to processes whose token carries it.
+    fn of(path: &Path) -> Result<Sid> {
+        Self::made_from(&path.to_string_lossy().to_lowercase())
+    }
+    fn made_from(text: &str) -> Result<Sid> {
+        let h = Sha256::digest(text.as_bytes());
+        let n = |i: usize| u32::from_be_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
+        Self::parse(&format!("S-1-5-21-{}-{}-{}-{}", n(0), n(4), n(8), n(12) | 1 << 16))
+    }
+}
+impl Drop for Sid {
+    fn drop(&mut self) {
+        // SAFETY: allocated by ConvertStringSidToSidW.
+        unsafe { LocalFree(self.0 as _) };
+    }
+}
+
+/// Let `sid` change `path` and what is in it. Done once per folder; it stays that way.
+fn grant(path: &Path, sid: &Sid) -> Result<()> {
+    let name = wide(path);
+    // SAFETY: every pointer comes from the call before it, whose result was checked.
+    unsafe {
+        let (mut old, mut desc): (*mut ACL, *mut c_void) = (null_mut(), null_mut());
+        let e =
+            GetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut old, null_mut(), &mut desc);
+        ensure!(e == 0, "rights of {}: error {e}", path.display());
+        if old.is_null() {
+            // No list means that everybody may do everything; a list with one entry would shut out the owner.
+            LocalFree(desc as _);
+            return Ok(());
+        }
+        let mut have = false;
+        for i in 0..(*old).AceCount as u32 {
+            let mut ace: *mut c_void = null_mut();
+            // In an entry that allows, the identity follows the header and the mask.
+            have |= GetAce(old, i, &mut ace) != 0 && *(ace as *const u8) == 0 && EqualSid((ace as *mut u8).add(8) as PSID, sid.0) != 0;
+        }
+        let mut e = 0;
+        if !have {
+            let mut a: EXPLICIT_ACCESS_W = std::mem::zeroed();
+            a.grfAccessPermissions = FILE_ALL_ACCESS;
+            a.grfAccessMode = GRANT_ACCESS;
+            a.grfInheritance = if path.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { 0 };
+            a.Trustee = TRUSTEE_W {
+                pMultipleTrustee: null_mut(),
+                MultipleTrusteeOperation: 0,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: sid.0 as _,
+            };
+            let mut new: *mut ACL = null_mut();
+            e = SetEntriesInAclW(1, &a, old, &mut new);
+            if e == 0 {
+                e = SetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), new, null_mut());
+                LocalFree(new as _);
+            }
+        }
+        LocalFree(desc as _);
+        ensure!(e == 0, "rights of {}: error {e}", path.display());
+    }
+    Ok(())
+}
+
+/// The identity of this sign-in; the console and the desktop belong to it.
+unsafe fn logon_sid(token: HANDLE, buf: &mut Vec<u64>) -> PSID {
+    const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
+    let mut n = 0u32;
+    unsafe {
+        GetTokenInformation(token, TokenGroups, null_mut(), 0, &mut n);
+        buf.resize(n as usize / 8 + 1, 0);
+        if GetTokenInformation(token, TokenGroups, buf.as_mut_ptr() as _, n, &mut n) == 0 {
+            return null_mut();
+        }
+        let g = &*(buf.as_ptr() as *const TOKEN_GROUPS);
+        let all = std::slice::from_raw_parts(g.Groups.as_ptr(), g.GroupCount as usize);
+        all.iter().find(|g| g.Attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID).map_or(null_mut(), |g| g.Sid)
+    }
+}
+
+/// A process with this token must be able to use the pipes and events it makes itself, for
+/// example between PowerShell and what it starts. By default they name only the user, whom
+/// the restricted token does not count for writing. `run` belongs to this run alone, so that
+/// another run cannot reach into them.
+unsafe fn open_own_objects(token: HANDLE, run: &Sid) -> Result<()> {
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    let (mut n, mut buf) = (0u32, vec![]);
+    // SAFETY: the buffer is as large and as aligned as asked for; the list is freed at the end.
+    unsafe {
+        GetTokenInformation(token, TokenDefaultDacl, null_mut(), 0, &mut n);
+        buf.resize(n as usize / 8 + 1, 0u64);
+        if GetTokenInformation(token, TokenDefaultDacl, buf.as_mut_ptr() as _, n, &mut n) == 0 {
+            return Err(last("default rights"));
+        }
+        let old = (*(buf.as_ptr() as *const TOKEN_DEFAULT_DACL)).DefaultDacl;
+        if old.is_null() {
+            return Ok(());
+        }
+        let mut a: EXPLICIT_ACCESS_W = std::mem::zeroed();
+        (a.grfAccessPermissions, a.grfAccessMode) = (GENERIC_ALL, GRANT_ACCESS);
+        a.Trustee = TRUSTEE_W {
+            pMultipleTrustee: null_mut(),
+            MultipleTrusteeOperation: 0,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: run.0 as _,
+        };
+        let mut new: *mut ACL = null_mut();
+        let e = SetEntriesInAclW(1, &a, old, &mut new);
+        ensure!(e == 0, "default rights: error {e}");
+        let d = TOKEN_DEFAULT_DACL { DefaultDacl: new };
+        let ok = SetTokenInformation(token, TokenDefaultDacl, &d as *const _ as *const c_void, size_of_val(&d) as u32);
+        let failed = last("default rights");
+        LocalFree(new as _);
+        if ok == 0 { Err(failed) } else { Ok(()) }
+    }
+}
+
+fn confined(policy: &Policy, exe: &Path, args: &[String]) -> Result<u32> {
+    let mut sids = vec![];
+    for p in &policy.write {
+        let Ok(p) = crate::os::real(p) else { continue };
+        let sid = Sid::of(&p)?;
+        match grant(&p, &sid) {
+            Ok(()) => sids.push(sid),
+            Err(e) => eprintln!("rolica: {e:#}"),
+        }
+    }
+    ensure!(!sids.is_empty() || policy.write.is_empty(), "no folder could be opened for writing");
+    // Without this one not even the NUL device could be written to. What everybody on the
+    // computer may change therefore stays open to agents as well.
+    let everyone = Sid::parse("S-1-1-0")?;
+    let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let run = Sid::made_from(&format!("run {} {} {when}", policy.tag, std::process::id()))?;
+    // SAFETY: handles are checked before use, and what they point to outlives the calls.
+    unsafe {
+        let mut own: HANDLE = null_mut();
+        ensure!(OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own) != 0, last("own token"));
+        let mut buf = vec![];
+        let logon = logon_sid(own, &mut buf);
+        let mut limits: Vec<SID_AND_ATTRIBUTES> =
+            sids.iter().map(|s| s.0).chain([everyone.0, run.0]).map(|s| SID_AND_ATTRIBUTES { Sid: s, Attributes: 0 }).collect();
+        if !logon.is_null() {
+            limits.push(SID_AND_ATTRIBUTES { Sid: logon, Attributes: 0 });
+        }
+        let mut token: HANDLE = null_mut();
+        let ok = CreateRestrictedToken(
+            own,
+            DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+            0,
+            null(),
+            0,
+            null(),
+            limits.len() as u32,
+            limits.as_ptr(),
+            &mut token,
+        );
+        ensure!(ok != 0, last("restricted token"));
+        open_own_objects(token, &run)?;
+
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = size_of::<STARTUPINFOW>() as u32;
+        si.dwFlags = STARTF_USESTDHANDLES;
+        (si.hStdInput, si.hStdOutput, si.hStdError) =
+            (GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE));
+        for h in [si.hStdInput, si.hStdOutput, si.hStdError].into_iter().filter(|h| !h.is_null() && *h != INVALID_HANDLE_VALUE) {
+            SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        }
+        let (exe, rest) = command_line(exe, args)?;
+        let mut line = wide(format!("\"{}\" {rest}", exe.display()));
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let ok = CreateProcessAsUserW(token, null(), line.as_mut_ptr(), null(), null(), 1, CREATE_UNICODE_ENVIRONMENT, null(), null(), &si, &mut pi);
+        if ok == 0 {
+            bail!(last(&format!("start {}", exe.display())));
+        }
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        let mut code = 1;
+        GetExitCodeProcess(pi.hProcess, &mut code);
+        Ok(code)
+    }
+}
+
+/// Quote arguments the way the C runtime takes them apart. Batch files go through cmd, which has
+/// rules of its own; what cannot be passed safely is refused. Returns the program and the rest.
+fn command_line(exe: &Path, args: &[String]) -> Result<(PathBuf, String)> {
+    let is = |ends: &[&str]| ends.iter().any(|e| exe.to_string_lossy().to_lowercase().ends_with(e));
+    // A line for cmd itself: it takes off the outer quotes and reads the rest as it stands.
+    if let (true, [switches @ .., line]) = (is(&["\\cmd.exe", "\\cmd"]), args)
+        && switches.last().is_some_and(|s| s.eq_ignore_ascii_case("/c"))
+    {
+        return Ok((exe.into(), format!("{} \"{line}\"", switches.join(" "))));
+    }
+    let batch = is(&[".cmd", ".bat"]);
+    let mut s = String::new();
+    for a in args {
+        ensure!(!batch || !a.contains(['"', '%', '\n', '\r', '!']), "this argument cannot be passed to a batch file: {a}");
+        if !s.is_empty() {
+            s.push(' ');
+        }
+        if !batch && !a.is_empty() && !a.contains([' ', '\t', '"', '\n']) {
+            s.push_str(a);
+            continue;
+        }
+        s.push('"');
+        let mut slashes = 0;
+        for c in a.chars() {
+            match c {
+                '\\' => slashes += 1,
+                '"' => {
+                    s.push_str(&"\\".repeat(slashes + 1));
+                    slashes = 0;
+                }
+                _ => slashes = 0,
+            }
+            s.push(c);
+        }
+        s.push_str(&"\\".repeat(slashes));
+        s.push('"');
+    }
+    if !batch {
+        return Ok((exe.into(), s));
+    }
+    let cmd = crate::os::which("cmd", &std::env::var("PATH").unwrap_or_default()).context("no cmd.exe")?;
+    Ok((cmd, format!("/d /s /c \"\"{}\" {s}\"", exe.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn arguments_survive() {
+        let line = |exe: &str, a: &[&str]| command_line(Path::new(exe), &a.iter().map(|s| s.to_string()).collect::<Vec<_>>()).map(|(_, s)| s);
+        assert_eq!(line("a.exe", &["x", "a b", "q\"q", "end\\ "]).unwrap(), "x \"a b\" \"q\\\"q\" \"end\\ \"");
+        assert_eq!(line("C:\\Windows\\System32\\cmd.exe", &["/d", "/s", "/c", "(echo \"a b\") 2>&1"]).unwrap(), "/d /s /c \"(echo \"a b\") 2>&1\"");
+        assert!(line("a.cmd", &["%PATH%"]).is_err());
+    }
+}

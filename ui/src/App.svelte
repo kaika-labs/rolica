@@ -1,200 +1,159 @@
 <script>
-  import Chat from './Chat.svelte'
-  import Drawer from './Drawer.svelte'
-  import Flow from './Flow.svelte'
+  import Accounts from './Accounts.svelte'
+  import Folder from './Folder.svelte'
+  import Home from './Home.svelte'
   import Icon from './Icon.svelte'
-  import Pages from './Pages.svelte'
-  import Review from './Review.svelte'
-  import Timeline from './Timeline.svelte'
-  import { WINDOWS, clock, count, harness, missionState } from './lib.js'
-  import { act, store } from './store.svelte.js'
+  import Kit from './Kit.svelte'
+  import Result from './Result.svelte'
+  import Settings from './Settings.svelte'
+  import Setup from './Setup.svelte'
+  import Team from './Team.svelte'
+  import Work from './Work.svelte'
+  import { harness, left, missionState, windowName } from './lib.js'
+  import { get, store } from './store.svelte.js'
 
   let v = $derived(store.view)
-  let mission = $derived(store.mission[v.mission])
-  let missions = $derived(store.missions(v.project))
-  let tasks = $derived(mission ? store.tasks(mission.id) : [])
-  let agents = $derived(Object.values(store.run).filter((r) => r.status === 'running').length)
-  let waiting = $derived(store.projects.reduce((n, p) => n + store.waiting(p.id), 0))
-  let clis = $derived(Object.values(store.harness).filter((h) => h.installed && h.status !== 'disabled'))
-  let spent = $derived(Object.values(store.run).filter((r) => r.mission === v.mission && r.task).reduce((n, r) => n + r.usage.input_tokens + r.usage.output_tokens, 0))
   let adding = $state(false)
-  let stopping = $state(false)
   let loading = $state(false)
+  let later = $state(false)
+  let waiting = $derived(store.yours().length)
+  let clis = $derived(Object.values(store.harness).filter((h) => h.installed && h.status !== 'disabled'))
+  /** The setup stays until the user leaves it, also when one of several assistants is ready. */
+  $effect(() => {
+    if (store.setup && !store.setup.ready && !later) store.first = true
+  })
 
   $effect(() => {
     document.title = waiting ? `(${waiting}) Rolica` : 'Rolica'
   })
-  $effect(() => {
-    v.mission
-    stopping = false
-  })
   const progress = (m) => {
     const t = store.tasks(m.id)
-    return t.length ? t.filter((x) => ['done', 'cancelled'].includes(x.status)).length / t.length : 0
+    return m.status === 'merged' ? 1 : t.length ? t.filter((x) => ['done', 'cancelled'].includes(x.status)).length / t.length : 0
   }
   async function older() {
     loading = true
     await store.olderMissions(v.project).catch((e) => store.toast(e.message))
     loading = false
   }
-  async function add(e) {
-    e.preventDefault()
-    const p = await act('/api/projects', { path: e.target.path.value })
-    if (p) {
-      adding = false
-      store.project = { ...store.project, [p.id]: p }
-      store.openProject(p.id)
-    }
+  // Limits on one model leave the others free.
+  const worst = (h) => ((all) => (all.length ? Math.min(...all.map(left)) : null))(h.windows.filter((w) => !/_(hour|day)_/.test(w.name)))
+  const about = (h) => {
+    const n = harness(h.name).name
+    if (h.status === 'login') return `${n}: cần đăng nhập`
+    if (h.status === 'limited') return `${n}: tạm hết lượt`
+    return `${n}: ${h.windows.map((w) => `${windowName(w.name)} còn ${left(w)}%`).join(', ') || 'sẵn sàng'}`
   }
-  const PAGES = [['roles', 'Vai trò', 'role'], ['context', 'Ngữ cảnh', 'context'], ['system', 'Hệ thống', 'system']]
-  const focus = (n) => n.focus()
+  const PAGES = [['team', 'Đội ngũ', 'team'], ['kit', 'Kho công cụ', 'box'], ['accounts', 'Tài khoản AI', 'key'], ['settings', 'Cài đặt', 'system']]
 </script>
 
 {#if store.denied}
-  <div class="gate"><p>{store.denied}</p></div>
+  <div class="shut"><img src="/icon.svg" alt="" width="64" /><h1>Mở Rolica từ biểu tượng của nó</h1><p>Cửa sổ này chưa được phép vào. Hãy đóng nó, rồi bấm biểu tượng Rolica trong danh sách ứng dụng, hoặc gõ <code>rolica</code> trong cửa sổ dòng lệnh.</p></div>
+{:else if store.ready && store.first}
+  <Setup onlater={() => ((later = true), (store.first = false))} />
 {:else if store.ready}
-  <div class="app" inert={!!v.review}>
-    <nav class="rail">
-      <div class="brand"><img src="/icon.svg" alt="" width="26" height="26" /><b>Rolica</b><span class="dim num">{agents ? `${agents} agent` : ''}</span></div>
+  <div class="app">
+    <nav class="rail" aria-label="Điều hướng">
+      <div class="brand"><img src="/icon.svg" alt="" width="30" height="30" /><b>Rolica</b></div>
+      <button class="to" class:on={v.page === 'home'} aria-current={v.page === 'home' ? 'page' : undefined} onclick={() => store.go('home')} title="Trang chủ">
+        <Icon name="home" size={20} /><span class="cut grow">Trang chủ</span>{#if waiting}<span class="badge num" title="Đang chờ bạn">{waiting}</span>{/if}
+      </button>
       <div class="list">
+        <h2>Nơi làm việc</h2>
         {#each store.projects as p (p.id)}
-          {@const n = store.waiting(p.id)}
-          <div class="prj" class:on={p.id === v.project}>
-            <button class="row" onclick={() => store.openProject(p.id)}>
-              <span class="cut">{p.name}</span>{#if n}<span class="badge num" title="Đang chờ bạn">{n}</span>{/if}
-            </button>
-            {#if p.id === v.project}
-              <button class="gear" onclick={() => (v.page = 'project')} aria-label="Cài đặt {p.name}"><Icon name="system" size={14} /></button>
-            {/if}
-          </div>
-          {#if p.id === v.project}
-            {#each missions as m (m.id)}
+          {@const n = store.yours(p.id).length}
+          {@const here = v.page === 'work' && p.id === v.project}
+          <button class="to" class:on={here && !v.mission} class:here onclick={() => store.openProject(p.id)} title={p.kind === 'desk' ? 'Việc không thuộc dự án nào' : p.path}>
+            <Icon name={p.kind === 'desk' ? 'chat' : 'folder'} size={19} /><span class="cut grow">{p.kind === 'desk' ? 'Việc chung' : p.name}</span>{#if n}<span class="badge num">{n}</span>{/if}
+          </button>
+          {#if here}
+            {#each store.missions(p.id) as m (m.id)}
               {@const s = missionState(m)}
-              <button class="mis" class:on={m.id === v.mission && v.page === 'work'} onclick={() => store.openMission(m.id)} title={s.text}>
+              <button class="mis" class:on={m.id === v.mission} onclick={() => store.openMission(m.id)} title={s.text}>
                 <i style:--p="{progress(m) * 360}deg" style:--c={s.color}></i><span class="cut">{m.title}</span>
               </button>
             {/each}
-            {#if store.older[p.id]}
-              <button class="mis more" disabled={loading} onclick={older} title="Tải thêm nhiệm vụ cũ"><Icon name="more" size={13} /><span class="cut">Nhiệm vụ cũ hơn</span></button>
-            {/if}
+            {#if store.older[p.id]}<button class="mis dim" disabled={loading} onclick={older}><Icon name="more" size={14} /><span class="cut">Cũ hơn</span></button>{/if}
           {/if}
         {/each}
-        {#if adding}
-          <form onsubmit={add}><input name="path" class="field" {@attach focus} placeholder="~/duong/dan/repo" autocomplete="off" aria-label="Đường dẫn repo" onkeydown={(e) => e.key === 'Escape' && (adding = false)} /></form>
-        {:else}
-          <button class="row add" onclick={() => (adding = true)}><Icon name="plus" size={14} />Thêm dự án</button>
-        {/if}
+        <button class="to add" onclick={() => (adding = true)} title="Thêm dự án"><Icon name="plus" size={19} /><span class="cut">Thêm dự án</span></button>
       </div>
       <div class="pages">
         {#each PAGES as [k, name, icon]}
-          <button class="row" class:on={v.page === k} onclick={() => (v.page = k)}><Icon name={icon} size={15} />{name}</button>
+          <button class="to" class:on={v.page === k} aria-current={v.page === k ? 'page' : undefined} onclick={() => store.go(k)} title={name}><Icon name={icon} size={20} /><span class="cut">{name}</span></button>
         {/each}
-      </div>
-    </nav>
-
-    <main>
-      <header>
-        {#if v.page === 'work' && mission}
-          {@const s = missionState(mission)}
-          <div class="cut what"><h1 class="cut">{mission.title}</h1><small class="cut" style:color={s.color}>{s.text}<span class="dim num">{' · '}{tasks.filter((t) => t.status === 'done').length}/{tasks.length} việc{spent ? ` · ${count(spent)} token` : ''}</span></small></div>
-          {#if ['running', 'wrapping_up'].includes(mission.status)}
-            <button class="btn quiet" onclick={() => act(`/api/missions/${mission.id}/${mission.paused ? 'resume' : 'pause'}`)}><Icon name={mission.paused ? 'play' : 'pause'} size={14} />{mission.paused ? 'Tiếp tục' : 'Tạm dừng'}</button>
-          {/if}
-          {#if ['running', 'wrapping_up', 'in_review'].includes(mission.status)}
-            <button class="btn quiet" class:danger={stopping} onclick={() => (stopping ? act(`/api/missions/${mission.id}/cancel`) : (stopping = true))} onblur={() => (stopping = false)}>{stopping ? 'Bấm lần nữa để huỷ' : 'Huỷ'}</button>
-          {/if}
-          {#if mission.review_commit}<button class="btn {mission.status === 'in_review' && !mission.changes_requested ? 'main' : ''}" onclick={() => (v.review = mission.id)}>Review</button>{/if}
-        {:else}<div class="what"></div>{/if}
-        <div class="quota">
-          {#each clis as h (h.name)}
-            {@const x = harness(h.name)}
-            <button onclick={() => (v.page = 'system')} class:out={['limited', 'login'].includes(h.status)} title={`${x.name}: ${h.status === 'login' ? 'cần đăng nhập' : h.status === 'limited' ? `hết hạn mức đến ${clock(h.until)}` : h.windows.map((w) => `${WINDOWS[w.name] ?? w.name} đã dùng ${Math.round(w.used_percent)}%`).join(', ') || 'sẵn sàng'}`} aria-label="Hạn mức {x.name}">
-              <span class="ring" style:--c={x.color} style:--p="{Math.min(100, Math.max(0, ...h.windows.map((w) => w.used_percent))) * 3.6}deg"><b>{x.mark}</b></span>
-            </button>
-          {/each}
-        </div>
-      </header>
-      <div class="stage">
-        {#if v.page !== 'work'}<Pages />
-        {:else if mission}
-          <div class="work"><div class="canvas"><Flow {mission} /></div><Timeline {mission} /></div>
-          <Drawer />
-        {:else}
-          <div class="empty">
-            {#if v.project}<p>Chưa có nhiệm vụ nào. Nhắn cho leader ở khung bên phải để bắt đầu.</p>
-            {:else}<p>Thêm một repo Git để bắt đầu, hoặc chạy <code>rolica add</code> trong thư mục dự án.</p><button class="btn main" onclick={() => (adding = true)}>Thêm dự án</button>{/if}
-          </div>
+        {#if clis.length}
+          <button class="quota" onclick={() => store.go('accounts')} aria-label="Lượt dùng còn lại: {clis.map(about).join('; ')}">
+            {#each clis as h (h.name)}
+              {@const n = worst(h)}
+              <span class:out={['limited', 'login', 'blocked'].includes(h.status)} style:--c={harness(h.name).color} title={about(h)}>
+                <b>{harness(h.name).mark}</b><i><u style:width="{h.status === 'ok' ? (n ?? 100) : 0}%"></u></i>
+              </span>
+            {/each}
+          </button>
         {/if}
       </div>
+    </nav>
+    <main>
+      {#key v.page}<div class="view">
+        {#if v.page === 'home'}<Home onadd={() => (adding = true)} />
+        {:else if v.page === 'work'}<Work />
+        {:else if v.page === 'team'}<Team />
+        {:else if v.page === 'kit'}<Kit />
+        {:else if v.page === 'accounts'}<Accounts />
+        {:else}<Settings />{/if}
+      </div>{/key}
     </main>
-    <Chat />
   </div>
-  {#if v.review}<Review />{/if}
+  {#if v.review && store.mission[v.review]}<Result mission={store.mission[v.review]} onclose={() => (v.review = '')} />{/if}
+  {#if adding}<Folder onclose={() => (adding = false)} />{/if}
 {/if}
 
 {#if !store.online && !store.denied}
-  <div class="lost" class:first={!store.ready} role="status">{store.ready ? 'Mất kết nối với Rolica, đang nối lại…' : 'Chưa kết nối được với Rolica, đang thử lại…'}</div>
+  <div class="lost" class:first={!store.ready} role="status">{store.ready ? 'Mất kết nối với Rolica, đang nối lại…' : 'Đang kết nối với Rolica…'}</div>
 {/if}
 <div class="toasts" role="status">
-  {#each store.toasts as t (t.id)}<button class:bad={t.bad} onclick={() => (store.toasts = store.toasts.filter((x) => x !== t))}>{t.text}</button>{/each}
+  {#each store.toasts as t (t.id)}<button class:bad={t.bad} onclick={() => (store.toasts = store.toasts.filter((x) => x.id !== t.id))}><Icon name={t.bad ? 'warn' : 'check'} size={18} />{t.text}</button>{/each}
 </div>
 
 <style>
-  .app { height: 100%; display: grid; grid-template-columns: 224px minmax(0, 1fr) clamp(330px, 27vw, 430px); }
-  .rail { display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); min-height: 0; }
-  .brand { height: 56px; display: flex; align-items: center; gap: 10px; padding: 0 16px; flex: none; }
-  .brand b { font-weight: 680; font-size: 15px; letter-spacing: -0.01em; flex: 1; }
-  .brand .dim { font-size: 12px; }
-  .list { flex: 1; overflow-y: auto; padding: 6px 8px; }
-  .pages { padding: 8px; border-top: 1px solid var(--line); }
-  .row, .mis { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 31px; padding: 0 9px; border-radius: 7px; color: var(--soft); transition: background 0.12s; }
-  .row:hover, .mis:hover { background: var(--raise); }
-  .pages .on, .mis.on { background: var(--lift); color: var(--text); }
-  .prj { display: flex; align-items: center; margin-top: 4px; }
-  .prj .row { flex: 1; min-width: 0; font-weight: 600; }
-  .prj .row .cut { flex: 1; }
-  .prj.on .row { color: var(--text); }
-  .gear { padding: 7px; color: var(--dim); border-radius: 7px; }
-  .gear:hover { color: var(--text); background: var(--raise); }
-  .badge { min-width: 18px; height: 18px; border-radius: 9px; padding: 0 5px; background: var(--you); color: #241703; font-size: 11px; font-weight: 700; display: grid; place-items: center; }
-  .mis { font-size: 12.5px; padding-left: 13px; }
-  .mis i { width: 11px; height: 11px; border-radius: 50%; flex: none; background: conic-gradient(var(--c) var(--p), color-mix(in srgb, var(--c) 28%, transparent) 0); }
-  .more { color: var(--dim); }
-  .add { color: var(--dim); margin-top: 6px; }
-  form { padding: 6px 2px; }
-  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
-  header { height: 56px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 14px 0 20px; border-bottom: 1px solid var(--line); }
-  .what { flex: 1; line-height: 1.35; }
-  h1 { font-weight: 650; font-size: 15px; }
-  small { font-size: 12px; display: block; }
-  .quota { display: flex; gap: 5px; margin-left: 8px; }
-  .ring { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(var(--c) var(--p), var(--line2) 0); }
-  .ring b { width: 23px; height: 23px; border-radius: 50%; background: var(--bg); display: grid; place-items: center; font-size: 11px; color: var(--c); }
-  .out .ring { background: var(--bad); }
-  .out b { opacity: 0.6; }
-  .stage { flex: 1; min-height: 0; position: relative; overflow: hidden; }
-  .work { height: 100%; display: flex; flex-direction: column; }
-  .canvas { flex: 1; min-height: 0; }
-  .empty, .gate { height: 100%; display: grid; place-content: center; justify-items: center; gap: 16px; color: var(--soft); text-align: center; padding: 30px; }
-  .lost { position: fixed; top: 0; left: 50%; transform: translateX(-50%); background: var(--bad); color: #2a0d08; font-weight: 600; padding: 5px 16px; border-radius: 0 0 9px 9px; z-index: 60; }
-  /* An ordinary start is faster than this, and should not flash a warning. */
-  .lost.first { animation: appear 0.2s 1.5s backwards; }
-  @keyframes appear { from { opacity: 0; } }
-  .toasts { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); display: grid; gap: 8px; z-index: 50; width: min(560px, 90vw); justify-items: center; }
-  .toasts button { background: var(--lift); border: 1px solid var(--line2); border-radius: 10px; padding: 9px 15px; box-shadow: 0 12px 34px rgb(0 0 0 / 0.5); animation: pop 0.3s var(--ease); overflow-wrap: anywhere; }
-  .toasts .bad { border-color: var(--bad); }
-  @keyframes pop { from { opacity: 0; transform: translateY(12px); } }
-  @media (max-width: 1080px) { .app { grid-template-columns: 180px minmax(0, 1fr) 320px; } }
-  /* Half a screen: names give way to icons, the leader moves below the flow. */
+  .app { height: 100%; display: grid; grid-template-columns: 15.5rem minmax(0, 1fr); }
+  .rail { display: flex; flex-direction: column; min-height: 0; padding: 0.7rem 0.65rem 0.6rem; background: var(--panel); border-right: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 0.65rem; padding: 0.3rem 0.55rem 0.9rem; }
+  .brand b { font-size: 1.2rem; font-weight: 700; letter-spacing: -0.03em; }
+  .list { flex: 1; overflow-y: auto; min-height: 0; margin: 0.4rem 0; }
+  h2 { font-size: 0.82rem; font-weight: 600; color: var(--dim); padding: 0.75rem 0.7rem 0.3rem; }
+  .to, .mis { display: flex; align-items: center; gap: 0.7rem; width: 100%; min-height: 2.45rem; padding: 0 0.7rem; border-radius: 0.65rem; color: var(--soft); font-weight: 500; font-size: 0.96rem; transition: background 0.12s; }
+  .to:hover, .mis:hover { background: var(--raise); }
+  .to.here { color: var(--text); font-weight: 600; }
+  .on, .to.on { background: var(--lift); color: var(--text); }
+  .mis { min-height: 2.05rem; padding-left: 1.05rem; font-size: 0.9rem; font-weight: 400; }
+  .mis i { width: 0.8rem; height: 0.8rem; border-radius: 50%; flex: none; background: conic-gradient(var(--c) var(--p), color-mix(in srgb, var(--c) 26%, transparent) 0); }
+  .add { color: var(--dim); }
+  .badge { min-width: 1.4rem; height: 1.4rem; border-radius: 0.7rem; padding: 0 0.4rem; background: var(--you); color: var(--you-ink); font-size: 0.8rem; font-weight: 700; display: grid; place-items: center; flex: none; }
+  .pages { border-top: 1px solid var(--line); padding-top: 0.5rem; }
+  .quota { display: flex; flex-wrap: wrap; gap: 0.4rem; width: 100%; margin-top: 0.4rem; padding: 0.55rem 0.7rem; border-radius: 0.65rem; }
+  .quota:hover { background: var(--raise); }
+  .quota span { display: grid; gap: 0.22rem; width: 2rem; justify-items: center; }
+  .quota b { font-size: 0.82rem; font-weight: 700; color: var(--c); line-height: 1; }
+  .quota i { width: 100%; height: 0.3rem; border-radius: 0.2rem; background: var(--lift); overflow: hidden; }
+  .quota u { display: block; height: 100%; border-radius: inherit; background: var(--c); transition: width 0.6s var(--ease); }
+  .quota .out { opacity: 0.45; }
+  main { min-width: 0; min-height: 0; }
+  .view { height: 100%; animation: come 0.28s var(--ease); }
+  @keyframes come { from { opacity: 0; transform: translateY(0.4rem); } }
+  .shut { height: 100%; display: grid; place-content: center; justify-items: center; gap: 0.9rem; text-align: center; padding: 2rem; }
+  .shut h1 { font-size: 1.5rem; font-weight: 700; }
+  .shut p { max-width: 30rem; color: var(--soft); }
+  .lost { position: fixed; top: 0; left: 50%; transform: translateX(-50%); background: var(--bad); color: light-dark(#fff, #2b0c07); font-weight: 600; padding: 0.4rem 1.2rem; border-radius: 0 0 0.7rem 0.7rem; z-index: 60; }
+  .lost.first { background: var(--lift); color: var(--text); animation: come 0.2s 1.5s backwards; }
+  .toasts { position: fixed; left: 50%; bottom: 1.6rem; transform: translateX(-50%); display: grid; gap: 0.5rem; z-index: 70; width: min(36rem, 92vw); justify-items: center; }
+  .toasts button { display: flex; gap: 0.7rem; align-items: center; background: var(--panel); border: 1px solid var(--line2); border-radius: 0.8rem; padding: 0.7rem 1.1rem; box-shadow: 0 0.8rem 2.2rem var(--shade); animation: rise 0.3s var(--ease); overflow-wrap: anywhere; color: var(--ok); }
+  .toasts button.bad { border-color: var(--bad); color: var(--bad); }
   @media (max-width: 860px) {
-    .app { grid-template: minmax(0, 1.1fr) minmax(0, 1fr) / 52px minmax(0, 1fr); }
-    .rail { grid-row: 1 / 3; }
-    .rail b, .rail .dim, .rail .gear { display: none; }
-    .brand, .list, .pages { padding-inline: 8px; justify-content: center; }
-    .row, .mis { font-size: 0; gap: 0; justify-content: center; padding: 0; }
-    .prj .row { font-size: 11px; }
-    .badge { display: none; }
-    main { border-right: 0; border-bottom: 1px solid var(--line); }
-    header { padding-inline: 14px 10px; }
+    .app { grid-template-columns: 3.9rem minmax(0, 1fr); }
+    .rail { padding-inline: 0.45rem; }
+    .brand b, .to .cut, .mis, h2, .quota { display: none; }
+    .to { justify-content: center; padding: 0; position: relative; min-height: 2.9rem; }
+    .badge { position: absolute; top: 0.1rem; right: 0.05rem; min-width: 1.15rem; height: 1.15rem; font-size: 0.68rem; }
   }
 </style>
