@@ -83,6 +83,9 @@ jobs:
       # Whole missions with scripted agents, on every system.
       - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast --test everywhere
+      # What the tools of agents can and cannot do inside the limits, on both disks of the test computer.
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: node tests/windows.mjs target/debug/rolica.exe
       - name: the installer
         if: ${{ !cancelled() }}
         shell: bash

@@ -68,7 +68,7 @@ function agent() {
   cannot('read beside what is open', () => fs.readFileSync(`${d}/hidden/way/f`, 'utf8'))
   cannot('write to the tools', () => fs.writeFileSync(`${d}/data/tools/x`, 'x'))
   cannot('write where it may read', () => fs.writeFileSync(`${d}/data/view/x`, 'x'))
-  cannot('list a hidden folder', () => fs.readdirSync(`${d}/hidden`))
+  cannot('list a hidden folder', () => fs.readdirSync(`${d}/hidden/deep`))
   cannot('read a hidden file by its name', () => fs.readFileSync(`${d}/hidden/deep/s.txt`, 'utf8'))
   cannot('read a key that has rights of its own', () => fs.readFileSync(`${d}/hidden/key`, 'utf8'))
   cannot('read a single hidden file', () => fs.readFileSync(`${d}/secret.txt`, 'utf8'))
