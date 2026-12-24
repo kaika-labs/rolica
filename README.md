@@ -43,8 +43,9 @@ rolica setup
 ```
 
 - Rolica tải CLI từ chính nhà phát hành, đối chiếu mã kiểm tra họ công bố, và không chạy bản lạ hay bản đã bị sửa.
-- Bạn đăng nhập trong lệnh gốc của từng CLI. Rolica không đọc, không lưu và không chuyển mật khẩu hay token đăng nhập.
-- Copilot và Antigravity thường cất đăng nhập trong kho mật khẩu của máy, nơi agent không được mở. Vì vậy hãy đăng nhập chúng thêm một lần qua Rolica: `rolica login copilot`, `rolica login agy`.
+- Bạn đăng nhập trong chương trình gốc của từng hãng, bằng nút **Đăng nhập** trong mục *Tài khoản AI* hoặc bằng lệnh, ví dụ `rolica login claude`. Rolica không bao giờ hỏi mật khẩu của bạn.
+- Đăng nhập đó được mã hoá trên máy này, không nằm trong tệp đọc được. Khoá mở nằm trong kho mật khẩu của hệ điều hành.
+- Nếu bạn đã đăng nhập một CLI từ trước, đội vẫn dùng được. Hãy đăng nhập lại một lần qua Rolica để nó cũng được mã hoá.
 
 ## Dùng
 
@@ -59,16 +60,26 @@ rolica setup
 
 **Tài khoản có ít lượt** thì bật *Để dành tài khoản này* trong mục *Tài khoản AI*, hoặc `rolica settings set harness.codex.on_request true`. Rolica khi đó chỉ dùng nó cho việc ghi đích danh nó trong kế hoạch.
 
+## Ngôn ngữ và cỡ chữ
+
+Giao diện, thông báo và lệnh trong terminal có 12 thứ tiếng: Việt, Anh, Trung, Tây Ban Nha, Hindi, Pháp, Bồ Đào Nha, Nga, Nhật, Đức, Hàn, Indonesia. Mặc định là tiếng Việt.
+
+Các agent làm việc với nhau bằng tiếng Anh vì như vậy tốn ít lượt nhất. Trưởng nhóm trả lời bạn bằng ngôn ngữ bạn chọn. Cạnh mỗi báo cáo, ghi chú có nút dịch; bật *Tự dịch những gì đội viết* trong *Cài đặt* thì mọi thứ được dịch sẵn.
+
+*Cài đặt* cũng là nơi đổi cỡ chữ (70% đến 250%), phông chữ và nền sáng hay tối.
+
 ## Terminal
+
+Rolica chạy trong bash, zsh, fish, nushell, tcsh, ksh, elvish, xonsh, PowerShell và cmd. Lúc cài, nó tự thêm mình vào PATH và thêm gợi ý lệnh cho các shell có trên máy.
 
 Việc gì làm được trên giao diện cũng làm được bằng lệnh, và ngược lại. Mọi lệnh có `--help`, và `--json` để dùng trong tập lệnh.
 
 | Lệnh | Việc |
 |---|---|
-| `rolica chat` | Trò chuyện với trưởng nhóm ngay trong terminal |
+| `rolica chat`, `rolica chat viết giúp tôi…` | Trò chuyện với trưởng nhóm ngay trong terminal |
 | `rolica mission list`, `show`, `approve`, `diff`, `accept`, `changes`, `undo` | Theo dõi, duyệt, nhận kết quả |
 | `rolica project new "Tên"`, `rolica project add <thư mục>` | Dự án |
-| `rolica cli list` | CLI, hạn mức còn lại, model |
+| `rolica cli list`, `rolica login <cli>` | CLI, hạn mức còn lại, model; đăng nhập |
 | `rolica role list`, `show`, `save`, `history`, `revert` | Vai trò |
 | `rolica store search`, `add`, `list`, `set`, `try` | Kho skill, MCP server, plugin |
 | `rolica hook save`, `list`, `test` | Việc tự chạy khi có sự kiện |

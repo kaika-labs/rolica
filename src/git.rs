@@ -130,9 +130,9 @@ impl Repo {
         run(self.wt_cmd(wt, args).await?, input).await
     }
     async fn wt_cmd(&self, wt: &Path, args: &[&str]) -> Result<Command> {
-        let common = self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+        let common = self.common_dir().await?;
         let name = wt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let gitdir = Path::new(&common).join("worktrees").join(name);
+        let gitdir = common.join("worktrees").join(name);
         if !gitdir.is_dir() {
             bail!("{} is not a worktree of this project", wt.display());
         }
@@ -158,7 +158,12 @@ impl Repo {
     }
 
     pub async fn head(&self, rev: &str) -> Result<String> {
-        self.git(&["rev-parse", "--verify", "--end-of-options", &format!("{rev}^{{commit}}")]).await
+        self.object(rev, "commit").await
+    }
+    /// Only Git 2.30 and later let `rev-parse` be told where the options end.
+    async fn object(&self, rev: &str, kind: &str) -> Result<String> {
+        anyhow::ensure!(!rev.starts_with('-'), "{rev} names no version");
+        self.git(&["rev-parse", "--verify", &format!("{rev}^{{{kind}}}")]).await
     }
 
     pub async fn current_branch(&self) -> Result<Option<String>> {
@@ -330,22 +335,22 @@ impl Repo {
 
     /// Git's own folder of each of our worktrees, and where that worktree is.
     async fn own_worktrees(&self, ours: &Path) -> Vec<(PathBuf, PathBuf)> {
-        let Some(dir) = self.common_dir().await else { return vec![] };
+        let Ok(dir) = self.common_dir().await else { return vec![] };
         let all = std::fs::read_dir(dir.join("worktrees")).into_iter().flatten().flatten().map(|e| e.path());
         // Written by Git, out of reach for agents.
         let at = |d: &Path| Some(Path::new(std::fs::read_to_string(d.join("gitdir")).ok()?.trim()).parent()?.to_path_buf());
         all.filter_map(|d| at(&d).filter(|wt| wt.starts_with(ours)).map(|wt| (d, wt))).collect()
     }
 
-    async fn common_dir(&self) -> Option<PathBuf> {
-        self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).await.ok().map(|d| PathBuf::from(d.trim()))
+    async fn common_dir(&self) -> Result<PathBuf> {
+        Ok(self.root.join(self.git(&["rev-parse", "--git-common-dir"]).await?))
     }
 
     /// Locks that a Git process left in our own worktrees and branches when it was ended by force.
     pub async fn stale_locks(&self, ours: &Path) -> Vec<PathBuf> {
         let mut found: Vec<PathBuf> =
             self.own_worktrees(ours).await.iter().flat_map(|(d, _)| ["index.lock", "HEAD.lock"].map(|l| d.join(l))).collect();
-        if let Some(d) = self.common_dir().await {
+        if let Ok(d) = self.common_dir().await {
             found.extend(std::fs::read_dir(d.join("refs/heads/rolica")).into_iter().flatten().flatten().map(|e| e.path()));
         }
         found.retain(|p| p.extension().is_some_and(|x| x == "lock") && p.exists());
@@ -441,8 +446,8 @@ impl Repo {
     /// Uncommitted work including new files. Uses a copy of the index, because an
     /// agent or the engine may be using the real one at this moment.
     pub async fn wt_diff(&self, wt: &Path) -> Result<String> {
-        let index = self.wt(wt, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).await?;
-        let copy = PathBuf::from(format!("{index}.view-{}", crate::model::new_id("i")));
+        let index = wt.join(self.wt(wt, &["rev-parse", "--git-path", "index"]).await?);
+        let copy = PathBuf::from(format!("{}.view-{}", index.display(), crate::model::new_id("i")));
         std::fs::copy(&index, &copy)?;
         let out = async {
             for args in [&["add", "-A"][..], &["diff", "--cached", "--no-ext-diff", "--no-textconv", "HEAD"]] {
@@ -503,7 +508,7 @@ impl Repo {
         if !self.is_ancestor(&before, rev).await? {
             bail!(tr!("the branch {0} has changed since you looked at the result", base));
         }
-        let tree = self.git(&["rev-parse", "--verify", "--end-of-options", &format!("{rev}^{{tree}}")]).await?;
+        let tree = self.object(rev, "tree").await?;
         let commit = {
             let mut a = self.author().await?;
             a.extend(["commit-tree", &tree, "-p", &before, "-p", rev, "-F", "-"]);
@@ -599,14 +604,20 @@ fn exclude_line(path: &str) -> String {
 }
 
 impl Repo {
+    /// An empty repository on this branch. Git before 2.28 cannot name it while it makes one.
+    async fn init(&self, branch: &str) -> Result<()> {
+        let o = run(self.cmd(&["init", "-q"]), None).await?;
+        anyhow::ensure!(o.ok, "git init failed: {}", one_of(&o));
+        self.git(&["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")]).await.map(|_| ())
+    }
+
     /// Prepare Rolica's own repository for a folder.
     pub async fn open_folder(&self) -> Result<()> {
         let folder = self.folder.as_ref().context("not a folder")?;
         anyhow::ensure!(folder.is_dir(), tr!("there is no folder {0}", folder.display()));
         if !self.root.join(".git/HEAD").exists() {
             std::fs::create_dir_all(&self.root)?;
-            let o = run(self.cmd(&["init", "-q", "-b", FOLDER_BRANCH]), None).await?;
-            anyhow::ensure!(o.ok, "git init failed: {}", one_of(&o));
+            self.init(FOLDER_BRANCH).await?;
             for (k, v) in [
                 // The user's own Git settings are about their repositories. Here every file must come back as it was.
                 ("core.excludesFile", "rolica-none"),
@@ -717,8 +728,7 @@ impl Repo {
 /// Make a new repository with a first commit.
 pub async fn create(root: &Path, name: &str) -> Result<()> {
     let r = Repo::new(root);
-    let o = run(r.cmd(&["init", "-q", "-b", "main"]), None).await?;
-    anyhow::ensure!(o.ok, "git init failed: {}", one_of(&o));
+    r.init("main").await?;
     std::fs::write(root.join("README.md"), format!("# {name}\n"))?;
     r.git(&["add", "README.md"]).await?;
     let mut a = r.author().await?;
@@ -736,7 +746,7 @@ pub async fn around(path: &Path) -> Option<PathBuf> {
         c.env_remove("GIT_CEILING_DIRECTORIES");
         run(c, None).await.ok().filter(|o| o.ok).map(|o| o.stdout.trim().to_string())
     };
-    let root = PathBuf::from(ask(&["rev-parse", "--path-format=absolute", "--show-toplevel"]).await.filter(|r| !r.is_empty())?);
+    let root = PathBuf::from(ask(&["rev-parse", "--show-toplevel"]).await.filter(|r| !r.is_empty())?);
     let itself = crate::os::real(&root).ok() == crate::os::real(path).ok();
     if !itself && (ask(&["check-ignore", "-q", "."]).await.is_some() || ask(&["rev-parse", "-q", "--verify", "HEAD"]).await.is_none()) {
         return None;
@@ -752,7 +762,7 @@ fn one_of(o: &Out) -> String {
 /// Locate the repository that contains `path`, refusing linked worktrees.
 pub async fn discover(path: &Path) -> Result<(PathBuf, String)> {
     // Here the search through the parent folders is wanted.
-    let mut c = Repo::new(path).cmd(&["rev-parse", "--path-format=absolute", "--show-toplevel"]);
+    let mut c = Repo::new(path).cmd(&["rev-parse", "--show-toplevel"]);
     c.env_remove("GIT_CEILING_DIRECTORIES");
     let o = run(c, None).await?;
     if !o.ok {
@@ -760,8 +770,7 @@ pub async fn discover(path: &Path) -> Result<(PathBuf, String)> {
     }
     let root = PathBuf::from(o.stdout.trim());
     let r = Repo::new(&root);
-    let git_dir = r.git(&["rev-parse", "--path-format=absolute", "--git-dir"]).await?;
-    if git_dir != r.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).await? {
+    if root.join(r.git(&["rev-parse", "--git-dir"]).await?) != r.common_dir().await? {
         bail!(tr!("{0} is a secondary worktree; add the project's main folder instead", root.display()));
     }
     let Some(branch) = r.current_branch().await? else {

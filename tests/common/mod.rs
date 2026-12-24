@@ -70,7 +70,8 @@ impl World {
         std::fs::write(d.join("home/.ssh/id"), "PRIVATE").unwrap();
         let r = d.join("repo");
         let put = |f: &str, t: &str| std::fs::write(r.join(f), t).unwrap();
-        git(&r, "init -q -b main");
+        git(&r, "init -q");
+        git(&r, "symbolic-ref HEAD refs/heads/main");
         git(&r, "config user.name T");
         git(&r, "config user.email t@example.com");
         put("base.txt", "base\n");
@@ -192,7 +193,15 @@ impl World {
             if f(&s) {
                 return s;
             }
-            if t.elapsed() > Duration::from_secs(if std::env::var_os("ROLICA_TEST_CLIS").is_some() { 200 } else { 75 }) {
+            if t.elapsed()
+                > Duration::from_secs(if std::env::var_os("ROLICA_TEST_CLIS").is_some() {
+                    200
+                } else if cfg!(windows) {
+                    150
+                } else {
+                    75
+                })
+            {
                 let runs: Vec<String> = s["run"]
                     .as_array()
                     .unwrap()
@@ -295,6 +304,11 @@ pub fn weak() -> bool {
 
 /// Is a process with this id there?
 pub fn alive(pid: i64) -> bool {
+    if cfg!(target_os = "linux") {
+        // Containers have no `ps`, and nobody who collects what has ended.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        return stat.rsplit(") ").next().is_some_and(|s| !s.is_empty() && !s.starts_with('Z'));
+    }
     let (ask, args) = if cfg!(windows) { ("tasklist", vec![]) } else { ("ps", vec!["-A", "-o", "pid="]) };
     let o = Command::new(ask).args(args).output().unwrap();
     String::from_utf8_lossy(&o.stdout).split_whitespace().any(|w| w == pid.to_string())

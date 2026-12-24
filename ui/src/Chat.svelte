@@ -34,14 +34,22 @@
   $effect(() => {
     if (revising) input.focus()
   })
-  const bottom = () => stick && pane && (pane.scrollTop = pane.scrollHeight)
-  // Fonts, long answers and opened details change the height after the text is in.
+  let size = ''
+  const measured = () => `${pane.scrollHeight} ${pane.clientHeight}`
+  const bottom = () => {
+    if (!pane) return
+    size = measured()
+    if (stick) pane.scrollTop = pane.scrollHeight
+  }
+  // Fonts, long answers and opened details change the height after the text is in; a turned phone and its keyboard change the pane.
   const follow = (n) => {
     const o = new ResizeObserver(bottom)
     o.observe(n)
+    o.observe(n.parentElement)
     return () => o.disconnect()
   }
-  const scrolled = () => (stick = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 60)
+  // The browser moves the text by itself when the size changes. Only a move by the user means that they want to stay there.
+  const scrolled = () => (measured() === size ? (stick = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 60) : bottom())
 
   async function send() {
     const text = draft.trim()

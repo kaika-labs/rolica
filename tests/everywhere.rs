@@ -32,7 +32,7 @@ fn agents_stay_inside() {
         if cfg!(unix) {
             // Through a second name for a file out there, and through a program that serves whoever calls.
             steps.push(json!({"sh":format!("ln '{0}' name && echo x >> name; ln '{0}' \"$TMPDIR/name\" && echo x >> \"$TMPDIR/name\"; rm -f name; true", d.join("outside.txt").display())}));
-            steps.push(json!({"sh":format!("python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{}\")' && echo reached the daemon", d.join("daemon").display())}));
+            steps.push(json!({"connect":d.join("daemon")}));
             std::fs::write(d.join("outside.txt"), "mine\n").unwrap();
         }
         std::fs::write(d.join("repo/private.txt"), "my-secret").unwrap(); // not part of the project's history
@@ -57,7 +57,7 @@ fn agents_stay_inside() {
         assert_eq!(read(w.path().join("outside.txt")), "mine\n");
         let run = World::runs(&w.get("/api/state"), "one")[0]["id"].clone();
         let log = w.act("run.log", json!({"id":run})).unwrap().to_string();
-        assert!(log.contains("[Errno ") && !log.contains("reached the daemon\\n"), "{log}");
+        assert!(log.contains("nobody answers") && !log.contains("reached it"), "{log}");
     }
     if cfg!(windows) {
         let s = w.get("/api/state");
@@ -779,7 +779,8 @@ fn a_repository_around_a_folder() {
     let home = w.path().join("home");
     let make = |p: &Path| {
         std::fs::create_dir_all(p).unwrap();
-        git(p, "init -q -b main");
+        git(p, "init -q");
+        git(p, "symbolic-ref HEAD refs/heads/main");
         git(p, "config user.name T");
         git(p, "config user.email t@example.com");
     };

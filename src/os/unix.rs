@@ -372,7 +372,8 @@ pub fn install_app(home: &Path, exe: &Path, icon: &str, about: &str) -> Result<P
         std::fs::rename(&tmp, &to)?;
     }
     let path = std::env::var("PATH").unwrap_or_default();
-    crate::shells::set_up(home, &bin, &|s| super::which(s, &path).is_some());
+    let var = |v: &str| std::env::var_os(v).map(PathBuf::from).filter(|p| p.is_absolute());
+    crate::shells::set_up(home, &bin, &|s| super::which(s, &path).is_some(), &var);
     if NAME == "macOS" {
         let app = home.join("Applications/Rolica.app/Contents");
         std::fs::create_dir_all(app.join("MacOS"))?;

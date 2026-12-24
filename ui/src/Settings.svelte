@@ -108,7 +108,7 @@
   .pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; font-weight: 500; }
   .pick div { display: flex; border: 1px solid var(--line2); border-radius: 0.7rem; overflow: hidden; }
   .pick .size { display: flex; align-items: center; gap: 0.7rem; border: 0; }
-  .size input { width: clamp(8rem, 22vw, 16rem); accent-color: var(--run); }
+  .size input { width: clamp(8rem, 22vw, 16rem); height: 2.4rem; accent-color: var(--run); }
   .size b { min-width: 3.2rem; text-align: right; }
   .size .btn { min-width: 2.6rem; justify-content: center; }
   .font { width: min(100%, 20rem); }

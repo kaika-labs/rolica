@@ -113,7 +113,7 @@ fn step(s: &Value, n: usize, heard: &str, mcp: &Value, lines: &mut Lines) -> Res
         let mut then = call("tool_call_update", text, json!({"cwd":".","command":text}));
         then["status"] = json!("in_progress");
         update(then)?;
-    } else if !matches!(kind.as_str(), "say" | "sleep" | "stderr") {
+    } else if !matches!(kind.as_str(), "say" | "sleep" | "stderr" | "words") {
         update(
             json!({"sessionUpdate":"tool_call","toolCallId":id,"title":format!("{kind} {}", v.to_string().chars().take(80).collect::<String>()),"kind":"other","status":"in_progress"}),
         )?;
@@ -129,6 +129,15 @@ fn step(s: &Value, n: usize, heard: &str, mcp: &Value, lines: &mut Lines) -> Res
                 std::fs::create_dir_all(d)?;
             }
             std::fs::write(p, v[1].as_str().unwrap_or(""))?;
+        }
+        // Call a program that listens in this file.
+        #[cfg(unix)]
+        "connect" => {
+            out = match std::os::unix::net::UnixStream::connect(text) {
+                Ok(_) => "reached it".into(),
+                Err(e) => format!("nobody answers: {e}"),
+            };
+            say(&out)?;
         }
         "sh" => {
             let o = crate::os::line(text).into_std().env("PROMPT", heard).output()?;
@@ -167,6 +176,11 @@ fn step(s: &Value, n: usize, heard: &str, mcp: &Value, lines: &mut Lines) -> Res
                     break;
                 }
             }
+        }
+        // Translate what was asked for with this dictionary; what is not in it comes back as it is.
+        "words" => {
+            let asked: Vec<String> = heard.lines().rev().find_map(|l| serde_json::from_str(l).ok()).context("nothing to translate")?;
+            say(&json!(asked.iter().map(|t| v[t.trim()].as_str().unwrap_or(t)).collect::<Vec<_>>()).to_string())?;
         }
         // Renew the login, as real ones do in the middle of their work.
         "renew" => {

@@ -29,7 +29,7 @@ async function world(name, config, files = {}) {
   const port = await free()
   for (const d of ['home', 'rolica/config', 'fake']) mkdirSync(join(dir, d), { recursive: true })
   for (const [f, t] of Object.entries(files)) writeFileSync(join(dir, f), t)
-  writeFileSync(join(dir, 'rolica/config/config.toml'), `port = ${port}\nnotify = false\nlearn_roles = false\n${config(dir)}`)
+  writeFileSync(join(dir, 'rolica/config/config.toml'), `port = ${port}\nnotify = false\nlearn_roles = false\nkey_in_file = true\n${config(dir)}`)
   const env = { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', HOME: join(dir, 'home'), ROLICA_HOME: join(dir, 'rolica'), ...nowhere }
   servers.push(spawn(BIN, ['serve'], { env, stdio: 'ignore' }))
   const token = () => readFileSync(join(dir, 'rolica/data/user.token'), 'utf8').trim()
@@ -41,15 +41,18 @@ async function world(name, config, files = {}) {
   return async () => (await api('/api/ticket')).url
 }
 
+// The team works in English, and says next to it what the user reads.
 const report = (r) => ({ mcp: ['submit_report', { status: 'done', ...r }] })
-const task = (key, title, role, depends_on, files) => ({ key, title, role, depends_on, files, brief: 'Làm đúng như người dùng muốn, giọng ấm áp.' })
+const both = (key, en, vi) => ({ [key]: en, [`${key}_local`]: vi })
+const task = (key, title, about, role, depends_on, files) => ({ key, ...both('title', ...title), about_local: about, role, depends_on, files, brief: 'Do exactly what the user wants, in a warm tone.' })
 const LETTER = '# Thư mời họp phụ huynh\n\nKính gửi quý phụ huynh,\n\nTrân trọng kính mời quý phụ huynh tới dự buổi họp vào **8 giờ sáng Chủ nhật**.\n'
 const TEAM = [
-  { match: '# Task: Viết lá thư', times: 1, steps: [{ crash: true }] },
-  { match: '# Task: Viết lá thư', steps: [{ sleep: 1500 }, { write: ['thu-moi.md', LETTER] }, report({ summary: 'Đã viết lá thư mời nửa trang, có ngày giờ và phòng họp.' })] },
-  { match: '# Task: Đọc soát', steps: [{ sleep: 500 }, report({ summary: 'Lá thư đủ ngày giờ, không có lỗi chính tả.', verdict: 'pass' })] },
+  { match: 'Translate each string into', steps: [{ words: { 'The letter of half a page is written, with the day, the time and the room.': 'Đã viết lá thư mời nửa trang, có ngày giờ và phòng họp.' } }] },
+  { match: '# Task: Write the letter', times: 1, steps: [{ crash: true }] },
+  { match: '# Task: Write the letter', steps: [{ sleep: 1500 }, { write: ['thu-moi.md', LETTER] }, report(both('summary', 'The letter of half a page is written, with the day, the time and the room.', 'Đã viết xong lá thư mời.'))] },
+  { match: '# Task: Proofread', steps: [{ sleep: 500 }, report({ ...both('summary', 'The letter has the day and the time, and there are no spelling mistakes.', 'Lá thư đủ ngày giờ, không có lỗi chính tả.'), verdict: 'pass' })] },
   { match: 'All tasks of', steps: [{ mcp: ['submit_for_review', { mission_id: '$mission', summary: 'Lá thư mời họp phụ huynh đã xong.', how_to_test: 'Mở lá thư và đọc lại ngày giờ.' }] }, { say: 'Mời bạn xem.' }] },
-  { match: 'Chủ nhật', steps: [{ mcp: ['propose_plan', { title: 'Thư mời họp phụ huynh', goal: 'Một lá thư nửa trang mời phụ huynh họp lúc 8 giờ sáng Chủ nhật.', tasks: [task('viet', 'Viết lá thư', 'writer', [], ['thu-moi.md']), task('soat', 'Đọc soát lá thư', 'reviewer', ['viet'], [])] }] }, { say: 'Kế hoạch đây ạ.' }] },
+  { match: 'Chủ nhật', steps: [{ mcp: ['propose_plan', { ...both('title', "Invitation to the parents' meeting", 'Thư mời họp phụ huynh'), ...both('goal', 'A letter of half a page that invites the parents to the meeting at 8 in the morning on Sunday.', 'Một lá thư nửa trang mời phụ huynh họp lúc 8 giờ sáng Chủ nhật.'), tasks: [task('write', ['Write the letter', 'Viết lá thư'], 'Viết lá thư nửa trang, giọng ấm áp.', 'writer', [], ['thu-moi.md']), task('proof', ['Proofread the letter', 'Đọc soát lá thư'], 'Đọc lại để không còn lỗi.', 'reviewer', ['write'], [])] }] }, { say: 'Kế hoạch đây ạ.' }] },
   { match: 'Message from the user', steps: [{ mcp: ['ask_user', { question: 'Buổi họp diễn ra khi nào?', options: ['8 giờ sáng Chủ nhật', '19 giờ thứ Sáu'] }] }, { say: 'Tôi cần biết ngày giờ.' }] },
 ]
 const team = (d) => `official_only = false\nallow_unsandboxed = true\nleader_harnesses = ["claude"]
@@ -214,6 +217,7 @@ try {
   await look('06-question')
   await press('8 giờ sáng Chủ nhật')
   await sees('Đồng ý, bắt đầu')
+  await sees('Một lá thư nửa trang mời phụ huynh')
   await look('07-plan')
   await press('Đồng ý, bắt đầu')
   await sees('sẽ tự làm lại')

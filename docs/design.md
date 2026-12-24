@@ -20,6 +20,9 @@ Một binary Rust chạy nền, giữ trạng thái trong SQLite, và phục v�
 | Kho | `src/store.rs`, `src/gate.rs`, `src/oauth.rs` | Skill, MCP server, plugin; cổng tới MCP server |
 | Hook và quy tắc công cụ | `src/hooks.rs` | Một cách gọi tên công cụ cho mọi CLI |
 | Giới hạn | `src/sandbox/`, `src/os/` | Một tệp cho mỗi hệ điều hành |
+| Đăng nhập, khoá | `src/vault.rs`, `src/logins.rs` | Kho mã hoá; chỗ đăng nhập riêng của từng CLI |
+| Ngôn ngữ | `src/lang.rs`, `src/translate.rs`, `lang/` | Chữ cho người dùng, tiếng Anh cho agent, nút dịch |
+| Terminal của mọi hệ | `src/shells.rs`, `src/fonts.rs` | PATH và gợi ý lệnh cho từng shell; phông chữ của máy |
 | Git | `src/git.rs` | Bản sao làm việc, gộp, lịch sử của thư mục thường |
 | Vai trò, ngữ cảnh | `src/roles.rs`, `src/context.rs` | Thư viện vai trò, ghi chú dự án |
 | HTTP, terminal | `src/api.rs`, `src/terminal.rs` | API, WebSocket, quyền; lệnh sinh ra từ danh sách hành động |
@@ -79,18 +82,62 @@ Giao diện đăng nhập bằng liên kết dùng một lần, sau đó dùng c
 Agent, MCP server chạy trên máy, lệnh kiểm tra và lệnh chuẩn bị đều chạy qua `rolica __sandbox`.
 
 - **Ghi:** bản sao của việc (nếu vai trò có quyền), thư mục tạm, cache gói, thư mục trạng thái của CLI đang dùng, và các thư mục trực tiếp đã được đồng ý.
-- **Ẩn:** các đường dẫn trong `hidden_paths`, dữ liệu và cấu hình của Rolica, dự án gốc của người dùng, thư mục của các CLI khác.
+- **Ẩn:** các đường dẫn trong `hidden_paths`, dữ liệu và cấu hình của Rolica, đăng nhập đã mã hoá, dự án gốc của người dùng, thư mục của các CLI khác.
 - **Không chặn:** mạng TCP.
 
 | Hệ | Cơ chế | Khác biệt |
 |---|---|---|
-| Linux | Landlock và seccomp | Chặn cả Unix socket, để agent không tới được D-Bus, kho mật khẩu và systemd. Kernel chưa có Landlock ABI 9 thì cấm hẳn socket `AF_UNIX` và io_uring |
-| macOS | `sandbox-exec` | Chặn thêm Apple Events, `launchctl`, `open`, `osascript` |
-| Windows | Token `WRITE_RESTRICTED` và job object | Chỉ giới hạn ghi, không ẩn được tệp đọc. Nơi mà mọi người dùng của máy đều ghi được (nhóm `Everyone`) thì agent cũng ghi được, vì thiếu nhóm này thì ngay cả thiết bị `NUL` cũng không dùng được |
+| Linux 6.12 trở lên | Landlock và seccomp (`linux.rs`) | Chặn cả Unix socket, để agent không tới được D-Bus, kho mật khẩu và systemd. Kernel chưa có Landlock ABI 9 thì cấm hẳn socket `AF_UNIX` và io_uring |
+| Linux cũ hơn | Cách nhìn đĩa riêng bằng namespace (`view.rs`) và seccomp | Landlock ở đó chưa có, hoặc chưa ngăn được việc gửi tín hiệu tới tiến trình khác. Mọi thứ thành chỉ đọc, thư mục ẩn bị một thư mục rỗng che, và agent chỉ thấy tiến trình của chính nó. Hệ cấm namespace (Ubuntu 24.04 mặc định) thì dùng Landlock ở mức kernel có |
+| macOS | `sandbox-exec` (`macos.rs`) | Chặn thêm Apple Events, `launchctl`, `open`, `osascript` |
+| Windows | Token `WRITE_RESTRICTED`, mức toàn vẹn thấp hơn bình thường, job object (`windows.rs`) | Ghi: chỉ nơi có tên trong token. Đọc: thư mục ẩn mang nhãn không cho mức thấp hơn đọc hay đi qua. Nhãn được đặt lại trước mỗi lượt chạy và nằm lại trên thư mục; nó không ảnh hưởng tới chương trình bình thường của người dùng. Nơi mà nhóm `Everyone` ghi được thì agent cũng ghi được |
 
-`sandbox::strength` thử thật để biết máy giới hạn được đến đâu. Không giới hạn được ghi thì đội không chạy, trừ khi người dùng bật `allow_unsandboxed`; `Policy.required` chặn thêm một lần ngay lúc khởi động tiến trình.
+Windows có ba điều cần nhớ khi sửa:
 
-Khi agent kết thúc, mọi tiến trình mang nhãn của lượt đó bị dừng, kể cả tiến trình đã tách nhóm.
+- Mức toàn vẹn chỉ có thứ tự cao thấp, nên hai agent chạy cùng lúc đọc được bản sao của nhau nếu biết tên. Tên là ngẫu nhiên và thư mục cha không cho liệt kê.
+- Thư mục được ghi mang nhãn mức bình thường nhưng không từ chối gì. Đừng hạ nhãn xuống: chương trình nằm trong thư mục nhãn thấp sẽ bị chạy với ít quyền hơn, kể cả khi người dùng tự mở.
+- Token mất quyền `SeChangeNotifyPrivilege`, nhờ vậy nhãn trên một thư mục che được cả bên trong mà không phải sửa từng tệp.
+
+### Các cách đã cân nhắc và không chọn
+
+| Cách | Vì sao không |
+|---|---|
+| Container, máy ảo | Bắt người dùng cài thêm và có quyền quản trị; đăng nhập, trình duyệt và tệp của người dùng nằm ngoài đó |
+| bubblewrap, firejail | Phải cài riêng trên từng distro. `view.rs` gọi cùng những lời gọi hệ thống đó |
+| Người dùng Windows riêng | Cần quyền quản trị khi cài, và CLI không thấy đăng nhập của người dùng |
+| AppContainer | Không gọi được `127.0.0.1`, nơi cổng MCP của Rolica nằm |
+| Microsoft MXC (`mxc-sdk`) | Chỉ có trên các bản Windows 11 mới, kéo theo TLS thứ hai, máy ảo WSL và phần gửi số liệu |
+| Sandbox có sẵn của từng CLI | Mỗi CLI một kiểu, có CLI không có, và không bao được MCP server hay lệnh kiểm tra |
+
+`sandbox::strength` thử thật để biết máy giới hạn được đến đâu. Không giới hạn được ghi thì đội không chạy, trừ khi người dùng bật `allow_unsandboxed`; `Policy.required` chặn thêm một lần ngay lúc khởi động tiến trình. Trên Windows, nếu cách tốt hơn làm hỏng việc bình thường (chạy `cmd`, sửa tệp có sẵn, gọi `127.0.0.1`) thì Rolica bỏ mức toàn vẹn và chỉ giữ phần chặn ghi. `ROLICA_OTHER_WAY=1` ép dùng cách dự phòng, để thử.
+
+Agent nộp báo cáo rồi mà không dừng thì bị dừng sau 90 giây, để không tốn hạn mức của người dùng. Khi agent kết thúc, mọi tiến trình mang nhãn của lượt đó cũng bị dừng, kể cả tiến trình đã tách nhóm.
+
+## Đăng nhập và khoá
+
+`vault.rs` giữ mọi thứ bí mật trong `data/vault.json`: từng mục mã hoá bằng AES-256-GCM, tên mục là dữ liệu xác thực kèm theo. Khoá của kho nằm ở nơi tốt nhất máy có:
+
+| Hệ | Nơi giữ khoá |
+|---|---|
+| macOS | Keychain |
+| Windows | DPAPI, gắn với tài khoản Windows |
+| Linux | Secret Service (GNOME Keyring, KWallet), không có thì `systemd-creds`, không có nữa thì tệp chỉ chủ máy đọc được |
+
+`logins.rs` cho mỗi CLI một chỗ ngồi (`Seat`): thư mục đăng nhập riêng, chỉ cho CLI biết bằng cách mà chính CLI đó hỗ trợ (`CODEX_HOME`, `COPILOT_HOME`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `XDG_DATA_HOME`, `--gemini-dir`). Trên Linux thư mục này nằm trong bộ nhớ. Trên hệ khác, tệp chỉ tồn tại khi CLI đang chạy. CLI tự làm mới đăng nhập ở đó và Rolica cất bản mới vào kho.
+
+- Đăng nhập (`Engine::sign_in`) là lúc người dùng tự làm trong chương trình của hãng, không có agent nào, nên không bị giới hạn và mở được trình duyệt.
+- Trên macOS, Claude Code dùng Keychain. Trong giới hạn nó đọc được mà không ghi được, nên đăng nhập làm mới sẽ mất. Vì vậy Rolica không cho nó gọi `/usr/bin/security`, và nó tự chuyển sang ghi tệp vào chỗ ngồi.
+- Copilot trên macOS và Windows tự dùng kho của hệ, nên Rolica không giữ hộ.
+- CLI mà người dùng đã đăng nhập từ trước vẫn chạy bằng đăng nhập đó. Giao diện nói rõ khi nó nằm trong tệp không mã hoá, và mời đăng nhập lại một lần.
+
+## Ngôn ngữ
+
+Chữ trong mã là tiếng Anh và cũng là khoá tra. `tr!("text {0}", x)` gói câu lại; `lang::local()` mở ra bằng ngôn ngữ của người dùng, `lang::english()` mở ra cho agent và nhật ký. Trên giao diện là `` tr`Hello ${name}` ``. Mỗi ngôn ngữ một tệp trong `lang/`, và test `every_text_is_there_in_every_language` nói câu nào còn thiếu.
+
+- Agent nói với nhau, viết báo cáo và ghi chú bằng tiếng Anh; `check_english` trả lại báo cáo viết bằng tiếng khác. Trưởng nhóm nói với người dùng bằng ngôn ngữ của giao diện.
+- Chữ tiếng Anh do agent viết có nút dịch. `translate.rs` nhờ một CLI đã đăng nhập, dùng model rẻ nhất, và nhớ bản dịch.
+- Thêm câu mới: sửa mã, thêm vào `lang/vi.json`, rồi `node tests/words.mjs` để Antigravity dịch phần còn thiếu của các ngôn ngữ khác.
+- Cửa sổ dòng lệnh không vẽ được chữ thì `lang::for_console()` bỏ dấu tiếng Việt, hoặc chuyển sang tiếng Anh.
 
 ## CLI chính chủ
 
@@ -139,6 +186,10 @@ Mỗi adapter phân loại lỗi thành `Limited`, `Login` hoặc `Failed`. Vớ
 ## Kiểm thử
 
 `tests/everywhere.rs` (ba hệ điều hành) và `tests/e2e.rs` (thêm phần riêng của Linux) chạy binary thật, giới hạn thật và Git thật. Agent là `rolica __fake-agent`, một ACP agent làm theo kịch bản JSON (`src/fake.rs`). Lỗi nào từng gặp ở lịch chạy hay sandbox thì có một kịch bản ở đó.
+
+`tests/real.rs` cài năm CLI bản mới nhất từ hãng rồi cho Claude Code, Codex, OpenCode và Copilot làm một nhiệm vụ với model giả lập (`tests/mock_model.py`), nên không cần tài khoản. Nó tải vài trăm MB, vì vậy chỉ chạy khi được gọi: `cargo test --test real -- --ignored --nocapture`. `ROLICA_TEST_HERE="claude codex"` dùng CLI có sẵn trên máy.
+
+`tests/distros.sh` chạy `everywhere` trong container của nhiều distro Linux. `ROLICA_OTHER_WAY=1` chạy cùng bộ kiểm thử với cách giới hạn dự phòng.
 
 `tests/newcomer.mjs` là một người chưa từng dùng máy tính: mở lần đầu trên máy không có mạng, rồi giao việc, trả lời, duyệt, xem, nhận, hoàn tác một lá thư, tạo dự án, và giao việc chỉ bằng bàn phím. Nó bấm vào chữ nhìn thấy được, như người thật. Mỗi màn hình được đo ở nền sáng, nền tối và cửa sổ hẹp:
 

@@ -17,14 +17,18 @@ struct Place {
 }
 
 #[cfg(unix)]
+/// Asks for a folder that the user has named in a variable.
+type Var<'a> = &'a dyn Fn(&str) -> Option<PathBuf>;
+
+#[cfg(unix)]
 /// Lines that put `bin` in front of the search path, for each kind of shell.
-fn places(home: &Path, bin: &Path, has: &dyn Fn(&str) -> bool) -> Vec<Place> {
+fn places(home: &Path, bin: &Path, has: &dyn Fn(&str) -> bool, var: Var) -> Vec<Place> {
     let dir = bin.to_string_lossy().into_owned();
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
+    let config = var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
     // Single quotes hold everything but themselves in all of them; nobody has one in the name of their folder.
     let sh = format!("case \":$PATH:\" in *:'{dir}':*) ;; *) PATH='{dir}':\"$PATH\"; export PATH ;; esac");
     let place = |make: bool, file: PathBuf, lines: String| Place { make, file, lines };
-    let zsh = std::env::var_os("ZDOTDIR").map(PathBuf::from).unwrap_or_else(|| home.into());
+    let zsh = var("ZDOTDIR").unwrap_or_else(|| home.into());
     // The first of these that exists is the only one a login bash reads.
     let login = [".bash_profile", ".bash_login", ".profile"].map(|f| home.join(f));
     let login = login.iter().find(|f| f.exists()).unwrap_or(&login[2]).clone();
@@ -59,9 +63,9 @@ fn places(home: &Path, bin: &Path, has: &dyn Fn(&str) -> bool) -> Vec<Place> {
 
 #[cfg(unix)]
 /// Tell the shells of this machine where `rolica` is. Returns the files that were changed.
-pub fn set_up(home: &Path, bin: &Path, has: &dyn Fn(&str) -> bool) -> Vec<PathBuf> {
+pub fn set_up(home: &Path, bin: &Path, has: &dyn Fn(&str) -> bool, var: Var) -> Vec<PathBuf> {
     let mut out = vec![];
-    for p in places(home, bin, has) {
+    for p in places(home, bin, has, var) {
         let old = std::fs::read_to_string(&p.file).ok();
         if (old.is_none() && (!p.make || p.file.exists())) || old.as_ref().is_some_and(|o| o.contains(MARK)) {
             continue;
@@ -78,8 +82,8 @@ pub fn set_up(home: &Path, bin: &Path, has: &dyn Fn(&str) -> bool) -> Vec<PathBu
         }
     }
     // These two look for completions by the name of the program.
-    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".local/share"));
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
+    let data = var("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+    let config = var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
     for (shell, file) in [("bash", data.join("bash-completion/completions/rolica")), ("fish", config.join("fish/completions/rolica.fish"))] {
         if has(shell)
             && let Ok(text) = completions(shell)
@@ -137,8 +141,8 @@ mod tests {
         crate::os::make_executable(&prog).unwrap();
         let path = std::env::var("PATH").unwrap();
         let has = |s: &str| crate::os::which(s, &path).is_some();
-        let first = set_up(&home, &bin, &has);
-        assert!(!first.is_empty() && set_up(&home, &bin, &has).is_empty(), "{first:?}");
+        let first = set_up(&home, &bin, &has, &|_| None);
+        assert!(!first.is_empty() && set_up(&home, &bin, &has, &|_| None).is_empty(), "{first:?}");
         for (shell, args) in [
             ("bash", &["-l", "-c"][..]),
             ("bash", &["-i", "-c"]),

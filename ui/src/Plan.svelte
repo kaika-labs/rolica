@@ -35,7 +35,7 @@
   {#if !mission}<p class="dim">{tr`This plan is gone.`}</p>
   {:else if !now}<p class="dim">{tr`There is a newer version.`}</p>
   {:else if open}
-    {#if !brief}<ol>
+    {#if !brief}{#if mission.goal}<p class="goal">{mission.goal}</p>{/if}<ol>
       {#each tasks as t (t.id)}
         <li><button onclick={() => (store.openMission(mission.id), (store.view.task = t.id))}>
           <Avatar role={t.role} size={30} /><span class="grow"><span>{t.title}</span><small>{store.role(t.role)?.title ?? t.role}</small></span>
@@ -58,6 +58,7 @@
   .head { display: grid; overflow-wrap: anywhere; }
   small { display: block; color: var(--dim); font-size: 0.86rem; }
   .open .head small { color: var(--you-text); font-weight: 600; }
+  .goal { color: var(--soft); font-size: 0.95rem; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; max-height: 14rem; overflow-y: auto; }
   ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.15rem; }
   li button { width: 100%; display: flex; align-items: center; gap: 0.75rem; padding: 0.4rem 0.5rem; margin: 0 -0.5rem; border-radius: 0.6rem; line-height: 1.35; }
   li button:hover { background: color-mix(in srgb, var(--you) 15%, transparent); }

@@ -62,7 +62,7 @@ fn the_real_programs_work() {
     let s = loop {
         let s = w.get("/api/state");
         let done = |c: &&str| of(&s, c)["installed"] == true && of(&s, c)["status"] != "checking";
-        if clis.iter().all(|c| done(&c)) || begun.elapsed() > Duration::from_secs(900) {
+        if clis.iter().all(done) || begun.elapsed() > Duration::from_secs(900) {
             break s;
         }
         std::thread::sleep(Duration::from_secs(1));
@@ -91,7 +91,7 @@ fn the_real_programs_work() {
         let begun = Instant::now();
         let s = loop {
             let s = w.get("/api/state");
-            if s["mission"][0]["status"] == "in_review" || begun.elapsed() > Duration::from_secs(400) {
+            if s["mission"][0]["status"] == "in_review" || begun.elapsed() > Duration::from_secs(240) {
                 break s;
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -109,6 +109,14 @@ fn the_real_programs_work() {
                 println!("{runs:?}\n{log}\n");
                 wrong.push(*c);
             }
+        }
+        println!("after {} seconds: {}", begun.elapsed().as_secs(), s["mission"][0]["status"]);
+        if s["mission"][0]["status"] != "in_review" {
+            for r in World::runs(&s, "check") {
+                println!("{r}\n{}\n", w.act("run.log", json!({"id":r["id"]})).unwrap());
+            }
+            println!("{}\n{}", s["task"], s["message"]);
+            wrong.push("the review");
         }
         assert!(wrong.is_empty(), "{wrong:?}");
     }));
