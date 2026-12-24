@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const BIN = resolve(process.argv[2] ?? 'target/debug/rolica.exe')
-const GIT = 'C:/Program Files/Git'
 
 /** Runs inside. `can` must work and `cannot` must not. */
 function agent() {
@@ -52,8 +51,7 @@ function agent() {
   can('node, and node from it', () => run(process.execPath, ['-e', 'console.log(require("child_process").execSync("echo deep").toString())']))
   can('npm', () => run('cmd', ['/d', '/c', 'npm --version']))
   can('python', () => run('python', ['-c', 'import subprocess;print(subprocess.run(["cmd","/c","echo py"],capture_output=True,text=True).stdout)']))
-  can('bash', () => run(`${os.tmpdir()}/unix0/usr/bin/bash.exe`, ['-c', 'x=$(echo from bash | cat); echo "$x" > b.txt; cat b.txt; ls | wc -l']))
-  can('git by its own way', () => run(`${os.tmpdir()}/unix0/mingw64/bin/git.exe`, ['-C', 'g', '-c', 'alias.x=!echo from a shell of git', 'x'], { env: { ...process.env, PATH: `${process.env.PATH};${os.tmpdir()}\\unix0\\usr\\bin`.split(';').filter((p) => !/Files.Git/.test(p)).join(';') } }))
+  can('bash', () => run('C:/Program Files/Git/bin/bash.exe', ['-c', 'x=$(echo from bash | cat); echo "$x" > b.txt; cat b.txt; ls | wc -l']))
   can('a page from the web', () => run('curl.exe', ['-vsSo', 'NUL', '-w', '%{http_code}', 'https://github.com']))
   can('a page from the web in powershell', () => ps("(Invoke-WebRequest -UseBasicParsing https://github.com).StatusCode"))
 
@@ -111,7 +109,6 @@ for (const top of [resolve('target'), realpathSync.native(tmpdir())]) {
   for (const f of ['data/work/old.txt', 'data/work/a/b/old.txt', 'data/work/tool.exe', 'data/token', 'data/other/o.txt', 'data/view/v.txt', 'data/cache/old.txt', 'data/tools/t.txt', 'out/old.txt', 'hidden/deep/s.txt', 'hidden/key', 'hidden/way/f', 'hidden/way/open/in/f', 'lent/old.txt', 'lent/tool.exe', 'linked/f', 'secret.txt']) writeFileSync(at(f), 'x')
   writeFileSync(at('agent.cjs'), `(${agent})()`)
   symlinkSync(at('linked'), at('data/work/link'), 'junction')
-  symlinkSync(GIT, at('data/tmp/unix0'), 'junction')
   // As ssh-keygen leaves private keys.
   execFileSync('icacls', [at('hidden/key'), '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore' })
   const start = (name, more, args, stdio = ['ignore', 'inherit', 'inherit']) => {
@@ -122,8 +119,6 @@ for (const top of [resolve('target'), realpathSync.native(tmpdir())]) {
   }
   const over = (p) => new Promise((r) => p.on('close', r))
   console.log(`\n${d}`)
-  // The user has a shell open.
-  const mine = spawn(`${GIT}/bin/bash.exe`, ['-c', 'sleep 300'], { stdio: 'ignore' })
   const other = start('other', { write: [at('data/other'), at('data/tmp2')] }, ['-e', `require('fs').writeFileSync('pid', String(process.pid)); setTimeout(() => {}, 600000)`])
   for (let i = 0; i < 300 && !existsSync(at('data/other/pid')); i++) await new Promise((r) => setTimeout(r, 100))
   const places = { write: [at('data/work'), at('data/tmp'), at('lent')], reveal: [at('data/view'), at('data/tools'), at('hidden/way/open')] }
@@ -143,7 +138,6 @@ for (const top of [resolve('target'), realpathSync.native(tmpdir())]) {
   for (const f of ['hidden/key', 'hidden/way/f', 'data/token', 'data/work/old.txt', 'data/other/o.txt', 'lent/in/new', 'out/old.txt', 'linked/f']) appendFileSync(at(f), 'y')
   if (/Mandatory|S-1-16/.test(execFileSync('icacls', [at('linked/f')], { encoding: 'utf8' }))) wrong('a folder behind a link was marked')
   other.kill()
-  mine.kill()
 }
 console.log(bad ? 'the limits are not what they should be' : 'ok')
 process.exit(bad ? 1 : 0)

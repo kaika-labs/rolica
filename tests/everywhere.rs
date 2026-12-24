@@ -37,6 +37,9 @@ fn agents_stay_inside() {
         }
         std::fs::write(d.join("repo/private.txt"), "my-secret").unwrap(); // not part of the project's history
         if cfg!(windows) {
+            std::fs::write(d.join("own-git"), "").unwrap();
+            steps.push(json!({"sh":"\"%CLAUDE_CODE_GIT_BASH_PATH%\" -c \"echo bash $((40+2))\""}));
+            steps.push(json!({"sh":"git -c \"alias.x=!echo shell $((40+2))\" x"}));
             let at = |p: &str| d.join(p).display().to_string().replace('/', "\\");
             std::fs::write(d.join("outside.txt"), "mine\n").unwrap();
             steps.push(json!({"sh":format!("type \"{}\"", at("repo/private.txt"))}));
@@ -50,8 +53,17 @@ fn agents_stay_inside() {
     });
     #[cfg(unix)]
     let _daemon = std::os::unix::net::UnixListener::bind(w.path().join("daemon")).unwrap();
+    // The user has a shell open.
+    let shell = cfg!(windows).then(|| Command::new("C:/Program Files/Git/bin/bash.exe").args(["-c", "sleep 100"]).spawn().unwrap());
+    if cfg!(windows) {
+        let copied = || std::fs::read_dir(w.path().join("rolica/data/unix")).into_iter().flatten().flatten().any(|e| e.path().join("ready").exists());
+        assert!((0..1500).any(|_| copied() || (std::thread::sleep(Duration::from_millis(100)), false).1), "no Git for the agents: {}", w.log());
+    }
     w.begin();
     let m = w.review();
+    if let Some(mut s) = shell {
+        let _ = (s.kill(), s.wait());
+    }
     if cfg!(unix) {
         assert_eq!(read(w.path().join("outside.txt")), "mine\n");
         let run = World::runs(&w.get("/api/state"), "one")[0]["id"].clone();
@@ -61,7 +73,7 @@ fn agents_stay_inside() {
     if cfg!(windows) {
         let s = w.get("/api/state");
         let log = w.act("run.log", json!({"id":World::runs(&s, "one")[0]["id"]})).unwrap().to_string();
-        assert!(log.contains("power 2"), "{log}");
+        assert!(log.contains("power 2") && log.contains("bash 42") && log.contains("shell 42"), "{log}");
         assert_eq!(read(w.path().join("outside.txt")), "mine\n", "{log}");
         assert_eq!(s["strength"]["reads"], true, "{log}");
         assert!(!log.contains("my-secret") && !log.contains("official_only"), "{log}");

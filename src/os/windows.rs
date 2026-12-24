@@ -146,55 +146,69 @@ pub fn link_dir(src: &Path, dst: &Path) -> Result<()> {
     ensure!(o.status.success(), "mklink: {}", String::from_utf8_lossy(&o.stderr));
     Ok(())
 }
-/// The programs of Git for Windows, MSYS2 and Cygwin share a place in memory, named after the folder they lie in. Agents
-/// do not get into the one that a shell of the user made, and then theirs would not even start. So each agent goes to
-/// these folders by a way of its own, in `tmp`. Returns its PATH, and what else its Bash wants to know.
+/// Git for Windows, where a folder of `path` belongs to one, and its copy for agents in Rolica's own `home`.
 ///
-/// The programs in `cmd` and `bin` of Git only start others, and by the usual way; those are named here directly. The
-/// small Unix programs come last, as `find` and `sort` mean something else on Windows.
-pub fn apart(path: &str, tmp: &Path) -> (String, Vec<(&'static str, String)>) {
-    let mut ways: Vec<(PathBuf, PathBuf)> = vec![];
-    let (mut dirs, mut last): (Vec<PathBuf>, Vec<PathBuf>) = (vec![], vec![]);
-    let mut more = vec![];
-    for d in std::env::split_paths(path) {
-        let shares = |r: &&Path| r.join("usr/bin/msys-2.0.dll").is_file() || r.join("bin/cygwin1.dll").is_file();
-        let Some(root) = d.ancestors().take(4).find(shares) else {
-            dirs.push(d);
-            continue;
-        };
-        let rest = d.strip_prefix(root).unwrap();
-        let mut way = ways.iter().find(|w| w.0 == root).map(|w| w.1.clone());
-        if way.is_none() {
-            let new = tmp.join(format!("unix{}", ways.len()));
-            if new.exists() || link_dir(root, &new).is_ok() {
-                ways.push((root.into(), new.clone()));
-                way = Some(new);
+/// Its Unix programs, Bash above all, share a place in memory that is named after the folder they lie in. Agents do not
+/// get into the one that a shell of the user made, and then theirs would not even start.
+fn git_of(dir: &Path, home: &Path) -> Option<(PathBuf, PathBuf)> {
+    let root = dir.ancestors().take(4).find(|r| r.join("usr/bin/msys-2.0.dll").is_file() && r.join("cmd/git.exe").is_file())?;
+    if root.starts_with(home) {
+        return Some((root.into(), root.into()));
+    }
+    let mut mark = root.to_string_lossy().to_lowercase();
+    for f in ["usr/bin/msys-2.0.dll", "cmd/git.exe"] {
+        let m = root.join(f).metadata().ok()?;
+        mark += &format!(" {} {:?}", m.len(), m.modified().ok()?);
+    }
+    use sha2::{Digest, Sha256};
+    let name: String = Sha256::digest(mark.as_bytes())[..4].iter().map(|b| format!("{b:02x}")).collect();
+    Some((root.into(), home.join("unix").join(name)))
+}
+
+/// Make the copies that `apart` leads to. That takes a while, and 300 MB.
+pub fn copy_git(path: &str, home: &Path) -> Result<()> {
+    fn copy(src: &Path, dst: &Path) -> Result<()> {
+        std::fs::create_dir_all(dst)?;
+        for e in std::fs::read_dir(src)?.flatten() {
+            let (kind, name) = (e.file_type()?, e.file_name());
+            if kind.is_dir() && !["doc", "man", "info", "locale", "gtk-doc"].iter().any(|d| name == *d) {
+                copy(&e.path(), &dst.join(name))?;
+            } else if kind.is_file() {
+                std::fs::copy(e.path(), dst.join(name))?;
             }
         }
-        let Some(way) = way else {
-            dirs.push(d);
-            continue;
-        };
-        let native = ["mingw64", "clangarm64", "mingw32"].into_iter().find(|m| root.join(m).join("bin").join("git.exe").is_file());
-        let starts = rest.as_os_str().eq_ignore_ascii_case("cmd") || rest.as_os_str().eq_ignore_ascii_case("bin");
-        let (Some(native), true) = (native, starts) else {
-            dirs.push(way.join(rest));
-            continue;
-        };
-        dirs.push(way.join(native).join("bin"));
-        let unix = way.join("usr").join("bin");
-        let bash = unix.join("bash.exe");
-        if more.is_empty() && bash.is_file() {
-            more.push(("MSYSTEM", native.to_uppercase()));
-            more.extend(["CLAUDE_CODE_GIT_BASH_PATH", "OPENCODE_GIT_BASH_PATH"].map(|k| (k, bash.to_string_lossy().into_owned())));
-        }
-        last.push(unix);
+        Ok(())
     }
-    for d in last {
-        if !dirs.contains(&d) {
-            dirs.push(d);
+    let all: BTreeSet<(PathBuf, PathBuf)> = std::env::split_paths(path).filter_map(|d| git_of(&d, home)).filter(|(a, b)| a != b).collect();
+    for old in std::fs::read_dir(home.join("unix")).into_iter().flatten().flatten().map(|e| e.path()) {
+        if !all.iter().any(|(_, to)| *to == old) {
+            let _ = std::fs::remove_dir_all(&old);
         }
     }
+    for (from, to) in all.iter().filter(|(_, to)| !to.join("ready").exists()) {
+        ensure!(free_mb(home).is_none_or(|mb| mb > 2000), "no room for a copy of {}", from.display());
+        let _ = std::fs::remove_dir_all(to);
+        copy(from, to).with_context(|| format!("copy {}", from.display()))?;
+        std::fs::write(to.join("ready"), "")?;
+    }
+    Ok(())
+}
+
+/// The PATH of an agent: with a Git of its own, if there is one, and for the CLIs that ask for it, where its Bash is.
+pub fn apart(path: &str, home: &Path) -> (String, Vec<(&'static str, String)>) {
+    let mut more = vec![];
+    let dirs: Vec<PathBuf> = std::env::split_paths(path)
+        .map(|d| match git_of(&d, home) {
+            Some((from, to)) if from == to || to.join("ready").exists() => {
+                let bash = to.join("bin").join("bash.exe");
+                if more.is_empty() && bash.is_file() {
+                    more.extend(["CLAUDE_CODE_GIT_BASH_PATH", "OPENCODE_GIT_BASH_PATH"].map(|k| (k, bash.to_string_lossy().into_owned())));
+                }
+                to.join(d.strip_prefix(&from).unwrap())
+            }
+            _ => d,
+        })
+        .collect();
     (std::env::join_paths(dirs).map_or(path.into(), |p| p.to_string_lossy().into_owned()), more)
 }
 pub fn link_program(src: &Path, dst: &Path) -> Result<()> {

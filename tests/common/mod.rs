@@ -128,7 +128,12 @@ impl World {
         let d = self.path().to_path_buf();
         let log = std::fs::OpenOptions::new().create(true).append(true).open(d.join("log")).unwrap();
         let _ = std::fs::remove_file(d.join("rolica/data/daemon.json"));
-        let c = Command::new(exe)
+        let mut c = Command::new(exe);
+        if !d.join("own-git").exists() {
+            // Rolica makes a copy of Git for the agents on Windows, which takes too long to do it for each test.
+            c.env("ROLICA_SHARED_GIT", "1");
+        }
+        let c = c
             .arg("serve")
             .env("ROLICA_HOME", d.join("rolica"))
             .env("HOME", d.join("home"))

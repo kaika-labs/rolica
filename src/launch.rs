@@ -442,7 +442,7 @@ impl Engine {
         pol.hidden.extend([self.paths.data.clone(), self.paths.config.clone(), self.logins.root().into()]);
         pol.reveal = vec![self.paths.tools()];
         pol.home = self.paths.data.clone();
-        pol.common = vec![(self.paths.tools(), false), (self.paths.data.join("cache"), true)];
+        pol.common = vec![(self.paths.tools(), false), (self.paths.data.join("cache"), true), (self.paths.data.join("unix"), false)];
         pol
     }
     /// For what runs without a project and without a CLI's login.
@@ -524,7 +524,7 @@ impl Engine {
         env.insert("PATH".into(), self.path());
         #[cfg(windows)]
         {
-            let (path, more) = os::apart(&self.path(), tmp);
+            let (path, more) = os::apart(&self.path(), &self.paths.data);
             env.insert("PATH".into(), path);
             env.extend(more.into_iter().map(|(k, v)| (k.to_string(), v)));
             // No agent is an administrator, to whom belongs what Rolica makes when it was started as one.

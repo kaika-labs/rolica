@@ -180,7 +180,7 @@ impl Rights {
                 _ => {}
             }
         }
-        r.open = text.contains("NO_ACCESS_CONTROL");
+        r.open = text.starts_with("D:NO_ACCESS_CONTROL");
         r
     }
     fn of(path: &Path) -> Result<Rights> {
@@ -314,14 +314,14 @@ const LOWERED: &str = "S:(ML;OICI;NW;;;S-1-16-6144)";
 const READABLE: &str = "S:(ML;OICI;NW;;;ME)";
 const HIDDEN: &str = "S:(ML;OICI;NWNRNX;;;ME)";
 /// For a folder on the way to one that agents may open: it can be passed, and its other contents are hidden.
-const PASSED: &str = "S:(ML;;NW;;;ME)(ML;OICIIO;NWNRNX;;;ME)";
+const PASSED: &str = "S:(ML;OICIIO;NWNRNX;;;ME)";
 
 /// Close a place to agents, but for the way to what is `open` further in. Some files take nothing from their folder,
 /// which is found out the first time.
 fn hide(path: &Path, open: &[&PathBuf]) -> Result<()> {
     let r = Rights::of(path)?;
     let inner: Vec<_> = open.iter().filter(|o| o.starts_with(path) && **o != path).collect();
-    let passed = |r: &Rights| !r.hidden() && r.level.iter().any(|e| flag(e, "IO") && e.contains("NR"));
+    let passed = |r: &Rights| !r.hidden() && r.level.iter().any(|e| !flag(e, "ID") && flag(e, "IO") && e.contains("NR"));
     if !(r.hidden() || passed(&r)) {
         say(path, if inner.is_empty() { HIDDEN } else { PASSED })?;
         each(path, &mut 200_000, &mut |p| {
@@ -348,7 +348,9 @@ fn hide(path: &Path, open: &[&PathBuf]) -> Result<()> {
 /// folders that stay open, those that are there already keep theirs, and agents cannot change them.
 fn lend(path: &Path, kept: bool, me: &Me) -> Result<()> {
     let r = Rights::of(path)?;
-    if me.groups.iter().any(|g| g == ADMINISTRATORS[0]) && !r.open && !r.who.iter().any(|e| e.ends_with(&format!(";FA;;;{})", me.user))) {
+    let all = Described::parse(&format!("D:(A;;FA;;;{})", me.user))?.text()?.who.concat();
+    let own = r.who.iter().any(|e| e.starts_with("(A;") && !flag(e, "IO") && e.split(';').skip(2).eq(all.split(';').skip(2)));
+    if me.groups.iter().any(|g| g == ADMINISTRATORS[0]) && !r.open && !own {
         // Started as an administrator, Rolica sees folders that are open to nobody else, and no agent is one.
         allow(path, &r, &me.user)?;
     }
@@ -803,26 +805,6 @@ mod tests {
         take_back(&t.join("lent"));
         assert!(!level("lent").lowered() && !level("lent/in/f").lowered() && level("lent/in/new").level.is_empty(), "{:?}", level("lent/in/new"));
 
-        for (n, outer, inner) in [
-            ("io", "S:(ML;OICIIO;NWNRNX;;;ME)", ""),
-            ("both", "S:(ML;OICIIO;NWNRNX;;;ME)", "S:(ML;OICIIO;NWNRNX;;;ME)"),
-            ("turned", "S:(ML;OICIIO;NWNRNX;;;ME)(ML;;NW;;;ME)", "S:(ML;OICIIO;NWNRNX;;;ME)(ML;;NW;;;ME)"),
-            ("in hidden", HIDDEN, "S:(ML;OICIIO;NWNRNX;;;ME)"),
-            ("plain in hidden", HIDDEN, "S:(ML;;NW;;;ME)"),
-        ] {
-            let at = t.join(n);
-            std::fs::create_dir_all(at.join("a/b")).unwrap();
-            std::fs::write(at.join("a/f"), "x").unwrap();
-            println!("== {n}: {:?}", say(&at, outer));
-            if !inner.is_empty() {
-                println!("inner: {:?}", say(&at.join("a"), inner));
-            }
-            std::fs::write(at.join("a/new"), "x").unwrap();
-            std::fs::write(at.join("new"), "x").unwrap();
-            for p in ["", "new", "a", "a/f", "a/new", "a/b"] {
-                println!("{p:6} {:?}", Rights::of(&at.join(p)).unwrap().level);
-            }
-        }
         let open = t.join("shut/a/open");
         hide(&t.join("shut"), &[&open]).unwrap();
         say(&open, READABLE).unwrap();

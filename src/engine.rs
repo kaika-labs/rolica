@@ -286,8 +286,17 @@ impl Engine {
                     tracing::warn!("the folder for work without a project: {e:#}");
                 }
                 if cfg!(windows) && pruned.is_none() {
-                    let me = me.clone();
-                    let _ = tokio::task::spawn_blocking(move || sandbox::prepare(&me.plain_policy("prepare"))).await;
+                    let him = me.clone();
+                    let _ = tokio::task::spawn_blocking(move || sandbox::prepare(&him.plain_policy("prepare"))).await;
+                    #[cfg(windows)]
+                    if std::env::var_os("ROLICA_SHARED_GIT").is_none() {
+                        let (path, home) = (me.path(), me.paths.data.clone());
+                        tokio::task::spawn_blocking(move || {
+                            if let Err(e) = os::copy_git(&path, &home) {
+                                tracing::warn!("agents share Git with the user: {e:#}");
+                            }
+                        });
+                    }
                 }
                 me.probe_all().await;
                 me.poke();
