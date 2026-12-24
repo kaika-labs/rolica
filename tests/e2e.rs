@@ -502,7 +502,7 @@ fn a_check_that_does_not_know_when_to_stop() {
     let w = World::new(vec![rules], "");
     w.act(
         "project.edit",
-        json!({"project":w.project,"checks":["(yes background & sleep 600 & ) ; head -c 300000000 /dev/zero | tr '\\0' x; echo; echo the end"]}),
+        json!({"project":w.project,"checks":["(yes background & sleep 600 & ) ; head -c 120000000 /dev/zero | tr '\\0' x; echo; echo the end"]}),
     )
     .unwrap();
     w.begin();
@@ -510,7 +510,7 @@ fn a_check_that_does_not_know_when_to_stop() {
     assert!(m["checks"][0]["ok"] == true && m["checks"][0]["output"].as_str().unwrap().len() < 7000, "{}", m["checks"][0]["output"]);
     let st = std::fs::read_to_string(format!("/proc/{}/status", w.server.as_ref().unwrap().id())).unwrap();
     let peak: u64 = st.lines().find(|l| l.starts_with("VmHWM")).unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
-    assert!(peak < 200_000, "{peak} KB at most");
+    assert!(peak < 90_000, "{peak} KB at most");
 }
 
 /// Git had merged, but Rolica was stopped before it could write that down. Also what happens

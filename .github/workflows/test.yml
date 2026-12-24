@@ -108,6 +108,13 @@ jobs:
   linux:
     needs: what
     if: needs.what.outputs.only == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        images:
+          - alpine:3.20 alpine:latest debian:12 debian:13 ubuntu:20.04 ubuntu:22.04
+          - ubuntu:24.04 fedora:latest rockylinux:8 rockylinux:9 almalinux:10 amazonlinux:2023
+          - opensuse/leap:15.6 opensuse/tumbleweed archlinux:latest ghcr.io/void-linux/void-glibc-full:latest linuxmintd/mint22-amd64
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -122,9 +129,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sh tests/zig.sh
       - run: cargo zigbuild --locked --target x86_64-unknown-linux-musl --bin rolica --test everywhere
-      - run: sh tests/distros.sh x86_64-unknown-linux-musl
+      - run: sh tests/distros.sh x86_64-unknown-linux-musl ${{ matrix.images }}
       # As on kernels without Landlock, for example those of Ubuntu 20.04, Debian 11 and RHEL 8.
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && startsWith(matrix.images, 'opensuse') }}
         run: |
           sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
           ROLICA_OTHER_WAY=1 "$(find target/x86_64-unknown-linux-musl/debug -name 'everywhere-*' -type f -perm -u+x | head -1)"

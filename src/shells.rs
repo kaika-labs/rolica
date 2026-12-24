@@ -156,8 +156,10 @@ mod tests {
             ("xonsh", &["-i", "-c"]),
         ] {
             let Some(exe) = crate::os::which(shell, &path) else { continue };
+            // A shell that came through npm needs what lies next to it.
+            let near = format!("/usr/bin:/bin:{}", exe.parent().unwrap().display());
             let mut c = Command::new(exe);
-            c.args(args).arg("rolica status").env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin").env("TERM", "dumb").env("USER", "an");
+            c.args(args).arg("rolica status").env_clear().env("HOME", &home).env("PATH", near).env("TERM", "dumb").env("USER", "an");
             let o = c.stdin(std::process::Stdio::null()).output().unwrap();
             let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
             assert!(out.contains("found:status"), "{shell} {args:?}: {out} {err}");

@@ -162,13 +162,19 @@ Hệ điều hành giới hạn agent đến đâu:
 |---|---|---|
 | Linux (kernel 5.13 trở lên) | có | có |
 | macOS | có | có |
-| Windows | có | **không** |
+| Windows 10 trở lên | có | có |
 
 `rolica doctor` cho biết máy bạn đang ở mức nào. Máy không giới hạn được thì đội không làm việc, trừ khi bạn tự bật `allow_unsandboxed`.
 
-**Tình trạng kiểm thử:** Linux đã được thử đầy đủ, kể cả với Claude Code thật và với một đội trộn Claude Code và OpenCode cùng làm một nhiệm vụ. GitHub Copilot đã làm trưởng nhóm và làm một việc bằng tài khoản thật, Codex đã làm một việc bằng tài khoản thật (cả hai là tài khoản miễn phí). Codex, OpenCode và GitHub Copilot bản chính hãng còn làm trọn nhiệm vụ với một model giả lập trong bộ kiểm thử, gồm cả quy tắc cấm, hook và kỹ năng. Antigravity mới được kiểm tra đến bước kết nối. Bản Windows đã chạy qua bộ kiểm thử trong Wine, nơi không kiểm chứng được phần giới hạn. Bản macOS mới chỉ biên dịch được. `.github/workflows/test.yml` chạy bộ kiểm thử trên cả ba hệ thật; hãy xem kết quả ở đó trước khi dùng trên Windows và macOS.
+**Tình trạng kiểm thử:** mỗi thay đổi được chạy thử trên máy Linux, macOS và Windows thật, và trong container của 17 bản Linux khác nhau, từ Ubuntu 20.04 tới Arch và Alpine. Ở cả ba hệ, Rolica tự tải Claude Code, Codex, OpenCode và GitHub Copilot từ hãng rồi cho chúng làm trọn một nhiệm vụ trong giới hạn của hệ điều hành, với một model giả lập. Bằng tài khoản thật thì mới thử trên Linux: Claude Code, Codex, GitHub Copilot và Antigravity. Việc đăng nhập bằng tài khoản thật trên Windows và macOS chưa được thử.
 
 **Cần biết:** Rolica không chặn mạng, vì CLI cần mạng để chạy. Agent ghi được vào thư mục của chính CLI nó dùng, vì CLI phải tự làm mới đăng nhập. Đừng dùng với mã nguồn mà bạn không tin.
+
+Trên Windows còn ba điều nữa:
+
+- Rolica chép Git sang chỗ riêng cho agent (khoảng 300 MB), để agent không đụng tới cửa sổ Git Bash bạn đang mở.
+- Khi bạn cho một agent làm trực tiếp trong một thư mục, các agent khác đang chạy lúc đó cũng vào được thư mục ấy, cho tới khi việc xong.
+- Agent thấy được tên các tệp nằm ngay trong thư mục dự án gốc, nhưng không đọc được nội dung.
 
 ## Tệp
 
@@ -190,6 +196,6 @@ Nằm trong `~/.config/rolica/` trên Linux; trên máy khác, `rolica doctor` i
 cargo test
 ```
 
-Bộ kiểm thử dùng agent giả nên không tốn hạn mức. `tests/everywhere.rs` là những gì phải đúng trên cả ba hệ điều hành; `tests/e2e.rs` thêm phần riêng của Linux. `node tests/newcomer.mjs target/debug/rolica` đi trọn đường của một người mới trong Chrome thật và đo từng màn hình. Bản debug đọc giao diện từ `ui/dist` trên đĩa, nên sửa giao diện xong chỉ cần `npm run build` trong `ui/`.
+Bộ kiểm thử dùng agent giả nên không tốn hạn mức. `tests/everywhere.rs` là những gì phải đúng trên cả ba hệ điều hành; `tests/e2e.rs` thêm phần riêng của Linux. `tests/real.rs` làm việc với các CLI thật của hãng (tải vài trăm MB, nên chỉ chạy khi gọi), `tests/distros.sh` thử trên nhiều bản Linux, và `tests/windows.mjs` thử giới hạn trên Windows. `node tests/newcomer.mjs target/debug/rolica` đi trọn đường của một người mới trong Chrome thật và đo từng màn hình. Bản debug đọc giao diện từ `ui/dist` trên đĩa, nên sửa giao diện xong chỉ cần `npm run build` trong `ui/`.
 
 Kiến trúc và các quy tắc khi sửa mã nằm ở [docs/design.md](docs/design.md).

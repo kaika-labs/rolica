@@ -189,6 +189,10 @@ impl Rights {
         // SAFETY: the description is freed after it was turned into text.
         unsafe {
             let e = GetNamedSecurityInfoW(wide(path).as_ptr(), SE_FILE_OBJECT, what, null_mut(), null_mut(), null_mut(), null_mut(), &mut desc);
+            if matches!(e, 1 | 50) {
+                // A disk without rights.
+                return Ok(Rights { open: true, ..Default::default() });
+            }
             ensure!(e == 0, "rights of {}: error {e}", path.display());
             let mut text = null_mut();
             let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(desc, 1, what, &mut text, null_mut());
@@ -316,23 +320,14 @@ const HIDDEN: &str = "S:(ML;OICI;NWNRNX;;;ME)";
 /// For a folder on the way to one that agents may open: it can be passed, and its other contents are hidden.
 const PASSED: &str = "S:(ML;OICIIO;NWNRNX;;;ME)";
 
-/// Close a place to agents, but for the way to what is `open` further in. Some files take nothing from their folder,
-/// which is found out the first time.
+/// Close a place to agents, but for the way to what is `open` further in. This also holds for files that take no other
+/// rights from their folder, as private keys do.
 fn hide(path: &Path, open: &[&PathBuf]) -> Result<()> {
     let r = Rights::of(path)?;
     let inner: Vec<_> = open.iter().filter(|o| o.starts_with(path) && **o != path).collect();
     let passed = |r: &Rights| !r.hidden() && r.level.iter().any(|e| !flag(e, "ID") && flag(e, "IO") && e.contains("NR"));
     if !(r.hidden() || passed(&r)) {
         say(path, if inner.is_empty() { HIDDEN } else { PASSED })?;
-        each(path, &mut 200_000, &mut |p| {
-            if open.iter().any(|o| *o == p) {
-                return false;
-            }
-            if Rights::of(p).is_ok_and(|r| !r.hidden()) {
-                let _ = say(p, HIDDEN);
-            }
-            true
-        });
     }
     for o in inner {
         for a in o.ancestors().skip(1).take_while(|a| a.starts_with(path)) {
@@ -649,6 +644,13 @@ pub fn give_back(home: &Path, paths: &[PathBuf]) -> Result<()> {
     book.close(&home, &me()?.user, |_, p| paths.iter().any(|x| x == p))?;
     for p in paths.iter().filter(|p| !book.holders.iter().any(|h| h.places.contains_key(*p))) {
         take_back(p);
+        // What was moved here from a place of an agent still says who may get in there.
+        each(p, &mut 20_000, &mut |f| {
+            if Rights::of(f).is_ok_and(|r| r.who.iter().any(|e| e.contains(PEOPLE))) {
+                let _ = say(f, "D:");
+            }
+            true
+        });
     }
     crate::os::write_private(&Book::at(&home), &serde_json::to_vec_pretty(&book)?)
 }

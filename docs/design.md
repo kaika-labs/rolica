@@ -90,13 +90,16 @@ Agent, MCP server chạy trên máy, lệnh kiểm tra và lệnh chuẩn bị �
 | Linux 6.12 trở lên | Landlock và seccomp (`linux.rs`) | Chặn cả Unix socket, để agent không tới được D-Bus, kho mật khẩu và systemd. Kernel chưa có Landlock ABI 9 thì cấm hẳn socket `AF_UNIX` và io_uring |
 | Linux cũ hơn | Cách nhìn đĩa riêng bằng namespace (`view.rs`) và seccomp | Landlock ở đó chưa có, hoặc chưa ngăn được việc gửi tín hiệu tới tiến trình khác. Mọi thứ thành chỉ đọc, thư mục ẩn bị một thư mục rỗng che, và agent chỉ thấy tiến trình của chính nó. Hệ cấm namespace (Ubuntu 24.04 mặc định) thì dùng Landlock ở mức kernel có |
 | macOS | `sandbox-exec` (`macos.rs`) | Chặn thêm Apple Events, `launchctl`, `open`, `osascript` |
-| Windows | Token `WRITE_RESTRICTED`, mức toàn vẹn thấp hơn bình thường, job object (`windows.rs`) | Ghi: chỉ nơi có tên trong token. Đọc: thư mục ẩn mang nhãn không cho mức thấp hơn đọc hay đi qua. Nhãn được đặt lại trước mỗi lượt chạy và nằm lại trên thư mục; nó không ảnh hưởng tới chương trình bình thường của người dùng. Nơi mà nhóm `Everyone` ghi được thì agent cũng ghi được |
+| Windows | Token ở mức toàn vẹn thấp hơn bình thường và không có quyền quản trị, job object (`windows.rs`) | Ghi: chỉ nơi mang nhãn mức thấp. Đọc: thư mục ẩn của người dùng mang nhãn không cho mức thấp hơn đọc; thư mục của Rolica chỉ mở cho người dùng. Mỗi agent bỏ đi một tổ hợp nhóm khác nhau (`S-1-2-0`, `S-1-2-1`, …), và chỗ riêng của nó chỉ mở cho đúng tổ hợp đó |
 
-Windows có ba điều cần nhớ khi sửa:
+Những điều cần nhớ khi sửa phần Windows. Mỗi điều đã được thử trên máy thật, và `tests/windows.mjs` giữ lại phép thử:
 
-- Mức toàn vẹn chỉ có thứ tự cao thấp, nên hai agent chạy cùng lúc đọc được bản sao của nhau nếu biết tên. Tên là ngẫu nhiên và thư mục cha không cho liệt kê.
-- Thư mục được ghi mang nhãn mức bình thường nhưng không từ chối gì. Đừng hạ nhãn xuống: chương trình nằm trong thư mục nhãn thấp sẽ bị chạy với ít quyền hơn, kể cả khi người dùng tự mở.
-- Token mất quyền `SeChangeNotifyPrivilege`, nhờ vậy nhãn trên một thư mục che được cả bên trong mà không phải sửa từng tệp.
+- Đừng thêm danh sách danh tính hạn chế (restricting SIDs) vào token. TLS của chính Windows từ chối token đó, và `curl`, PowerShell, .NET không mở được trang nào. Thêm `WRITE_RESTRICTED` thì Node.js không chạy được tiến trình con.
+- Đừng bỏ quyền `SeChangeNotifyPrivilege`: Git và Node.js không tìm được chính thư mục đang đứng.
+- Một thư mục chỉ giữ được một nhãn. Thư mục ẩn có chỗ mở ở bên trong (dự án gốc, có `.git`) mang nhãn chỉ dành cho những gì nó chứa. Vì vậy agent thấy tên các tệp nằm ngay trong đó, nhưng không đọc được nội dung.
+- `data/places.json` ghi chỗ nào đang mở cho ai. Tổ hợp được dùng lại, nên trước khi giao nó cho agent mới, những gì agent cũ để lại được đóng.
+- Thư mục của người dùng được cho mượn trực tiếp mang nhãn mức thấp cho tới khi việc xong. Trong lúc đó agent khác đang chạy cũng vào được, và chương trình nằm trong đó chạy với ít quyền hơn.
+- Bash của Git dùng chung một vùng nhớ theo tên thư mục cài đặt. Agent không vào được vùng mà cửa sổ Git Bash của người dùng đã tạo, nên Rolica chép Git vào `data/unix` cho agent. Cache gói cũng có chỗ riêng, `data/cache`.
 
 ### Các cách đã cân nhắc và không chọn
 
@@ -109,7 +112,7 @@ Windows có ba điều cần nhớ khi sửa:
 | Microsoft MXC (`mxc-sdk`) | Chỉ có trên các bản Windows 11 mới, kéo theo TLS thứ hai, máy ảo WSL và phần gửi số liệu |
 | Sandbox có sẵn của từng CLI | Mỗi CLI một kiểu, có CLI không có, và không bao được MCP server hay lệnh kiểm tra |
 
-`sandbox::strength` thử thật để biết máy giới hạn được đến đâu. Không giới hạn được ghi thì đội không chạy, trừ khi người dùng bật `allow_unsandboxed`; `Policy.required` chặn thêm một lần ngay lúc khởi động tiến trình. Trên Windows, nếu cách tốt hơn làm hỏng việc bình thường (chạy `cmd`, sửa tệp có sẵn, gọi `127.0.0.1`) thì Rolica bỏ mức toàn vẹn và chỉ giữ phần chặn ghi. `ROLICA_OTHER_WAY=1` ép dùng cách dự phòng, để thử.
+`sandbox::strength` thử thật để biết máy giới hạn được đến đâu. Không giới hạn được ghi thì đội không chạy, trừ khi người dùng bật `allow_unsandboxed`; `Policy.required` chặn thêm một lần ngay lúc khởi động tiến trình. Việc bình thường mà không làm được (chạy `cmd`, sửa tệp có sẵn, gọi `127.0.0.1`) cũng tính là không giới hạn được. `ROLICA_OTHER_WAY=1` ép dùng cách cho Linux cũ, để thử.
 
 Agent nộp báo cáo rồi mà không dừng thì bị dừng sau 90 giây, để không tốn hạn mức của người dùng. Khi agent kết thúc, mọi tiến trình mang nhãn của lượt đó cũng bị dừng, kể cả tiến trình đã tách nhóm.
 
