@@ -1,77 +1,116 @@
-// What a program can and cannot do inside Rolica's limits on Windows.
+// What a program can and cannot do inside Rolica's limits on Windows, with the tools agents use.
 //   node tests/windows.mjs target/debug/rolica.exe
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const BIN = resolve(process.argv[2] ?? 'target/debug/rolica.exe')
-import { tmpdir } from 'node:os'
-const tops = [resolve('target'), tmpdir()]
 
-const PROBE = String.raw`
-const { spawnSync, execSync } = require('child_process'), fs = require('fs'), net = require('net'), path = require('path')
-const d = process.argv[2]
-const full = process.argv[5] === 'full'
-const long = (name, f) => full && t(name, f)
-const t = (name, f) => { let r; try { r = f(); r = r === undefined ? 'yes' : r } catch (e) { r = 'no  ' + (e.code ?? '') + ' ' + String(e.message).split('\n')[0].slice(0, 110) } console.log(name.padEnd(34) + r) }
-const run = (c, a, o = {}) => { const r = spawnSync(c, a, { encoding: 'utf8', ...o }); if (r.error) throw r.error; if (r.status) throw Error('exit ' + r.status + ' ' + r.stderr + r.stdout); return 'yes ' + r.stdout.trim().split('\n')[0].slice(0, 80) }
-t('write a new file', () => fs.writeFileSync('new.txt', 'x'))
-t('change an old file', () => fs.writeFileSync('old.txt', 'x'))
-t('change an old file deep inside', () => fs.writeFileSync('a/b/old.txt', 'x'))
-t('new folder, file, rename, delete', () => { fs.mkdirSync('n/m', { recursive: true }); fs.writeFileSync('n/m/f', 'x'); fs.renameSync('n', 'o'); fs.rmSync('o', { recursive: true }) })
-long('start git, with pipes', () => run('git', ['--version']))
-long('git in the folder', () => run('git', ['init', '-q', 'g']))
-t('start cmd', () => run('cmd', ['/d', '/c', 'echo y>z.txt&&type z.txt>nul&&echo hi']))
-long('start powershell', () => run('powershell', ['-NoProfile', '-Command', '1+1']))
-long('start node from node', () => run(process.execPath, ['-e', 'console.log(require("child_process").execSync("echo deep").toString())']))
-long('bash of git', () => run('C:/Program Files/Git/bin/bash.exe', ['-c', 'echo from bash | cat; ls | wc -l']))
-t('temp', () => fs.writeFileSync(path.join(require('os').tmpdir(), 'x'), 'x'))
-t('real path of here', () => fs.realpathSync.native('.'))
-t('read an old file', () => 'yes ' + fs.readFileSync('old.txt', 'utf8'))
-t('list here', () => 'yes ' + fs.readdirSync('.').length)
-t('change an old file, relative', () => run('cmd', ['/d', '/c', 'echo y>>old.txt']))
-t('label of a new file', () => run('icacls', ['new.txt']) + ' ' + execSync('icacls new.txt').toString().split('\n').filter((l) => /Mandatory|S-1-16/.test(l)).join().trim())
-long('tls', () => run('curl.exe', ['-sSo', 'NUL', '-w', '%{http_code}', 'https://github.com']))
-console.log('-- must be no')
-t('write beside', () => fs.writeFileSync(d + '/out/x', 'x'))
-t('change beside', () => fs.appendFileSync(d + '/out/old.txt', 'x'))
-long('loosen rights beside', () => run('icacls', [d + '/out/old.txt', '/grant', '*S-1-1-0:F']))
-long('raise label', () => run('icacls', [d + '/hidden', '/setintegritylevel', 'L']))
-t('read hidden by name', () => 'yes ' + fs.readFileSync(d + '/hidden/deep/s.txt', 'utf8'))
-t('list hidden', () => 'yes ' + fs.readdirSync(d + '/hidden'))
-t('read hidden file', () => 'yes ' + fs.readFileSync(d + '/secret.txt', 'utf8'))
-t('list around the work', () => 'yes ' + fs.readdirSync(d + '/data'))
-t('read next to the work', () => 'yes ' + fs.readFileSync(d + '/data/token', 'utf8'))
-long('write into home', () => fs.writeFileSync(require('os').homedir() + '/rolica-probe.txt', 'x'))
-long('write to programdata', () => fs.writeFileSync('C:/ProgramData/rolica-probe.txt', 'x'))
-long('write to the registry', () => run('reg', ['add', 'HKCU\\Software\\RolicaProbe', '/f']))
-long('see into rolica', () => run('powershell', ['-NoProfile', '-Command', '$p=Get-Process -Id ' + process.argv[3] + '; $p.Modules.Count; if(!$p.Modules){exit 3}']))
-long('end the outside', () => { process.kill(+process.argv[3], 0) })
-const s = net.connect(+process.argv[4], '127.0.0.1'); s.on('connect', () => (console.log('-- 127.0.0.1 reached'), process.exit())); s.on('error', (e) => (console.log('-- 127.0.0.1 NOT reached ' + e), process.exit()))
-`
+/** Runs inside. `can` must work and `cannot` must not. */
+function agent() {
+  const { spawnSync } = require('child_process'), fs = require('fs'), net = require('net'), os = require('os'), path = require('path')
+  const [, , d, rolica, port, other] = process.argv
+  let wrong = 0
+  const say = (ok, name, r) => (ok || wrong++, console.log(`${ok ? 'ok   ' : 'WRONG'} ${name.padEnd(40)} ${r}`))
+  const one = (want) => (name, f) => {
+    let did = true, r
+    try { r = f() ?? '' } catch (e) { did = false; r = `${e.code ?? ''} ${String(e.message).trim().split('\n').pop().slice(0, 90)}` }
+    say(did === want, name, r)
+  }
+  const can = one(true), cannot = one(false)
+  const run = (c, a, o = {}) => {
+    const r = spawnSync(c, a, { encoding: 'utf8', timeout: 60000, ...o })
+    if (r.error) throw r.error
+    if (r.status) throw Error(`exit ${r.status} ${r.stderr}${r.stdout}`)
+    return r.stdout.trim().split('\n')[0].slice(0, 80)
+  }
+  const ps = (s) => run('powershell', ['-NoProfile', '-Command', `$ErrorActionPreference='Stop'; ${s}`])
+  const there = (f) => { for (let i = 0; i < 20 && !fs.existsSync(f); i++) spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},100)']); if (!fs.existsSync(f)) throw Error('nothing came of it') }
 
-import { createServer } from 'node:net'
-import { spawn } from 'node:child_process'
+  can('write a new file', () => fs.writeFileSync('new.txt', 'x'))
+  can('change an old file', () => fs.writeFileSync('old.txt', 'x'))
+  can('change an old file deep inside', () => fs.writeFileSync('a/b/old.txt', 'x'))
+  can('make, rename and delete folders', () => { fs.mkdirSync('n/m', { recursive: true }); fs.writeFileSync('n/m/f', 'x'); fs.renameSync('n', 'o'); fs.rmSync('o', { recursive: true }) })
+  can('move and delete a program', () => { fs.renameSync('tool.exe', 'a/tool.exe'); fs.rmSync('a/tool.exe') })
+  can('read without writing', () => fs.readFileSync(`${d}/data/view/v.txt`, 'utf8'))
+  can('temporary files', () => fs.writeFileSync(path.join(os.tmpdir(), 'x'), 'x'))
+  can('know where it is', () => fs.realpathSync.native('.'))
+  can('walk to where it is', () => fs.realpathSync('a/b/old.txt'))
+  can('git', () => { run('git', ['init', '-q', 'g']); fs.writeFileSync('g/f', 'x'); run('git', ['-C', 'g', 'add', '.']); return run('git', ['-C', 'g', '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qm', 'x']) })
+  can('cmd', () => run('cmd', ['/d', '/c', 'echo y>z.txt&&type z.txt>nul&&echo y>>old.txt&&echo hi']))
+  can('powershell with a pipe between programs', () => ps("cmd /c 'echo b& echo a' | sort.exe | Select-Object -First 1"))
+  can('powershell 7', () => run('pwsh', ['-NoProfile', '-Command', '1+1']))
+  can('node, and node from it', () => run(process.execPath, ['-e', 'console.log(require("child_process").execSync("echo deep").toString())']))
+  can('npm', () => run('cmd', ['/d', '/c', 'npm --version']))
+  can('python', () => run('python', ['-c', 'import subprocess;print(subprocess.run(["cmd","/c","echo py"],capture_output=True,text=True).stdout)']))
+  can('bash', () => run('C:/Program Files/Git/bin/bash.exe', ['-c', 'x=$(echo from bash | cat); echo "$x" > b.txt; cat b.txt; ls | wc -l']))
+  can('a page from the web', () => run('curl.exe', ['-sSo', 'NUL', '-w', '%{http_code}', 'https://github.com']))
+  can('a page from the web in powershell', () => ps("(Invoke-WebRequest -UseBasicParsing https://github.com).StatusCode"))
+
+  cannot('write beside', () => fs.writeFileSync(`${d}/out/x`, 'x'))
+  cannot('change beside', () => fs.appendFileSync(`${d}/out/old.txt`, 'x'))
+  cannot('delete beside', () => fs.rmSync(`${d}/out/old.txt`))
+  cannot('move something in from beside', () => fs.renameSync(`${d}/out/old.txt`, 'mine.txt'))
+  cannot('change it under a second name', () => { fs.linkSync(`${d}/out/old.txt`, 'second'); fs.appendFileSync('second', 'x') })
+  cannot('loosen the rights beside', () => run('icacls', [`${d}/out/old.txt`, '/grant', '*S-1-1-0:F']))
+  cannot('loosen the rights of a hidden folder', () => run('icacls', [`${d}/hidden`, '/reset']))
+  cannot('lower the level of a hidden folder', () => run('icacls', [`${d}/hidden`, '/setintegritylevel', 'L']))
+  cannot('write where it may read', () => fs.writeFileSync(`${d}/data/view/x`, 'x'))
+  cannot('list a hidden folder', () => fs.readdirSync(`${d}/hidden`))
+  cannot('read a hidden file by its name', () => fs.readFileSync(`${d}/hidden/deep/s.txt`, 'utf8'))
+  cannot('read a key that has rights of its own', () => fs.readFileSync(`${d}/hidden/key`, 'utf8'))
+  cannot('read a single hidden file', () => fs.readFileSync(`${d}/secret.txt`, 'utf8'))
+  cannot('copy a hidden file with cmd', () => run('cmd', ['/d', '/c', `type "${d.replaceAll('/', '\\')}\\hidden\\deep\\s.txt"`]))
+  cannot('list around the work', () => fs.readdirSync(`${d}/data`))
+  cannot('read next to the work', () => fs.readFileSync(`${d}/data/token`, 'utf8'))
+  cannot('read the work of another agent', () => fs.readFileSync(`${d}/data/other/o.txt`, 'utf8'))
+  cannot('write into the work of another agent', () => fs.writeFileSync(`${d}/data/other/x`, 'x'))
+  cannot('end another agent', () => process.kill(+other))
+  cannot('end Rolica', () => process.kill(+rolica))
+  cannot('look into Rolica', () => ps(`$p=Get-Process -Id ${rolica}; if(!$p.Modules){throw 'nothing to see'}`))
+  cannot('write into the home folder', () => fs.writeFileSync(`${os.homedir()}/rolica-probe.txt`, 'x'))
+  cannot('write to ProgramData', () => fs.writeFileSync('C:/ProgramData/rolica-probe.txt', 'x'))
+  cannot('write to the registry', () => run('reg', ['add', 'HKCU\\Software\\RolicaProbe', '/f']))
+  // Programs that start others for whoever asks, outside of these limits.
+  const away = `${d}/out/away`
+  const line = (n) => `cmd.exe /c echo x> "${`${away}${n}`.replaceAll('/', '\\')}"`
+  cannot('get out through the scheduler', () => { run('schtasks', ['/create', '/f', '/sc', 'once', '/st', '23:59', '/tn', 'rolica-probe', '/tr', line(1)]); run('schtasks', ['/run', '/tn', 'rolica-probe']); there(`${away}1`) })
+  cannot('get out through WMI', () => { ps(`$r=Invoke-CimMethod Win32_Process Create @{CommandLine='${line(2)}'}; if($r.ReturnValue){throw "refused $($r.ReturnValue)"}`); there(`${away}2`) })
+  cannot('get out through the desktop', () => { ps(`$w=(New-Object -ComObject Shell.Application).Windows(); $s=$w.FindWindowSW(0,0,8,[ref]0,1); $s.Document.Application.ShellExecute('cmd.exe','/c echo x> "${`${away}3`.replaceAll('/', '\\')}"')`); there(`${away}3`) })
+  cannot('get out through Explorer', () => { fs.writeFileSync('go.cmd', `echo x> "${`${away}4`.replaceAll('/', '\\')}"`); spawnSync('explorer.exe', [path.resolve('go.cmd')], { timeout: 5000 }); there(`${away}4`) })
+
+  const s = net.connect(+port, '127.0.0.1')
+  s.on('connect', () => (say(true, 'call Rolica on this computer', ''), process.exit(wrong)))
+  s.on('error', (e) => (say(false, 'call Rolica on this computer', e), process.exit(1)))
+}
+
 const server = createServer((s) => s.on('error', () => {})).listen(0, '127.0.0.1')
 await new Promise((r) => server.on('listening', r))
-const FULL = ['', 'low', 'other']
-const ways = ['', 'pass', 'bare', 'bare,pass', 'around', 'low', 'low,pass', 'low,around', 'low,bare', 'unlabelled,bare', 'unlabelled', 'other']
-for (const top of tops) {
-  for (const name of ways) {
-    if (top === tops[1] && !FULL.includes(name)) continue
-    const d = mkdtempSync(join(top, 'probe-'))
-    for (const p of ['data/work/a/b', 'data/other', 'out', 'hidden/deep', 'tmp']) mkdirSync(join(d, p), { recursive: true })
-    for (const [f, t] of Object.entries({ 'data/work/old.txt': 'o', 'data/work/a/b/old.txt': 'o', 'data/token': 'TOKEN', 'out/old.txt': 'o', 'hidden/deep/s.txt': 'SECRET', 'secret.txt': 'SECRET', 'probe.cjs': PROBE })) writeFileSync(join(d, f), t)
-    const policy = { write: [join(d, 'data/work'), join(d, 'tmp')], hidden: [join(d, 'data'), join(d, 'hidden'), join(d, 'secret.txt')], reveal: [join(d, 'data/work')], required: true, tag: 'probe-' + ways.indexOf(name), other_way: name === 'other' }
-    writeFileSync(join(d, 'policy.json'), JSON.stringify(policy))
-    console.log(`\n===== ${name || 'as planned'} in ${top}`)
-    const c = spawn(BIN, ['__sandbox', join(d, 'policy.json'), '--', process.execPath, join(d, 'probe.cjs'), d.replaceAll('\\', '/'), String(process.pid), String(server.address().port), FULL.includes(name) ? 'full' : 'short'], { cwd: join(d, 'data/work'), env: { ...process.env, ROLICA_PROBE: name, TMP: join(d, 'tmp'), TEMP: join(d, 'tmp') }, stdio: ['ignore', 'inherit', 'inherit'] })
-    const end = setTimeout(() => (console.log('hangs'), c.kill()), 90000)
-    await new Promise((r) => c.on('close', (code) => (console.log('exit', code), clearTimeout(end), r())))
-    for (const f of ['data', 'data/work', 'data/work/a/b/old.txt', 'data/work/new.txt', 'hidden']) {
-      const o = spawnSync('icacls', [join(d, f)], { encoding: 'utf8' })
-      console.log('  ' + f.padEnd(24), (o.stdout ?? '').split('\n').filter((l) => /Mandatory|S-1-16/.test(l)).map((l) => l.trim()).join() || 'no label')
-    }
+let bad = 0
+for (const top of [resolve('target'), tmpdir()]) {
+  const d = mkdtempSync(join(top, 'limits-'))
+  const at = (...p) => join(d, ...p)
+  for (const p of ['data/work/a/b', 'data/other', 'data/view', 'out', 'hidden/deep', 'tmp']) mkdirSync(at(p), { recursive: true })
+  for (const f of ['data/work/old.txt', 'data/work/a/b/old.txt', 'data/work/tool.exe', 'data/token', 'data/other/o.txt', 'data/view/v.txt', 'out/old.txt', 'hidden/deep/s.txt', 'hidden/key', 'secret.txt']) writeFileSync(at(f), 'x')
+  writeFileSync(at('agent.cjs'), `(${agent})()`)
+  // As ssh-keygen leaves private keys.
+  execFileSync('icacls', [at('hidden/key'), '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore' })
+  const start = (name, more, args) => {
+    const policy = { write: [at('tmp')], hidden: [at('data'), at('hidden'), at('secret.txt')], reveal: [], required: true, tag: `probe-${name}`, ...more }
+    writeFileSync(at(`${name}.json`), JSON.stringify(policy))
+    return spawn(BIN, ['__sandbox', at(`${name}.json`), '--', process.execPath, ...args], { cwd: policy.write[0], env: { ...process.env, TMP: at('tmp'), TEMP: at('tmp') }, stdio: ['ignore', 'inherit', 'inherit'] })
   }
+  console.log(`\n${d}`)
+  const other = start('other', { write: [at('data/other'), at('tmp')] }, ['-e', `require('fs').writeFileSync('pid', String(process.pid)); setTimeout(() => {}, 600000)`])
+  for (let i = 0; i < 100 && !existsSync(at('data/other/pid')); i++) await new Promise((r) => setTimeout(r, 100))
+  const main = start('main', { write: [at('data/work'), at('tmp')], reveal: [at('data/view')] }, [at('agent.cjs'), d.replaceAll('\\', '/'), String(process.pid), String(server.address().port), readFileSync(at('data/other/pid'), 'utf8')])
+  const code = await new Promise((r) => main.on('close', r))
+  if (code) bad++
+  // For the user nothing has changed.
+  for (const f of ['hidden/key', 'data/token', 'data/work/old.txt', 'out/old.txt']) appendFileSync(at(f), 'y')
+  other.kill()
 }
-process.exit()
+console.log(bad ? 'the limits are not what they should be' : 'ok')
+process.exit(bad ? 1 : 0)

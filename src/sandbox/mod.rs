@@ -38,8 +38,7 @@ pub struct Policy {
     pub required: bool,
     /// Marks the process tree, so that all of it can be ended.
     pub tag: String,
-    /// Confine in the other way that the system has. On Linux that is the one for old kernels, for tests; on Windows
-    /// the one that leaves everything readable, where the better one does not work.
+    /// Confine in the way for old Linux kernels, to test it.
     #[serde(default)]
     pub other_way: bool,
 }
@@ -60,9 +59,22 @@ pub fn exec(policy_file: &Path, cmd: &[String]) -> Result<()> {
     system::exec(&policy, program, args)
 }
 
+/// Do ahead of time what takes long when it is done first: closing large folders on Windows.
+pub fn prepare(policy: &Policy) {
+    #[cfg(windows)]
+    system::prepare(policy);
+    let _ = policy;
+}
+
+/// Agents have worked directly in these folders of the user, and no longer do. On Windows they had to be marked for that.
+pub fn give_back(paths: &[PathBuf]) {
+    #[cfg(windows)]
+    system::give_back(paths);
+    let _ = paths;
+}
+
 /// Whether `strength` found that this machine cannot hold agents back.
 static WEAK: AtomicBool = AtomicBool::new(false);
-static OTHER_WAY: AtomicBool = AtomicBool::new(false);
 pub const REFUSED: &str = tr!(
     "this computer cannot keep the team inside its work folder, so Rolica does not let the team run yet. If you want to use it anyway, switch on “Let the team work even if this computer cannot confine it” in the settings, or type: rolica settings set allow_unsandboxed true"
 );
@@ -73,7 +85,7 @@ pub fn command(policy: &Policy, policy_file: &Path, program: &str) -> Result<tok
     #[cfg(windows)]
     crate::os::note_tag(&policy.tag);
     let mut policy = serde_json::to_value(policy)?;
-    policy["other_way"] = (OTHER_WAY.load(Relaxed) || std::env::var_os("ROLICA_OTHER_WAY").is_some()).into();
+    policy["other_way"] = std::env::var_os("ROLICA_OTHER_WAY").is_some().into();
     crate::os::write_private(policy_file, &serde_json::to_vec(&policy)?)?;
     let mut c = tokio::process::Command::new(crate::os::self_exe()?);
     c.arg("__sandbox").arg(policy_file).arg("--").arg(program);
@@ -83,12 +95,7 @@ pub fn command(policy: &Policy, policy_file: &Path, program: &str) -> Result<tok
 /// Try the limits on this machine with a program that does what it should not be able to do.
 pub fn strength(scratch: &Path) -> Strength {
     let dir = scratch.join(format!("limits-{}", std::process::id()));
-    let mut r = attempt(&dir);
-    if cfg!(windows) && !r.as_ref().is_ok_and(|s| s.reads) {
-        tracing::warn!("private files cannot be hidden here: {r:?}");
-        OTHER_WAY.store(true, Relaxed);
-        r = attempt(&dir);
-    }
+    let r = attempt(&dir);
     let _ = std::fs::remove_dir_all(&dir);
     let s = r.unwrap_or_else(|e| {
         tracing::warn!("the sandbox does not work here: {e:#}");

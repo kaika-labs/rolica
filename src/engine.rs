@@ -285,6 +285,10 @@ impl Engine {
                 if let Err(e) = me.ensure_desk().await {
                     tracing::warn!("the folder for work without a project: {e:#}");
                 }
+                if cfg!(windows) && pruned.is_none() {
+                    let me = me.clone();
+                    let _ = tokio::task::spawn_blocking(move || sandbox::prepare(&me.plain_policy("prepare"))).await;
+                }
                 me.probe_all().await;
                 me.poke();
                 if pruned.is_none_or(|t| t.elapsed() > Duration::from_secs(86400)) {
@@ -364,6 +368,8 @@ impl Engine {
         }
         for t in self.db.list::<Task>("", "")? {
             if matches!(t.status, TaskStatus::Running | TaskStatus::Integrating) {
+                let lent: Vec<PathBuf> = t.reach.iter().filter(|r| r.write).map(|r| r.path.clone().into()).collect();
+                sandbox::give_back(&lent);
                 self.db.update::<Task>(&t.id, |t| {
                     t.status = TaskStatus::Pending;
                     t.handoff = "Rolica was restarted while this task was in progress.".into();
@@ -840,11 +846,19 @@ impl Engine {
                 me.wait_for_room(&p).await;
                 let _ = me.fail_attempt(&t.id, &format!("{e:#}"));
             }
+            me.give_back(std::slice::from_ref(&t)).await;
             // Only now is nothing using the task's folder any more.
             me.live.lock().unwrap().remove(&run.id);
             me.poke();
         });
         Ok(())
+    }
+
+    async fn give_back(&self, tasks: &[Task]) {
+        let places: Vec<PathBuf> = tasks.iter().flat_map(|t| &t.reach).filter(|r| r.write).map(|r| r.path.clone().into()).collect();
+        if !places.is_empty() {
+            let _ = tokio::task::spawn_blocking(move || sandbox::give_back(&places)).await;
+        }
     }
 
     pub fn repo(&self, p: &Project) -> Repo {

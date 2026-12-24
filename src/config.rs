@@ -241,18 +241,23 @@ impl Default for Config {
             external_leader_timeout_minutes: 10,
             leader_harnesses: strings(&["claude", "codex", "copilot", "opencode", "agy"]),
             allow_unsandboxed: false,
-            cache_dirs: strings(&[
-                ".cache",
-                ".npm",
-                ".cargo/registry",
-                ".cargo/git",
-                ".local/share/pnpm",
-                ".bun/install/cache",
-                ".local/share/uv",
-                "go/pkg",
-                ".gradle/caches",
-                ".m2/repository",
-            ]),
+            // On Windows agents have caches of their own, see `Engine::env`.
+            cache_dirs: strings(if cfg!(windows) {
+                &[]
+            } else {
+                &[
+                    ".cache",
+                    ".npm",
+                    ".cargo/registry",
+                    ".cargo/git",
+                    ".local/share/pnpm",
+                    ".bun/install/cache",
+                    ".local/share/uv",
+                    "go/pkg",
+                    ".gradle/caches",
+                    ".m2/repository",
+                ]
+            }),
             hidden_paths: strings(&[
                 ".ssh",
                 ".gnupg",

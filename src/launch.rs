@@ -442,8 +442,15 @@ impl Engine {
     pub fn plain_policy(&self, tag: &str) -> Policy {
         let mut pol = self.base_policy(tag);
         pol.hidden.extend(self.cfg.harness.values().flat_map(|h| h.state_dirs.iter().map(|d| self.at_home(d))));
-        pol.write = self.cfg.cache_dirs.iter().map(|c| self.at_home(c)).collect();
+        pol.write = self.caches();
         pol
+    }
+
+    /// Where package managers keep what they fetched.
+    fn caches(&self) -> Vec<PathBuf> {
+        let own = cfg!(windows).then(|| self.paths.data.join("cache"));
+        let own = own.into_iter().filter(|d| std::fs::create_dir_all(d).is_ok());
+        self.cfg.cache_dirs.iter().map(|c| self.at_home(c)).chain(own).collect()
     }
 
     pub fn at_home(&self, p: &str) -> PathBuf {
@@ -465,7 +472,7 @@ impl Engine {
         pol.reveal.extend(p.links.iter().map(|l| root.join(l)));
         // Too large for a copy, or a repository of its own: read where it is.
         pol.reveal.extend(repo.left_out().iter().map(|l| root.join(l)));
-        pol.write = self.cfg.cache_dirs.iter().map(|c| self.at_home(c)).collect();
+        pol.write = self.caches();
         if writable {
             pol.write.push(cwd.into());
         }
@@ -480,6 +487,28 @@ impl Engine {
             // There, `Path` and `PATH` are the same.
             env = env.into_iter().map(|(k, v)| (k.to_uppercase(), v)).collect();
             env.insert("CLAUDE_CODE_USE_POWERSHELL_TOOL".into(), "1".into());
+            // Programs that agents put into the user's caches would later run with fewer rights for the user as well.
+            let own = self.paths.data.join("cache");
+            for k in [
+                "XDG_CACHE_HOME",
+                "NPM_CONFIG_CACHE",
+                "NPM_CONFIG_STORE_DIR",
+                "YARN_CACHE_FOLDER",
+                "YARN_GLOBAL_FOLDER",
+                "BUN_INSTALL_CACHE_DIR",
+                "DENO_DIR",
+                "PIP_CACHE_DIR",
+                "UV_CACHE_DIR",
+                "CARGO_HOME",
+                "GOCACHE",
+                "GOMODCACHE",
+                "GRADLE_USER_HOME",
+                "NUGET_PACKAGES",
+                "COMPOSER_CACHE_DIR",
+                "PUB_CACHE",
+            ] {
+                env.insert(k.into(), own.join(k.to_lowercase()).to_string_lossy().into_owned());
+            }
         }
         env.insert("PATH".into(), self.path());
         if cfg!(unix) {
