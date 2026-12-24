@@ -488,7 +488,8 @@ unsafe fn token(policy: &Policy) -> Result<HANDLE> {
                     .then(|| SID_AND_ATTRIBUTES { Sid: Sid::parse("S-1-5-12").map(|s| std::mem::ManuallyDrop::new(s).0).unwrap(), Attributes: 0 }),
             )
             .collect();
-        let off = if probe("bits") { ["S-1-2-0", "S-1-2-1", "S-1-5-15", "S-1-5-64-10", "S-1-5-113", "S-1-5-114"].as_slice() } else { &[] };
+        let off =
+            if probe("bits") { ["S-1-2-0", "S-1-2-1", "S-1-5-15", "S-1-5-64-10", "S-1-5-113", "S-1-5-114", "S-1-5-32-544"].as_slice() } else { &[] };
         let off = off.iter().map(|s| Sid::parse(s)).collect::<Result<Vec<_>>>()?;
         let off: Vec<_> = off.iter().map(|s| SID_AND_ATTRIBUTES { Sid: s.0, Attributes: 0 }).collect();
         let ok = CreateRestrictedToken(
@@ -504,6 +505,12 @@ unsafe fn token(policy: &Policy) -> Result<HANDLE> {
         );
         ensure!(ok != 0, last("restricted token"));
 
+        if probe("bits") {
+            let o = windows_sys::Win32::Security::TOKEN_OWNER { Owner: user };
+            let what = windows_sys::Win32::Security::TokenOwner;
+            ensure!(SetTokenInformation(token, what, &o as *const _ as *const c_void, size_of_val(&o) as u32) != 0, last("owner"));
+        }
+
         // Processes, and what they open for each other, belong to this run: no other agent may reach into them.
         let old = about(token, TokenDefaultDacl)?;
         let old = (*(old.as_ptr() as *const TOKEN_DEFAULT_DACL)).DefaultDacl;
@@ -513,6 +520,9 @@ unsafe fn token(policy: &Policy) -> Result<HANDLE> {
             const GENERIC_ALL: u32 = 0x1000_0000;
             ensure!(InitializeAcl(new, list.len() as u32 * 4, 2) != 0, last("default rights"));
             ensure!(AddAccessAllowedAce(new, 2, GENERIC_ALL, run.0) != 0, last("default rights"));
+            if probe("bits") {
+                ensure!(AddAccessAllowedAce(new, 2, GENERIC_ALL, user) != 0, last("default rights"));
+            }
             ensure!(AddAccessDeniedAce(new, 2, GENERIC_ALL, agent.0) != 0, last("default rights"));
             for i in 0..(*old).AceCount as u32 {
                 let mut ace: *mut c_void = null_mut();
@@ -526,8 +536,9 @@ unsafe fn token(policy: &Policy) -> Result<HANDLE> {
             ensure!(ok != 0, last("default rights"));
         }
 
-        let level = Sid::parse(&format!("S-1-16-{LEVEL}"))?;
-        let l = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: level.0, Attributes: A_LEVEL } };
+        let level = Sid::parse(&format!("S-1-16-{}", if probe("own-level") { 7001 } else { LEVEL }))?;
+        let how = if probe("as-group") { A_LEVEL | 0x47 } else { A_LEVEL };
+        let l = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: level.0, Attributes: how } };
         let size = size_of_val(&l) as u32 + GetLengthSid(level.0);
         ensure!(probe("same-level") || SetTokenInformation(token, TokenIntegrityLevel, &l as *const _ as *const c_void, size) != 0, last("level"));
         Ok(token)
@@ -549,7 +560,19 @@ fn confined(policy: &Policy, exe: &Path, args: &[String]) -> Result<u32> {
         let (exe, rest) = command_line(exe, args)?;
         let mut line = wide(format!("\"{}\" {rest}", exe.display()));
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        let ok = CreateProcessAsUserW(token, null(), line.as_mut_ptr(), null(), null(), 1, CREATE_UNICODE_ENVIRONMENT, null(), null(), &si, &mut pi);
+        let ok = CreateProcessAsUserW(
+            token,
+            null(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            CREATE_UNICODE_ENVIRONMENT | if probe("bits") { windows_sys::Win32::System::Threading::CREATE_NO_WINDOW } else { 0 },
+            null(),
+            null(),
+            &si,
+            &mut pi,
+        );
         if ok == 0 {
             bail!(last(&format!("start {}", exe.display())));
         }

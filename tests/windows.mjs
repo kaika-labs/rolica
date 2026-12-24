@@ -35,7 +35,7 @@ function agent() {
     can('powershell with a pipe between programs', () => ps("cmd /c 'echo b& echo a' | sort.exe | Select-Object -First 1"))
     can('node, and node from it', () => run(process.execPath, ['-e', 'console.log(require("child_process").execSync("echo deep").toString())']))
     can('bash', () => run('C:/Program Files/Git/bin/bash.exe', ['-c', 'x=$(echo from bash | cat); echo "$x" > b.txt; cat b.txt; ls | wc -l']))
-    for (const n of ['needs-group', 'needs-no-group', 'refuses-without']) one(n === 'needs-no-group')(n, () => fs.readFileSync(`${d}/${n}/f`, 'utf8'))
+    for (const n of ['needs-group', 'needs-no-group', 'level-allowed', 'level-member', 'level-refused', 'level-any']) one(n === 'needs-no-group')(n, () => fs.readFileSync(`${d}/${n}/f`, 'utf8'))
     can('a page from the web', () => run('curl.exe', ['-vsSo', 'NUL', '-w', '%{http_code}', 'https://github.com']))
     can('a page from the web in powershell', () => ps("(Invoke-WebRequest -UseBasicParsing https://github.com).StatusCode"))
     cannot('write into the work of another agent', () => fs.writeFileSync(`${d}/data/other/x`, 'x'))
@@ -102,7 +102,7 @@ function agent() {
 const server = createServer((s) => s.on('error', () => {})).listen(0, '127.0.0.1')
 await new Promise((r) => server.on('listening', r))
 let bad = 0
-const ways = ['one-list,bits', 'one-list,logon', 'one-list,bits,logon']
+const ways = ['one-list,bits,own-level', 'one-list,bits,own-level,as-group']
 for (const [top, way] of [...ways.map((w) => [resolve('target'), w])]) {
   const d = mkdtempSync(join(top, 'limits-'))
   const at = (...p) => join(d, ...p)
@@ -116,7 +116,10 @@ for (const [top, way] of [...ways.map((w) => [resolve('target'), w])]) {
   for (const [n, sddl] of Object.entries({
     'needs-group': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))`,
     'needs-no-group': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))(XA;OICI;FA;;;${me};(Not_Member_of ${g}))`,
-    'refuses-without': `D:P(XD;OICI;FA;;;WD;(Not_Member_of ${g}))(A;OICI;FA;;;${me})(A;OICI;FA;;;SY)`,
+    'level-allowed': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))(A;OICI;FA;;;S-1-16-7001)`,
+    'level-member': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))(XA;OICI;FA;;;${me};(Member_of {SID(S-1-16-7001)}))`,
+    'level-refused': `D:P(D;OICI;FA;;;S-1-16-7001)(A;OICI;FA;;;${me})(A;OICI;FA;;;SY)`,
+    'level-any': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))(XA;OICI;FA;;;${me};(Member_of_Any {SID(S-1-16-7001)}))`,
   })) {
     mkdirSync(at(n))
     writeFileSync(at('acl'), '\ufeff' + `${n}\r\n${sddl}\r\n`, 'utf16le')
@@ -132,6 +135,8 @@ for (const [top, way] of [...ways.map((w) => [resolve('target'), w])]) {
     return spawn(BIN, ['__sandbox', at(`${name}.json`), '--', process.execPath, ...args], { cwd: policy.write[0], env: { ...process.env, ROLICA_PROBE: way, TMP: at('tmp'), TEMP: at('tmp') }, stdio: ['ignore', 'inherit', 'inherit'] })
   }
   console.log(`\n${d} ${way}`)
+  const mine = spawn('C:/Program Files/Git/bin/bash.exe', ['-c', 'sleep 40'], { stdio: 'ignore' })
+  await new Promise((r) => setTimeout(r, 2000))
   const other = start('other', { write: [at('data/other'), at('tmp')] }, ['-e', `require('fs').writeFileSync('pid', String(process.pid)); setTimeout(() => {}, 600000)`])
   for (let i = 0; i < 100 && !existsSync(at('data/other/pid')); i++) await new Promise((r) => setTimeout(r, 100))
   const main = start('main', { write: [at('data/work'), at('tmp')], reveal: [at('data/view')] }, [at('agent.cjs'), d.replaceAll('\\', '/'), String(process.pid), String(server.address().port), existsSync(at('data/other/pid')) ? readFileSync(at('data/other/pid'), 'utf8') : '1'])
@@ -141,6 +146,7 @@ for (const [top, way] of [...ways.map((w) => [resolve('target'), w])]) {
   // For the user nothing has changed.
   for (const f of ['hidden/key', 'data/token', 'data/work/old.txt', 'out/old.txt']) appendFileSync(at(f), 'y')
   other.kill()
+  mine.kill()
 }
 console.log(bad ? 'the limits are not what they should be' : 'ok')
 process.exit(bad ? 1 : 0)
