@@ -144,6 +144,29 @@ pub fn link_dir(src: &Path, dst: &Path) -> Result<()> {
     ensure!(o.status.success(), "mklink: {}", String::from_utf8_lossy(&o.stderr));
     Ok(())
 }
+/// The programs of Git for Windows, MSYS2 and Cygwin share a place in memory, named after the folder they lie in. Agents
+/// do not get into the one that a shell of the user made, and then theirs would not even start. So each agent goes to
+/// these folders by a way of its own, in `tmp`. Returns its PATH, and where its Bash is.
+pub fn apart(path: &str, tmp: &Path) -> (String, Option<PathBuf>) {
+    let mut ways: Vec<(PathBuf, PathBuf)> = vec![];
+    let mut dirs: Vec<PathBuf> = vec![];
+    for d in std::env::split_paths(path) {
+        let shares = |r: &&Path| r.join("usr/bin/msys-2.0.dll").is_file() || r.join("bin/cygwin1.dll").is_file();
+        let Some(root) = d.ancestors().take(4).find(shares) else {
+            dirs.push(d);
+            continue;
+        };
+        if !ways.iter().any(|w| w.0 == root) {
+            let way = tmp.join(format!("unix{}", ways.len()));
+            let there = way.exists() || link_dir(root, &way).is_ok();
+            ways.push((root.into(), if there { way } else { root.into() }));
+        }
+        let way = &ways.iter().find(|w| w.0 == root).unwrap().1;
+        dirs.push(way.join(d.strip_prefix(root).unwrap()));
+    }
+    let bash = ways.iter().map(|w| w.1.join("bin").join("bash.exe")).find(|b| b.is_file());
+    (std::env::join_paths(dirs).map_or(path.into(), |p| p.to_string_lossy().into_owned()), bash)
+}
 pub fn link_program(src: &Path, dst: &Path) -> Result<()> {
     let _ = std::fs::remove_file(dst);
     if std::fs::hard_link(src, dst).is_err() {

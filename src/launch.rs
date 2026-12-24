@@ -440,6 +440,8 @@ impl Engine {
         pol.hidden = self.cfg.hidden_paths.iter().map(|h| self.at_home(h)).collect();
         pol.hidden.extend([self.paths.data.clone(), self.paths.config.clone(), self.logins.root().into()]);
         pol.reveal = vec![self.paths.tools()];
+        pol.home = self.paths.data.clone();
+        pol.common = vec![(self.paths.tools(), false), (self.paths.data.join("cache"), true)];
         pol
     }
     /// For what runs without a project and without a CLI's login.
@@ -473,6 +475,10 @@ impl Engine {
         );
         let repo = self.repo(p);
         pol.reveal.extend([repo.root.join(".git"), cwd.into()]);
+        if cfg!(windows) && p.kind != Kind::Git {
+            // The agents of other projects may have closed it.
+            pol.reveal.push(root.clone());
+        }
         pol.reveal.extend(p.links.iter().map(|l| root.join(l)));
         // Too large for a copy, or a repository of its own: read where it is.
         pol.reveal.extend(repo.left_out().iter().map(|l| root.join(l)));
@@ -515,6 +521,19 @@ impl Engine {
             }
         }
         env.insert("PATH".into(), self.path());
+        #[cfg(windows)]
+        {
+            let (path, bash) = os::apart(&self.path(), tmp);
+            env.insert("PATH".into(), path);
+            for k in bash.iter().flat_map(|_| ["CLAUDE_CODE_GIT_BASH_PATH", "OPENCODE_GIT_BASH_PATH"]) {
+                env.insert(k.into(), bash.as_ref().unwrap().to_string_lossy().into_owned());
+            }
+            // No agent is an administrator, to whom belongs what Rolica makes when it was started as one.
+            let n = env.get("GIT_CONFIG_COUNT").and_then(|n| n.parse().ok()).unwrap_or(0);
+            env.insert(format!("GIT_CONFIG_KEY_{n}"), "safe.directory".into());
+            env.insert(format!("GIT_CONFIG_VALUE_{n}"), "*".into());
+            env.insert("GIT_CONFIG_COUNT".into(), (n + 1).to_string());
+        }
         if cfg!(unix) {
             // The CLIs write their commands for these shells, whatever the user likes to type in.
             let sh = ["bash", "zsh", "sh"].iter().find_map(|s| os::which(s, &env["PATH"]));

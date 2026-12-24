@@ -34,6 +34,12 @@ pub struct Policy {
     pub hidden: Vec<PathBuf>,
     /// Readable although a hidden path contains them.
     pub reveal: Vec<PathBuf>,
+    /// Rolica's own folder. On Windows, each agent has places in there that no other agent gets into.
+    #[serde(default)]
+    pub home: PathBuf,
+    /// Places in there that are the same for all agents, and whether they may write to them.
+    #[serde(default)]
+    pub common: Vec<(PathBuf, bool)>,
     /// Refuse to start when the system cannot enforce this.
     pub required: bool,
     /// Marks the process tree, so that all of it can be ended.
@@ -67,10 +73,12 @@ pub fn prepare(policy: &Policy) {
 }
 
 /// Agents have worked directly in these folders of the user, and no longer do. On Windows they had to be marked for that.
-pub fn give_back(paths: &[PathBuf]) {
+pub fn give_back(home: &Path, paths: &[PathBuf]) {
     #[cfg(windows)]
-    system::give_back(paths);
-    let _ = paths;
+    if let Err(e) = system::give_back(home, paths) {
+        tracing::warn!("give back {paths:?}: {e:#}");
+    }
+    let _ = (home, paths);
 }
 
 /// Whether `strength` found that this machine cannot hold agents back.
@@ -95,7 +103,7 @@ pub fn command(policy: &Policy, policy_file: &Path, program: &str) -> Result<tok
 /// Try the limits on this machine with a program that does what it should not be able to do.
 pub fn strength(scratch: &Path) -> Strength {
     let dir = scratch.join(format!("limits-{}", std::process::id()));
-    let r = attempt(&dir);
+    let r = attempt(scratch, &dir);
     let _ = std::fs::remove_dir_all(&dir);
     let s = r.unwrap_or_else(|e| {
         tracing::warn!("the sandbox does not work here: {e:#}");
@@ -105,7 +113,7 @@ pub fn strength(scratch: &Path) -> Strength {
     s
 }
 
-fn attempt(dir: &Path) -> Result<Strength> {
+fn attempt(home: &Path, dir: &Path) -> Result<Strength> {
     for d in ["in/old", "out", "hidden"] {
         std::fs::create_dir_all(dir.join(d))?;
     }
@@ -116,6 +124,8 @@ fn attempt(dir: &Path) -> Result<Strength> {
         write: vec![dir.join("in")],
         hidden: vec![dir.join("hidden")],
         reveal: vec![],
+        home: home.into(),
+        common: vec![],
         required: true,
         tag: format!("limits-{}", std::process::id()),
         other_way: false,

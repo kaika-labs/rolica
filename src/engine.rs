@@ -369,7 +369,7 @@ impl Engine {
         for t in self.db.list::<Task>("", "")? {
             if matches!(t.status, TaskStatus::Running | TaskStatus::Integrating) {
                 let lent: Vec<PathBuf> = t.reach.iter().filter(|r| r.write).map(|r| r.path.clone().into()).collect();
-                sandbox::give_back(&lent);
+                sandbox::give_back(&self.paths.data, &lent);
                 self.db.update::<Task>(&t.id, |t| {
                     t.status = TaskStatus::Pending;
                     t.handoff = "Rolica was restarted while this task was in progress.".into();
@@ -857,7 +857,8 @@ impl Engine {
     async fn give_back(&self, tasks: &[Task]) {
         let places: Vec<PathBuf> = tasks.iter().flat_map(|t| &t.reach).filter(|r| r.write).map(|r| r.path.clone().into()).collect();
         if !places.is_empty() {
-            let _ = tokio::task::spawn_blocking(move || sandbox::give_back(&places)).await;
+            let home = self.paths.data.clone();
+            let _ = tokio::task::spawn_blocking(move || sandbox::give_back(&home, &places)).await;
         }
     }
 

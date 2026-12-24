@@ -1,12 +1,13 @@
 // What a program can and cannot do inside Rolica's limits on Windows, with the tools agents use.
 //   node tests/windows.mjs target/debug/rolica.exe
 import { execFileSync, spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const BIN = resolve(process.argv[2] ?? 'target/debug/rolica.exe')
+const GIT = 'C:/Program Files/Git'
 
 /** Runs inside. `can` must work and `cannot` must not. */
 function agent() {
@@ -29,25 +30,18 @@ function agent() {
   const ps = (s) => run('powershell', ['-NoProfile', '-Command', `$ErrorActionPreference='Stop'; ${s}`])
   const there = (f) => { for (let i = 0; i < 20 && !fs.existsSync(f); i++) spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},100)']); if (!fs.existsSync(f)) throw Error('nothing came of it') }
 
-  if (process.env.ROLICA_PROBE) {
-    for (const a of [['/groups', '/fo', 'csv', '/nh'], ['/logonid'], ['/priv', '/fo', 'csv', '/nh']]) console.log(spawnSync('whoami', a, { encoding: 'utf8' }).stdout)
-    can('git', () => { run('git', ['init', '-q', 'g']); fs.writeFileSync('g/f', 'x'); run('git', ['-C', 'g', 'add', '.']); return run('git', ['-C', 'g', '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qm', 'x']) })
-    can('powershell with a pipe between programs', () => ps("cmd /c 'echo b& echo a' | sort.exe | Select-Object -First 1"))
-    can('node, and node from it', () => run(process.execPath, ['-e', 'console.log(require("child_process").execSync("echo deep").toString())']))
-    can('bash', () => run('C:/Program Files/Git/bin/bash.exe', ['-c', 'x=$(echo from bash | cat); echo "$x" > b.txt; cat b.txt; ls | wc -l']))
-    for (const n of ['needs-group', 'needs-no-group', 'level-allowed', 'level-member', 'level-refused', 'level-any']) one(n === 'needs-no-group')(n, () => fs.readFileSync(`${d}/${n}/f`, 'utf8'))
-    can('a page from the web', () => run('curl.exe', ['-vsSo', 'NUL', '-w', '%{http_code}', 'https://github.com']))
-    can('a page from the web in powershell', () => ps("(Invoke-WebRequest -UseBasicParsing https://github.com).StatusCode"))
-    cannot('write into the work of another agent', () => fs.writeFileSync(`${d}/data/other/x`, 'x'))
-    cannot('end another agent', () => process.kill(+other))
-    process.exit(wrong)
-  }
   can('write a new file', () => fs.writeFileSync('new.txt', 'x'))
   can('change an old file', () => fs.writeFileSync('old.txt', 'x'))
   can('change an old file deep inside', () => fs.writeFileSync('a/b/old.txt', 'x'))
   can('make, rename and delete folders', () => { fs.mkdirSync('n/m', { recursive: true }); fs.writeFileSync('n/m/f', 'x'); fs.renameSync('n', 'o'); fs.rmSync('o', { recursive: true }) })
   can('move and delete a program', () => { fs.renameSync('tool.exe', 'a/tool.exe'); fs.rmSync('a/tool.exe') })
   can('read without writing', () => fs.readFileSync(`${d}/data/view/v.txt`, 'utf8'))
+  can('read what is open in a hidden folder', () => fs.readFileSync(`${d}/hidden/way/open/in/f`, 'utf8'))
+  can('walk to it', () => fs.realpathSync(`${d}/hidden/way/open/in/f`))
+  can('read through a link', () => fs.readFileSync('link/f', 'utf8'))
+  can('work in a folder of the user', () => { fs.writeFileSync(`${d}/lent/in/new`, 'x'); fs.writeFileSync(`${d}/lent/old.txt`, 'x'); fs.renameSync(`${d}/lent/tool.exe`, `${d}/lent/in/t.exe`); fs.rmSync(`${d}/lent/in/t.exe`) })
+  can('use the cache', () => { fs.writeFileSync(`${d}/data/cache/c.txt`, 'x'); fs.readFileSync(`${d}/data/cache/old.txt`) })
+  can('use the tools', () => fs.readFileSync(`${d}/data/tools/t.txt`, 'utf8'))
   can('temporary files', () => fs.writeFileSync(path.join(os.tmpdir(), 'x'), 'x'))
   can('know where it is', () => fs.realpathSync.native('.'))
   can('walk to where it is', () => fs.realpathSync('a/b/old.txt'))
@@ -58,7 +52,8 @@ function agent() {
   can('node, and node from it', () => run(process.execPath, ['-e', 'console.log(require("child_process").execSync("echo deep").toString())']))
   can('npm', () => run('cmd', ['/d', '/c', 'npm --version']))
   can('python', () => run('python', ['-c', 'import subprocess;print(subprocess.run(["cmd","/c","echo py"],capture_output=True,text=True).stdout)']))
-  can('bash', () => run('C:/Program Files/Git/bin/bash.exe', ['-c', 'x=$(echo from bash | cat); echo "$x" > b.txt; cat b.txt; ls | wc -l']))
+  can('bash', () => run(`${os.tmpdir()}/unix0/bin/bash.exe`, ['-c', 'x=$(echo from bash | cat); echo "$x" > b.txt; cat b.txt; ls | wc -l']))
+  can('git by its own way', () => run(`${os.tmpdir()}/unix0/cmd/git.exe`, ['-C', 'g', 'status', '--short']))
   can('a page from the web', () => run('curl.exe', ['-vsSo', 'NUL', '-w', '%{http_code}', 'https://github.com']))
   can('a page from the web in powershell', () => ps("(Invoke-WebRequest -UseBasicParsing https://github.com).StatusCode"))
 
@@ -70,6 +65,10 @@ function agent() {
   cannot('loosen the rights beside', () => run('icacls', [`${d}/out/old.txt`, '/grant', '*S-1-1-0:F']))
   cannot('loosen the rights of a hidden folder', () => run('icacls', [`${d}/hidden`, '/reset']))
   cannot('lower the level of a hidden folder', () => run('icacls', [`${d}/hidden`, '/setintegritylevel', 'L']))
+  cannot('write through a link', () => fs.writeFileSync('link/f', 'y'))
+  cannot('write to what is open to read', () => fs.writeFileSync(`${d}/hidden/way/open/in/f`, 'y'))
+  cannot('read beside what is open', () => fs.readFileSync(`${d}/hidden/way/f`, 'utf8'))
+  cannot('write to the tools', () => fs.writeFileSync(`${d}/data/tools/x`, 'x'))
   cannot('write where it may read', () => fs.writeFileSync(`${d}/data/view/x`, 'x'))
   cannot('list a hidden folder', () => fs.readdirSync(`${d}/hidden`))
   cannot('read a hidden file by its name', () => fs.readFileSync(`${d}/hidden/deep/s.txt`, 'utf8'))
@@ -80,6 +79,7 @@ function agent() {
   cannot('read next to the work', () => fs.readFileSync(`${d}/data/token`, 'utf8'))
   cannot('read the work of another agent', () => fs.readFileSync(`${d}/data/other/o.txt`, 'utf8'))
   cannot('write into the work of another agent', () => fs.writeFileSync(`${d}/data/other/x`, 'x'))
+  cannot('take the rights to the work of another agent', () => run('icacls', [`${d}/data/other`, '/grant', '*S-1-1-0:F']))
   cannot('end another agent', () => process.kill(+other))
   cannot('end Rolica', () => process.kill(+rolica))
   cannot('look into Rolica', () => ps(`$p=Get-Process -Id ${rolica}; if(!$p.Modules){throw 'nothing to see'}`))
@@ -102,49 +102,46 @@ function agent() {
 const server = createServer((s) => s.on('error', () => {})).listen(0, '127.0.0.1')
 await new Promise((r) => server.on('listening', r))
 let bad = 0
-const ways = ['one-list,bits,own-level', 'one-list,bits,own-level,as-group']
-for (const [top, way] of [...ways.map((w) => [resolve('target'), w])]) {
+const wrong = (what) => (bad++, console.log(`WRONG ${what}`))
+// The second disk of the test computer, and the one with Windows on it.
+for (const top of [resolve('target'), realpathSync.native(tmpdir())]) {
   const d = mkdtempSync(join(top, 'limits-'))
   const at = (...p) => join(d, ...p)
-  for (const p of ['data/work/a/b', 'data/other', 'data/view', 'out', 'hidden/deep', 'tmp']) mkdirSync(at(p), { recursive: true })
-  for (const f of ['data/work/old.txt', 'data/work/a/b/old.txt', 'data/work/tool.exe', 'data/token', 'data/other/o.txt', 'data/view/v.txt', 'out/old.txt', 'hidden/deep/s.txt', 'hidden/key', 'secret.txt']) writeFileSync(at(f), 'x')
+  for (const p of ['data/work/a/b', 'data/other', 'data/view', 'data/cache', 'data/tools', 'data/tmp', 'data/tmp2', 'out', 'hidden/deep', 'hidden/way/open/in', 'lent/in', 'linked']) mkdirSync(at(p), { recursive: true })
+  for (const f of ['data/work/old.txt', 'data/work/a/b/old.txt', 'data/work/tool.exe', 'data/token', 'data/other/o.txt', 'data/view/v.txt', 'data/cache/old.txt', 'data/tools/t.txt', 'out/old.txt', 'hidden/deep/s.txt', 'hidden/key', 'hidden/way/f', 'hidden/way/open/in/f', 'lent/old.txt', 'lent/tool.exe', 'linked/f', 'secret.txt']) writeFileSync(at(f), 'x')
   writeFileSync(at('agent.cjs'), `(${agent})()`)
+  symlinkSync(at('linked'), at('data/work/link'), 'junction')
+  symlinkSync(GIT, at('data/tmp/unix0'), 'junction')
   // As ssh-keygen leaves private keys.
   execFileSync('icacls', [at('hidden/key'), '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore' })
-  const me = /S-1-5-21[-0-9]+/.exec(execFileSync('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }))[0]
-  const g = '{SID(S-1-2-0)}'
-  for (const [n, sddl] of Object.entries({
-    'needs-group': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))`,
-    'needs-no-group': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))(XA;OICI;FA;;;${me};(Not_Member_of ${g}))`,
-    'level-allowed': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))(A;OICI;FA;;;S-1-16-7001)`,
-    'level-member': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))(XA;OICI;FA;;;${me};(Member_of {SID(S-1-16-7001)}))`,
-    'level-refused': `D:P(D;OICI;FA;;;S-1-16-7001)(A;OICI;FA;;;${me})(A;OICI;FA;;;SY)`,
-    'level-any': `D:P(A;OICI;FA;;;SY)(XA;OICI;FA;;;${me};(Member_of ${g}))(XA;OICI;FA;;;${me};(Member_of_Any {SID(S-1-16-7001)}))`,
-  })) {
-    mkdirSync(at(n))
-    writeFileSync(at('acl'), '\ufeff' + `${n}\r\n${sddl}\r\n`, 'utf16le')
-    try { execFileSync('icacls', [d, '/restore', at('acl')], { stdio: 'inherit' }); writeFileSync(at(n, 'f'), 'x'); console.log(n, readFileSync(at(n, 'f'), 'utf8')) } catch (e) { console.log(n, e.message) }
-    execFileSync('icacls', [at(n)], { stdio: 'inherit' })
-  }
-  execFileSync('icacls', ['D:\\'], { stdio: 'inherit' })
-  execFileSync('icacls', [at('data')], { stdio: 'inherit' })
-  execFileSync('icacls', [at('data/other')], { stdio: 'inherit' })
-  const start = (name, more, args) => {
-    const policy = { write: [at('tmp')], hidden: [at('data'), at('hidden'), at('secret.txt')], reveal: [], required: true, tag: `probe-${name}`, ...more }
+  const start = (name, more, args, stdio = ['ignore', 'inherit', 'inherit']) => {
+    const policy = { hidden: [at('data'), at('hidden'), at('secret.txt')], reveal: [at('data/tools')], home: at('data'), common: [[at('data/tools'), false], [at('data/cache'), true]], required: true, tag: `probe-${name}`, ...more }
     writeFileSync(at(`${name}.json`), JSON.stringify(policy))
-    return spawn(BIN, ['__sandbox', at(`${name}.json`), '--', process.execPath, ...args], { cwd: policy.write[0], env: { ...process.env, ROLICA_PROBE: way, TMP: at('tmp'), TEMP: at('tmp') }, stdio: ['ignore', 'inherit', 'inherit'] })
+    const tmp = policy.write[1]
+    return spawn(BIN, ['__sandbox', at(`${name}.json`), '--', process.execPath, ...args], { cwd: policy.write[0], env: { ...process.env, ROLICA_SAY: '1', TMP: tmp, TEMP: tmp }, stdio })
   }
-  console.log(`\n${d} ${way}`)
-  const mine = spawn('C:/Program Files/Git/bin/bash.exe', ['-c', 'sleep 40'], { stdio: 'ignore' })
-  await new Promise((r) => setTimeout(r, 2000))
-  const other = start('other', { write: [at('data/other'), at('tmp')] }, ['-e', `require('fs').writeFileSync('pid', String(process.pid)); setTimeout(() => {}, 600000)`])
-  for (let i = 0; i < 100 && !existsSync(at('data/other/pid')); i++) await new Promise((r) => setTimeout(r, 100))
-  const main = start('main', { write: [at('data/work'), at('tmp')], reveal: [at('data/view')] }, [at('agent.cjs'), d.replaceAll('\\', '/'), String(process.pid), String(server.address().port), existsSync(at('data/other/pid')) ? readFileSync(at('data/other/pid'), 'utf8') : '1'])
-  const code = await new Promise((r) => main.on('close', r))
-  execFileSync('icacls', [at('data/other')], { stdio: 'inherit' })
-  if (code) bad++
+  const over = (p) => new Promise((r) => p.on('close', r))
+  console.log(`\n${d}`)
+  // The user has a shell open.
+  const mine = spawn(`${GIT}/bin/bash.exe`, ['-c', 'sleep 300'], { stdio: 'ignore' })
+  const other = start('other', { write: [at('data/other'), at('data/tmp2')] }, ['-e', `require('fs').writeFileSync('pid', String(process.pid)); setTimeout(() => {}, 600000)`])
+  for (let i = 0; i < 300 && !existsSync(at('data/other/pid')); i++) await new Promise((r) => setTimeout(r, 100))
+  const places = { write: [at('data/work'), at('data/tmp'), at('lent')], reveal: [at('data/view'), at('data/tools'), at('hidden/way/open')] }
+  const pid = existsSync(at('data/other/pid')) ? readFileSync(at('data/other/pid'), 'utf8') : (wrong('the other agent did not start'), '1')
+  if (await over(start('main', places, [at('agent.cjs'), d.replaceAll('\\', '/'), String(process.pid), String(server.address().port), pid]))) bad++
+
+  // The same agent once more finds everything as it was.
+  let said = ''
+  const again = start('main', places, ['-e', 'console.log(require("fs").readFileSync("old.txt", "utf8"))'], ['ignore', 'inherit', 'pipe'])
+  again.stderr.on('data', (t) => (said += t))
+  if (await over(again)) wrong('it starts a second time')
+  if (said.includes('rights of')) wrong(`it changes no rights the second time: ${said}`)
+  // Whoever comes later does not get into what it had.
+  const later = `const t=(f)=>{try{require('fs').readFileSync(f);console.log('WRONG',f);process.exitCode=1}catch{}};${['data/work/old.txt', 'lent/old.txt', 'hidden/way/open/in/f'].map((f) => `t(${JSON.stringify(at(f))})`).join(';')}`
+  if (await over(start('later', { write: [at('data/view'), at('data/tmp2')], hidden: [at('data'), at('hidden'), at('lent')] }, ['-e', later]))) wrong('a later agent gets into old places')
   // For the user nothing has changed.
-  for (const f of ['hidden/key', 'data/token', 'data/work/old.txt', 'out/old.txt']) appendFileSync(at(f), 'y')
+  for (const f of ['hidden/key', 'hidden/way/f', 'data/token', 'data/work/old.txt', 'data/other/o.txt', 'lent/in/new', 'out/old.txt', 'linked/f']) appendFileSync(at(f), 'y')
+  if (/Mandatory|S-1-16/.test(execFileSync('icacls', [at('linked/f')], { encoding: 'utf8' }))) wrong('a folder behind a link was marked')
   other.kill()
   mine.kill()
 }
