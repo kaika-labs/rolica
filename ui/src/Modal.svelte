@@ -1,5 +1,6 @@
 <script>
   import Icon from './Icon.svelte'
+  import { tr } from './lang.svelte.js'
   let { title, onclose, width = '34rem', children } = $props()
   const show = (n) => {
     n.showModal()
@@ -12,7 +13,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog {@attach show} style:width="min({width}, 94vw)" aria-label={title} oncancel={(e) => (e.preventDefault(), onclose())} onmousedown={(e) => e.target === e.currentTarget && onclose()}>
   <div class="in">
-    <header><h2>{title}</h2><button class="btn quiet square" aria-label="Đóng" onclick={onclose}><Icon name="close" size={18} /></button></header>
+    <header><h2>{title}</h2><button class="btn quiet square" aria-label={tr`Close`} onclick={onclose}><Icon name="close" size={18} /></button></header>
     <div class="body">{@render children()}</div>
   </div>
 </dialog>

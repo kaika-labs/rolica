@@ -21,8 +21,14 @@ use std::{
 pub struct TaskSpec {
     pub key: String,
     pub title: String,
+    /// The title in the user's language. `title` holds both from then on.
+    #[serde(default)]
+    pub title_local: String,
     pub role: String,
     pub brief: String,
+    /// What it does, in the user's language, for the plan they approve.
+    #[serde(default)]
+    pub about_local: String,
     #[serde(default)]
     pub depends_on: Vec<String>,
     #[serde(default)]
@@ -64,7 +70,7 @@ impl Engine {
 
     /// Take a folder in as a project. A Git repository stays one; any other folder gets a history kept by Rolica.
     pub async fn add_project(&self, path: &Path) -> Result<Project> {
-        ensure!(path.is_dir(), "không thấy thư mục {}", path.display());
+        ensure!(path.is_dir(), tr!("there is no folder {0}", path.display()));
         let own = os::real(path)?;
         // Some keep their whole home folder in a repository; that is no reason to take in all of it.
         let repo = crate::git::around(path).await.filter(|r| os::real(r).is_ok_and(|r| r == own || self.may_use(&r).is_ok()));
@@ -90,14 +96,14 @@ impl Engine {
     /// Make a new folder, and a repository in it when asked for, and take it in.
     pub async fn create_project(&self, name: &str, parent: Option<&Path>, git: bool) -> Result<Project> {
         let name = name.trim();
-        ensure!(!name.is_empty(), "hãy đặt tên cho dự án");
+        ensure!(!name.is_empty(), tr!("please give the project a name"));
         let folder: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).take(80).collect();
         let folder = folder.trim_matches([' ', '.']);
-        ensure!(!folder.is_empty(), "tên này không dùng làm tên thư mục được");
+        ensure!(!folder.is_empty(), tr!("this name cannot be the name of a folder"));
         let parent = parent.map_or_else(|| self.home_folder(), Path::to_path_buf);
         std::fs::create_dir_all(&parent)?;
         let path = parent.join(folder);
-        ensure!(!path.exists(), "đã có thư mục {}; hãy chọn tên khác, hoặc thêm thư mục đó làm dự án", path.display());
+        ensure!(!path.exists(), tr!("the folder {0} exists already; choose another name, or add that folder as a project", path.display()));
         self.may_use(&os::real(&parent)?.join(folder))?;
         std::fs::create_dir(&path)?;
         let p = if git {
@@ -121,7 +127,7 @@ impl Engine {
         let path = os::real(&path)?.to_string_lossy().into_owned();
         match self.db.find::<Project>(DESK)? {
             Some(p) if p.path == path && self.repo(&p).root.join(".git").exists() => Ok(()),
-            _ => self.register(DESK.into(), "Không dự án".into(), path, crate::git::FOLDER_BRANCH.into(), Kind::Desk).await.map(|_| ()),
+            _ => self.register(DESK.into(), tr!("No project").into(), path, crate::git::FOLDER_BRANCH.into(), Kind::Desk).await.map(|_| ()),
         }
     }
 
@@ -157,12 +163,11 @@ impl Engine {
         private.extend(self.cfg.hidden_paths.iter().map(|h| self.at_home(h)));
         private.extend(self.cfg.harness.values().flat_map(|h| h.state_dirs.iter().map(|d| self.at_home(d))));
         let home = os::real(&self.paths.home).unwrap_or_else(|_| self.paths.home.clone());
-        ensure!(path.parent().is_some() && !home.starts_with(path), "{} quá rộng; hãy chọn một thư mục bên trong", path.display());
+        ensure!(path.parent().is_some() && !home.starts_with(path), tr!("{0} is too wide; choose a folder inside it", path.display()));
         for d in private.iter().filter_map(|d| os::real(d).ok()) {
             ensure!(
                 !path.starts_with(&d) && !d.starts_with(path),
-                "{} chứa dữ liệu riêng của Rolica, của trợ lý AI hoặc mật khẩu nên đội không được dùng",
-                path.display()
+                tr!("{0} holds private data of Rolica, of an AI assistant or passwords, so the team may not use it", path.display())
             );
         }
         let system: &[&str] = if cfg!(windows) {
@@ -170,7 +175,7 @@ impl Engine {
         } else {
             &["/etc", "/usr", "/bin", "/sbin", "/lib", "/boot", "/dev", "/proc", "/sys", "/System", "/Library", "/Applications"]
         };
-        ensure!(!system.iter().any(|s| path.starts_with(s)), "{} thuộc về hệ điều hành", path.display());
+        ensure!(!system.iter().any(|s| path.starts_with(s)), tr!("{0} belongs to the operating system", path.display()));
         Ok(())
     }
 
@@ -214,9 +219,22 @@ impl Engine {
             let reach = self.check_reach(&s.reach).with_context(|| format!("task {}", s.key))?;
             if !s.cli.is_empty() {
                 let h = self.cfg.harness.get(&s.cli).with_context(|| format!("task {}: no CLI named {}", s.key, s.cli))?;
-                ensure!(h.max_access >= r.access, "task {}: {} may only {}", s.key, s.cli, word(&h.max_access));
+                ensure!(h.max_access >= self.possible(r.access), "task {}: {} may only {}", s.key, s.cli, word(&h.max_access));
             }
-            kinds.push(Fit { access: r.access, gate: r.gate, place: place.id, reach, mcps: r.mcps, plugins: r.plugins, unchecked: false });
+            ensure!(
+                r.access != Access::Write || self.most_access().is_none_or(|a| a == Access::Write),
+                "task {}: no CLI on this computer is allowed to change files, so nobody could do it. Plan tasks for reading roles, whose reports hold the result, or tell the user that this work needs another assistant, which they can add on the page AI accounts",
+                s.key
+            );
+            kinds.push(Fit {
+                access: self.possible(r.access),
+                gate: r.gate,
+                place: place.id,
+                reach,
+                mcps: r.mcps,
+                plugins: r.plugins,
+                unchecked: false,
+            });
         }
         for s in specs {
             for d in &s.depends_on {
@@ -300,6 +318,7 @@ impl Engine {
             cli: s.cli,
             model: s.model,
             brief: s.brief,
+            about: s.about_local,
             depends_on: s.depends_on,
             files: s.files,
             acceptance: s.acceptance,
@@ -443,16 +462,16 @@ impl Engine {
 
     pub async fn approve_plan(&self, id: &str, version: u32) -> Result<()> {
         let m = self.db.get::<Mission>(id)?;
-        ensure!(m.status == MissionStatus::AwaitingApproval, "kế hoạch này đã được quyết định");
+        ensure!(m.status == MissionStatus::AwaitingApproval, tr!("this plan has been decided already"));
         self.may_run()?;
-        ensure!(m.plan_version == version, "trưởng nhóm vừa sửa kế hoạch; hãy xem lại bản mới");
+        ensure!(m.plan_version == version, tr!("the leader has just changed the plan; please look at the new version"));
         let mut parts = m.parts.clone();
         for part in &mut parts {
             let p = self.project(&part.project)?;
             let repo = self.repo(&p);
             let lock = self.repo_lock(&p.id);
             let _g = lock.lock().await;
-            ensure!(self.db.get::<Mission>(id)?.status == MissionStatus::AwaitingApproval, "kế hoạch này đã được quyết định");
+            ensure!(self.db.get::<Mission>(id)?.status == MissionStatus::AwaitingApproval, tr!("this plan has been decided already"));
             part.base_commit = repo.base(&p.base_branch).await?;
             repo.add_worktree(Path::new(&part.worktree), &part.branch, &part.base_commit).await?;
         }
@@ -467,8 +486,8 @@ impl Engine {
                 m.updated = now();
             }
         })?;
-        ensure!(!stale, "trưởng nhóm vừa sửa kế hoạch; hãy xem lại bản mới");
-        self.say(&m.project, id, "system", "notice", &format!("Bạn đã duyệt \"{}\". Đội bắt đầu làm.", m.title), Value::Null)?;
+        ensure!(!stale, tr!("the leader has just changed the plan; please look at the new version"));
+        self.say(&m.project, id, "system", "notice", &tr!("You approved \"{0}\". The team starts.", m.title), Value::Null)?;
         self.tell_hooks("mission.approved", &m);
         self.poke();
         Ok(())
@@ -478,15 +497,15 @@ impl Engine {
     pub fn reject_plan(&self, id: &str, version: Option<u64>, reason: &str) -> Result<()> {
         let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
         let m = self.db.get::<Mission>(id)?;
-        ensure!(m.status == MissionStatus::AwaitingApproval, "kế hoạch này đã được quyết định");
-        ensure!(version.is_none_or(|v| v == m.plan_version as u64), "trưởng nhóm vừa sửa kế hoạch; hãy xem lại bản mới");
+        ensure!(m.status == MissionStatus::AwaitingApproval, tr!("this plan has been decided already"));
+        ensure!(version.is_none_or(|v| v == m.plan_version as u64), tr!("the leader has just changed the plan; please look at the new version"));
         let reason = reason.trim();
         if reason.is_empty() {
             self.db.update::<Mission>(id, |m| {
                 m.status = MissionStatus::Rejected;
                 m.finished = Some(now());
             })?;
-            return self.say(&m.project, id, "system", "notice", &format!("Bạn đã bỏ kế hoạch \"{}\".", m.title), Value::Null);
+            return self.say(&m.project, id, "system", "notice", &tr!("You turned down the plan \"{0}\".", m.title), Value::Null);
         }
         self.say(&m.project, id, "user", "text", reason, Value::Null)?;
         self.tell_leader(&m.project, id, format!("The user wants changes to the plan \"{}\" (mission_id {id}) before approving it:\n{reason}\nRevise it with propose_plan and the same mission_id.", m.title))
@@ -496,29 +515,31 @@ impl Engine {
     pub fn assign(&self, id: &str, key: &str, role: Option<&str>, cli: Option<&str>, model: Option<&str>) -> Result<Task> {
         let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
         let m = self.db.get::<Mission>(id)?;
-        ensure!(m.status.is_open() && m.status != MissionStatus::Merging, "nhiệm vụ này đã kết thúc");
+        ensure!(m.status.is_open() && m.status != MissionStatus::Merging, tr!("this mission is over"));
         let t = self
             .db
             .list::<Task>(&m.project, id)?
             .into_iter()
             .find(|t| t.key == key || t.id == key)
-            .with_context(|| format!("không có việc {key}"))?;
-        ensure!(!matches!(t.status, TaskStatus::Running | TaskStatus::Integrating | TaskStatus::Done), "việc này đang chạy hoặc đã xong");
+            .with_context(|| tr!("there is no task {0}", key))?;
+        ensure!(!matches!(t.status, TaskStatus::Running | TaskStatus::Integrating | TaskStatus::Done), tr!("this task is running or done already"));
         let role = self.roles.get(role.unwrap_or(&t.role))?;
-        ensure!(!matches!(role.name.as_str(), "leader" | KEEPER), "không giao được việc cho vai trò {}", role.name);
-        ensure!((role.access, role.gate) == (t.access, t.gate), "vai trò {} có quyền khác với việc này", role.name);
+        ensure!(!matches!(role.name.as_str(), "leader" | KEEPER), tr!("a task cannot go to the role {0}", role.name));
+        ensure!(
+            (self.possible(role.access), role.gate) == (self.possible(t.access), t.gate),
+            tr!("the role {0} may do more or less than this task allows", role.name)
+        );
         if m.approved_version > 0 {
             let known = |role: &[String], had: &[String]| role.iter().all(|x| had.contains(x));
             ensure!(
                 known(&role.mcps, &m.grants.mcps) && known(&role.plugins, &m.grants.plugins),
-                "vai trò {} dùng công cụ chưa có trong kế hoạch bạn đã duyệt",
-                role.name
+                tr!("the role {0} uses tools that are not in the plan you approved", role.name)
             );
         }
         let cli = cli.unwrap_or(&t.cli);
         if !cli.is_empty() {
-            let h = self.cfg.harness.get(cli).with_context(|| format!("không có CLI tên {cli}"))?;
-            ensure!(h.max_access >= t.access, "{cli} không được phép làm loại việc này");
+            let h = self.cfg.harness.get(cli).with_context(|| tr!("there is no CLI called {0}", cli))?;
+            ensure!(h.max_access >= t.access, tr!("{0} may not do this kind of task", cli));
         }
         let model = model.unwrap_or(if cli == t.cli { &t.model } else { "" });
         let t = self.db.update::<Task>(&t.id, |t| {
@@ -721,7 +742,7 @@ impl Engine {
     fn add_keeper(&self, m: &Mission, place: &str, brief: String) -> Result<()> {
         let tasks = self.db.list::<Task>(&m.project, &m.id)?;
         let n = (1..).find(|n| !tasks.iter().any(|t| t.key == format!("context-{n}"))).unwrap_or(0);
-        let mut t = self.own_task(m, place, format!("context-{n}"), "Cập nhật ngữ cảnh dự án", KEEPER, brief, Access::Write, false);
+        let mut t = self.own_task(m, place, format!("context-{n}"), tr!("Update the notes about the project"), KEEPER, brief, Access::Write, false);
         t.depends_on = tasks.iter().filter(|t| t.status == TaskStatus::Done && t.role != KEEPER).map(|t| t.key.clone()).collect();
         t.files = vec![".rolica/context/".into()];
         self.db.put(&t)
@@ -768,7 +789,7 @@ impl Engine {
                                 let output = clip(&format!("{e:#}"), 800);
                                 m.checks = vec![CheckResult {
                                     project: m.project.clone(),
-                                    command: "gộp và kiểm tra lần cuối".into(),
+                                    command: tr!("the last merge and check").into(),
                                     ok: false,
                                     output,
                                     seconds: 0.0,
@@ -821,7 +842,7 @@ impl Engine {
             }
         }
         if s.is_empty() {
-            s = "Không có việc nào trong nhiệm vụ này được hoàn thành.".into();
+            s = tr!("No task of this mission was finished.").into();
         }
         Ok(s)
     }
@@ -866,9 +887,9 @@ impl Engine {
                 let gate = self.roles.get(&judge).map(|r| r.access).unwrap_or(Access::Verify);
                 let from = if p.kind == Kind::Git { format!("The branch `{}`", p.base_branch) } else { "The user's folder".into() };
                 let fix = format!("sync-{n}");
-                let mut t = self.own_task(m, &p.id, fix.clone(), "Gộp thay đổi mới của bạn", &author, format!("{from} changed while this mission ran, and merging it conflicts in: {}. The merge is already started in your working directory. Resolve it so that both sides keep their purpose.", files.join(", ")), Access::Write, false);
+                let mut t = self.own_task(m, &p.id, fix.clone(), tr!("Merge your new changes"), &author, format!("{from} changed while this mission ran, and merging it conflicts in: {}. The merge is already started in your working directory. Resolve it so that both sides keep their purpose.", files.join(", ")), Access::Write, false);
                 t.merge_rev = base;
-                let mut g = self.own_task(m, &p.id, format!("{fix}-check"), "Kiểm tra lại sau khi gộp", &judge, format!("Two lines of work were merged and conflicted in: {}. Confirm that the mission's result and the user's own changes are both still there and right.", files.join(", ")), gate, true);
+                let mut g = self.own_task(m, &p.id, format!("{fix}-check"), tr!("Check again after merging"), &judge, format!("Two lines of work were merged and conflicted in: {}. Confirm that the mission's result and the user's own changes are both still there and right.", files.join(", ")), gate, true);
                 g.depends_on = vec![fix];
                 for t in [t, g] {
                     self.db.put(&t)?;
@@ -1020,7 +1041,7 @@ impl Engine {
     pub fn request_changes(&self, id: &str, text: &str, comments: &[Value]) -> Result<()> {
         let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
         let m = self.db.get::<Mission>(id)?;
-        ensure!(m.status == MissionStatus::InReview, "nhiệm vụ này chưa ở bước review");
+        ensure!(m.status == MissionStatus::InReview, tr!("this mission is not ready to be looked at"));
         let mut s = text.trim().to_string();
         for c in comments {
             s.push_str(&format!(
@@ -1031,7 +1052,7 @@ impl Engine {
             ));
         }
         let s = s.trim().to_string();
-        ensure!(!s.is_empty(), "hãy viết điều bạn muốn sửa");
+        ensure!(!s.is_empty(), tr!("please write what should change"));
         let mut late = false;
         self.db.update::<Mission>(id, |m| {
             late = m.status != MissionStatus::InReview; // the merge button was pressed too
@@ -1041,7 +1062,7 @@ impl Engine {
                 m.updated = now();
             }
         })?;
-        ensure!(!late, "nhiệm vụ này không còn ở bước review");
+        ensure!(!late, tr!("this mission can no longer be changed here"));
         self.say(&m.project, id, "user", "text", &s, json!({"review":id}))?;
         self.tell_leader(&m.project, id, format!("The user reviewed \"{}\" (mission_id {id}) and asks for changes:\n{s}\nUse retry_task or add_tasks on this mission. If a point needs an answer rather than work, answer it.", m.title))
     }
@@ -1064,12 +1085,12 @@ impl Engine {
         let about = crate::hooks::About { project: &m.project, ..Default::default() };
         let said = self.fire("merge.before", &about, None, json!({"id":m.id,"title":m.title,"summary":m.summary,"version":version})).await;
         if let Some(why) = said.refused {
-            bail!("một việc tự động bạn đặt không cho đưa vào dự án: {why}");
+            bail!(tr!("one of your automatic actions did not let it into the project: {0}", why));
         }
         let mut todo = vec![];
         for part in &m.parts {
             let p = self.project(&part.project)?;
-            ensure!(!self.disk_full(&p), "ổ đĩa sắp đầy; hãy dọn bớt rồi thử lại");
+            ensure!(!self.disk_full(&p), tr!("the disk is almost full; free some space and try again"));
             todo.push((p, part.clone()));
         }
         let held = self.hold_repos(&m).await;
@@ -1077,7 +1098,7 @@ impl Engine {
         let mut done: Vec<(String, String)> = vec![];
         for (p, part) in &todo {
             let (repo, commit) = (self.repo(p), &part.review_commit);
-            ensure!(!commit.is_empty(), "nhiệm vụ này chưa có gì để duyệt");
+            ensure!(!commit.is_empty(), tr!("this mission has nothing to take yet"));
             let base = repo.base(&p.base_branch).await?;
             // Rolica was stopped right after Git had merged, or the user merged the branch by hand.
             if repo.is_ancestor(commit, &base).await? {
@@ -1096,20 +1117,20 @@ impl Engine {
                 m.note.clear();
             }
         })?;
-        ensure!(ok, "nhiệm vụ đã thay đổi từ lúc bạn mở; hãy xem lại");
+        ensure!(ok, tr!("the mission has changed since you opened it; please look again"));
         if !moved.is_empty() {
             let what: Vec<String> = moved
                 .iter()
                 .map(|p| match p.kind {
-                    Kind::Git => format!("Nhánh {} của {} có commit mới", p.base_branch, p.name),
-                    _ => format!("Bạn vừa đổi vài thứ trong thư mục {}", p.name),
+                    Kind::Git => tr!("The branch {0} of {1} has new commits", p.base_branch, p.name),
+                    _ => tr!("You have just changed something in the folder {0}", p.name),
                 })
                 .collect();
             self.db.update::<Mission>(id, |m| {
                 m.status = MissionStatus::WrappingUp;
                 m.wrap_ready = None;
                 m.resubmit = true;
-                m.note = format!("{}. Rolica đang gộp và kiểm tra lại, bạn sẽ được duyệt lần nữa.", what.join("; "));
+                m.note = tr!("{0}. Rolica is merging and checking again; you will be asked once more.", what.join("; "));
             })?;
             self.poke();
             return Ok("resync".into());
@@ -1152,14 +1173,14 @@ impl Engine {
             .filter_map(|(p, _)| {
                 let c = &done.iter().find(|(d, c)| *d == p.id && !c.is_empty())?.1;
                 Some(match p.kind {
-                    Kind::Git => format!("nhánh {} của {} ({})", p.base_branch, p.name, &c[..8]),
-                    _ => format!("thư mục {}", p.path),
+                    Kind::Git => tr!("the branch {0} of {1} ({2})", p.base_branch, p.name, &c[..8]),
+                    _ => tr!("the folder {0}", p.path),
                 })
             })
             .collect();
         let text = match where_to.is_empty() {
-            true => format!("Đã nhận \"{}\". Không có tệp nào thay đổi.", m.title),
-            false => format!("Đã đưa kết quả \"{}\" vào {}.", m.title, where_to.join(", ")),
+            true => tr!("Took \"{0}\". No file has changed.", m.title),
+            false => tr!("The result of \"{0}\" is now in {1}.", m.title, where_to.join(", ")),
         };
         self.say(&m.project, id, "system", "notice", &text, Value::Null)?;
         self.drop_questions(&m)?;
@@ -1174,30 +1195,30 @@ impl Engine {
     /// Take a result back out of the user's projects, keeping what they changed themselves since.
     pub async fn undo(&self, id: &str) -> Result<()> {
         let m = self.db.get::<Mission>(id)?;
-        ensure!(m.status == MissionStatus::Merged, "nhiệm vụ này chưa được đưa vào dự án");
-        ensure!(m.undone.is_none(), "đã hoàn tác rồi");
+        ensure!(m.status == MissionStatus::Merged, tr!("this mission has not gone into the project"));
+        ensure!(m.undone.is_none(), tr!("this was undone already"));
         let _held = self.hold_repos(&m).await;
-        ensure!(self.db.get::<Mission>(id)?.undone.is_none(), "đã hoàn tác rồi");
+        ensure!(self.db.get::<Mission>(id)?.undone.is_none(), tr!("this was undone already"));
         let mut back = vec![];
         for part in m.parts.iter().filter(|p| !p.merge_commit.is_empty()) {
             let p = self.project(&part.project)?;
             let dir = self.paths.worktrees().join(format!("{}-{id}-undo", slug(&p.name)));
             match self.repo(&p).take_back(&p.base_branch, &part.merge_commit, &dir).await? {
                 Ok(c) => back.push((p, c)),
-                Err(files) => bail!(
-                    "không hoàn tác tự động được vì các tệp này đã được sửa tiếp sau đó: {}. Hãy nhờ trưởng nhóm làm một nhiệm vụ để gỡ phần này",
+                Err(files) => bail!(tr!(
+                    "this cannot be undone by itself because these files have changed since: {0}. Ask the leader for a mission that takes this part out",
                     files.join(", ")
-                ),
+                )),
             }
         }
-        ensure!(!back.is_empty(), "nhiệm vụ này không thay đổi tệp nào");
+        ensure!(!back.is_empty(), tr!("this mission changed no files"));
         for (p, c) in &back {
             self.repo(p).land(&p.base_branch, c, &format!("Undo: {}", m.title)).await?;
         }
         self.db.update::<Mission>(id, |m| m.undone = Some(now()))?;
         self.tell_hooks("mission.undone", &m);
         let names: Vec<&str> = back.iter().map(|(p, _)| p.name.as_str()).collect();
-        self.say(&m.project, id, "system", "notice", &format!("Đã hoàn tác \"{}\" trong {}.", m.title, names.join(", ")), Value::Null)?;
+        self.say(&m.project, id, "system", "notice", &tr!("Undid \"{0}\" in {1}.", m.title, names.join(", ")), Value::Null)?;
         self.tell_leader(
             &m.project,
             "",
@@ -1228,7 +1249,7 @@ impl Engine {
     pub fn decide_proposal(&self, id: &str, accept: bool, values: &crate::store::Values) -> Result<()> {
         let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
         let p = self.db.get::<Proposal>(id)?;
-        ensure!(p.status == "open", "đề xuất này đã được quyết định");
+        ensure!(p.status == "open", tr!("this suggestion has been decided already"));
         if accept {
             match p.kind.as_str() {
                 "update_role" => {
@@ -1283,7 +1304,7 @@ impl Engine {
 
     pub async fn cancel_mission(&self, id: &str) -> Result<()> {
         let m = self.db.get::<Mission>(id)?;
-        ensure!(m.status.is_open() && m.status != MissionStatus::Merging, "nhiệm vụ này đã kết thúc");
+        ensure!(m.status.is_open() && m.status != MissionStatus::Merging, tr!("this mission is over"));
         {
             let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
             let mut late = false;
@@ -1294,7 +1315,7 @@ impl Engine {
                     m.finished = Some(now());
                 }
             })?;
-            ensure!(!late, "nhiệm vụ này đã kết thúc");
+            ensure!(!late, tr!("this mission is over"));
             for t in self.db.list::<Task>(&m.project, id)? {
                 self.db.update::<Task>(&t.id, |t| {
                     if t.status != TaskStatus::Done {
@@ -1332,15 +1353,15 @@ impl Engine {
             self.look_back(&m)?;
         }
         let branches: Vec<&str> = m.parts.iter().filter(|p| kept.contains(&p.project)).map(|p| p.branch.as_str()).collect();
-        let tail = if kept.is_empty() { String::new() } else { format!(" Phần đã làm còn trên nhánh {}.", branches.join(", ")) };
-        self.say(&m.project, id, "system", "notice", &format!("Đã huỷ \"{}\".{tail}", m.title), Value::Null)
+        let tail = if kept.is_empty() { String::new() } else { tr!(" What was done is still on the branch {0}.", branches.join(", ")) };
+        self.say(&m.project, id, "system", "notice", &tr!("Cancelled \"{0}\".{1}", m.title, tail), Value::Null)
     }
 
     /// Questions about a mission that is over need no answer any more.
     fn drop_questions(&self, m: &Mission) -> Result<()> {
         for q in self.db.list::<Question>(&m.project, &m.id)?.iter().filter(|q| q.answer.is_none()) {
             self.db.update::<Question>(&q.id, |q| {
-                q.answer.get_or_insert_with(|| "(không cần nữa, nhiệm vụ đã kết thúc)".into());
+                q.answer.get_or_insert_with(|| tr!("(no longer needed, the mission is over)").into());
             })?;
         }
         Ok(())
@@ -1348,9 +1369,9 @@ impl Engine {
 
     pub fn answer(&self, id: &str, text: &str) -> Result<()> {
         let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
-        ensure!(!text.trim().is_empty(), "câu trả lời đang trống");
+        ensure!(!text.trim().is_empty(), tr!("the answer is empty"));
         let q = self.db.get::<Question>(id)?;
-        ensure!(q.answer.is_none(), "câu hỏi này đã được trả lời");
+        ensure!(q.answer.is_none(), tr!("this question has been answered already"));
         self.db.update::<Question>(id, |q| q.answer = Some(text.trim().into()))?;
         self.tell_leader(&q.project, &q.mission, format!("The user answered your question \"{}\":\n{}", q.question, text.trim()))
     }
@@ -1362,7 +1383,7 @@ impl Engine {
     }
 
     pub fn user_says(&self, project: &str, text: &str) -> Result<()> {
-        ensure!(!text.trim().is_empty(), "tin nhắn đang trống");
+        ensure!(!text.trim().is_empty(), tr!("the message is empty"));
         self.may_run()?;
         self.project(project)?;
         self.say(project, "", "user", "text", text.trim(), Value::Null)?;

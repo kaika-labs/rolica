@@ -1,4 +1,5 @@
 <script>
+  import { tr } from './lang.svelte.js'
   import { RUN, harness, span } from './lib.js'
   import { store } from './store.svelte.js'
 
@@ -15,7 +16,7 @@
 
 {#if lanes.length}
   <div class="time">
-    <p class="dim num">{busy ? 'Đã làm' : 'Tổng cộng'} {span(last - from)}</p>
+    <p class="dim num">{busy ? tr`Work done` : tr`Total`} {span(last - from)}</p>
     <div class="lanes">
       {#each lanes as { t, runs } (t.id)}
         <button class="lane" onclick={() => (store.view.task = t.id)}>

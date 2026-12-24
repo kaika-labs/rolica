@@ -9,6 +9,7 @@
   import Sure from './Sure.svelte'
   import Talk from './Talk.svelte'
   import Timeline from './Timeline.svelte'
+  import { tr } from './lang.svelte.js'
   import { missionState } from './lib.js'
   import { look } from './look.svelte.js'
   import { act, store } from './store.svelte.js'
@@ -21,28 +22,29 @@
   let s = $derived(mission && missionState(mission))
   let notes = $derived(mission ? Object.values(store.note).filter((n) => n.mission === mission.id) : [])
   /** A map needs room. */
-  let wide = $state(true)
+  let inner = $state(1024)
+  let wide = $derived(inner > 6.4 * look.size)
   let below = $state('')
   let about = $state(false)
   let result = $derived(mission && (mission.review || ['merged', 'in_review'].includes(mission.status)))
 </script>
 
-<svelte:window bind:innerWidth={null, (w) => (wide = w > 640)} />
+<svelte:window bind:innerWidth={null, (w) => (inner = w)} />
 {#if mission}
   <div class="work">
     <section class="mission">
       <header>
-        <button class="btn quiet square" aria-label="Đóng nhiệm vụ này" title="Về cuộc trò chuyện" onclick={() => ((v.mission = ''), (v.task = ''))}><span class="back"><Icon name="chevron" size={19} /></span></button>
-        <div class="grow"><h1 class="cut" title={mission.goal}>{mission.title}</h1><p class="cut" style:color={s.color}>{s.text}{#if tasks.length && mission.approved_version}<span class="dim num"> · xong {done}/{tasks.length} việc</span>{/if}</p></div>
-        {#if wide}<div class="shape" role="group" aria-label="Cách xem">
-          <button class:on={look.shape === 'map'} aria-pressed={look.shape === 'map'} title="Sơ đồ" onclick={() => look.set('shape', 'map')}><Icon name="map" size={18} /></button>
-          <button class:on={look.shape === 'steps'} aria-pressed={look.shape === 'steps'} title="Danh sách" onclick={() => look.set('shape', 'steps')}><Icon name="list" size={18} /></button>
+        <button class="btn quiet square" aria-label={tr`Close this mission`} title={tr`Back to the conversation`} onclick={() => ((v.mission = ''), (v.task = ''))}><span class="back"><Icon name="chevron" size={19} /></span></button>
+        <div class="grow"><h1 class="cut" title={mission.goal}>{mission.title}</h1><p class="cut" style:color={s.color}>{s.text}{#if tasks.length && mission.approved_version}<span class="dim num"> {tr`· ${done}/${tasks.length} tasks done`}</span>{/if}</p></div>
+        {#if wide}<div class="shape" role="group" aria-label={tr`View`}>
+          <button class:on={look.shape === 'map'} aria-pressed={look.shape === 'map'} title={tr`Diagram`} onclick={() => look.set('shape', 'map')}><Icon name="map" size={18} /></button>
+          <button class:on={look.shape === 'steps'} aria-pressed={look.shape === 'steps'} title={tr`List`} onclick={() => look.set('shape', 'steps')}><Icon name="list" size={18} /></button>
         </div>{/if}
         {#if ['running', 'wrapping_up'].includes(mission.status)}
-          <button class="btn small" onclick={() => act(mission.paused ? 'mission.resume' : 'mission.pause', { id: mission.id })}><Icon name={mission.paused ? 'play' : 'pause'} size={16} />{mission.paused ? 'Làm tiếp' : 'Tạm dừng'}</button>
+          <button class="btn small" onclick={() => act(mission.paused ? 'mission.resume' : 'mission.pause', { id: mission.id })}><Icon name={mission.paused ? 'play' : 'pause'} size={16} />{mission.paused ? tr`Go on` : tr`Pause`}</button>
         {/if}
-        {#if ['running', 'wrapping_up', 'in_review'].includes(mission.status)}<Sure cls="btn small quiet danger" ask="Bấm lần nữa để huỷ" onsure={() => act('mission.cancel', { id: mission.id })}>{mission.status === 'in_review' ? 'Không cần nữa' : 'Huỷ'}</Sure>{/if}
-        {#if result}<button class="btn {s.yours ? 'main' : ''}" onclick={() => (v.review = mission.id)}><Icon name="eye" size={18} />Xem kết quả</button>{/if}
+        {#if ['running', 'wrapping_up', 'in_review'].includes(mission.status)}<Sure cls="btn small quiet danger" ask={tr`Press again to cancel`} onsure={() => act('mission.cancel', { id: mission.id })}>{mission.status === 'in_review' ? tr`No longer needed` : tr`Cancel`}</Sure>{/if}
+        {#if result}<button class="btn {s.yours ? 'main' : ''}" onclick={() => (v.review = mission.id)}><Icon name="eye" size={18} />{tr`See the result`}</button>{/if}
       </header>
       {#if mission.note && mission.status !== 'in_review'}<p class="note"><Icon name="warn" size={18} />{mission.note}</p>{/if}
       <div class="stage">
@@ -54,8 +56,8 @@
       {#if mission.approved_version}
         <div class="below">
           <div class="tabs">
-            <button class:on={below === 'time'} aria-expanded={below === 'time'} onclick={() => (below = below === 'time' ? '' : 'time')}><Icon name="clock" size={17} />Thời gian</button>
-            <button class:on={below === 'talk'} aria-expanded={below === 'talk'} onclick={() => (below = below === 'talk' ? '' : 'talk')}><Icon name="chat" size={17} />Trao đổi trong đội{#if notes.length}<b class="num">{notes.length}</b>{/if}</button>
+            <button class:on={below === 'time'} aria-expanded={below === 'time'} onclick={() => (below = below === 'time' ? '' : 'time')}><Icon name="clock" size={17} />{tr`Time`}</button>
+            <button class:on={below === 'talk'} aria-expanded={below === 'talk'} onclick={() => (below = below === 'talk' ? '' : 'talk')}><Icon name="chat" size={17} />{tr`Talk in the team`}{#if notes.length}<b class="num">{notes.length}</b>{/if}</button>
           </div>
           {#if below === 'time'}<Timeline {mission} />{:else if below === 'talk'}<Talk {mission} {notes} />{/if}
         </div>
@@ -66,9 +68,9 @@
 {:else if project}
   <div class="plain">
     <div class="top">
-      <div class="grow cut"><b class="cut">{project.kind === 'desk' ? 'Việc chung' : project.name}</b></div>
-      <button class="btn small quiet" onclick={() => act('project.open', { project: project.id })}><Icon name="folder" size={17} />Mở thư mục</button>
-      <button class="btn small quiet" onclick={() => (about = true)}><Icon name="system" size={17} />{project.kind === 'desk' ? 'Ghi nhớ' : 'Cài đặt dự án'}</button>
+      <div class="grow cut"><b class="cut">{project.kind === 'desk' ? tr`General work` : project.name}</b></div>
+      <button class="btn small quiet" onclick={() => act('project.open', { project: project.id })}><Icon name="folder" size={17} />{tr`Open folder`}</button>
+      <button class="btn small quiet" onclick={() => (about = true)}><Icon name="system" size={17} />{project.kind === 'desk' ? tr`Notes` : tr`Project settings`}</button>
     </div>
     <div class="talk"><Chat /></div>
   </div>
@@ -97,8 +99,8 @@
   .top { display: flex; align-items: center; gap: 0.3rem; padding: 0.75rem 1rem 0 1.6rem; }
   .top b { font-size: 1.2rem; font-weight: 700; letter-spacing: -0.01em; display: block; }
   .talk { flex: 1; min-height: 0; }
-  @media (max-width: 1080px) {
+  @container (max-width: 67.5rem) {
     .work { grid-template: minmax(0, 1.25fr) minmax(0, 1fr) / minmax(0, 1fr); }
   }
-  @media (max-width: 640px) { header { flex-wrap: wrap; } header > .grow { flex-basis: calc(100% - 4rem); } }
+  @container (max-width: 40rem) { header { flex-wrap: wrap; } header > .grow { flex-basis: calc(100% - 4rem); } }
 </style>

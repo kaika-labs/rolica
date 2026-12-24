@@ -57,191 +57,233 @@ const fn act(name: &'static str, about: &'static str, args: &'static [Arg]) -> A
     Action { name, about, args }
 }
 
-const PROJECT: Arg = may("project", Text, "Tên, mã hoặc thư mục của dự án; bỏ trống là \"Không dự án\"");
-const MISSION: Arg = must("id", "Mã nhiệm vụ, hoặc `last` cho nhiệm vụ mới nhất");
-const ROLE: Arg = must("name", "Tên vai trò");
+const PROJECT: Arg = may("project", Text, tr!("Name, id or folder of the project; leave it out for \"No project\""));
+const MISSION: Arg = must("id", tr!("Id of the mission, or `last` for the newest one"));
+const ROLE: Arg = must("name", tr!("Name of the role"));
 
 pub const ACTIONS: &[Action] = &[
-    act("chat.send", "Nhắn cho trưởng nhóm: giao việc, hỏi, góp ý", &[must("text", "Nội dung"), PROJECT]),
-    act("chat.read", "Xem các tin nhắn gần đây", &[PROJECT, may("count", Number, "Số tin, mặc định 20")]),
-    act("chat.stop", "Dừng lượt đang chạy của trưởng nhóm", &[PROJECT]),
-    act("chat.release", "Lấy lại quyền trưởng nhóm từ một phiên bên ngoài", &[PROJECT]),
-    act("question.list", "Các câu trưởng nhóm đang chờ bạn trả lời", &[]),
-    act("question.answer", "Trả lời một câu hỏi", &[must("id", "Mã câu hỏi"), must("text", "Câu trả lời")]),
-    act("project.list", "Các dự án", &[]),
-    act("project.add", "Thêm một thư mục có sẵn làm dự án", &[Arg { name: "path", about: "Đường dẫn thư mục", kind: K::Path, need: true }]),
+    act("chat.send", tr!("Write to the leader: hand over work, ask, comment"), &[must("text", tr!("What to say")), PROJECT]),
+    act("chat.read", tr!("Show the latest messages"), &[PROJECT, may("count", Number, tr!("How many messages, 20 if left out"))]),
+    act("chat.stop", tr!("Stop the leader's current turn"), &[PROJECT]),
+    act("chat.release", tr!("Take the lead back from an outside session"), &[PROJECT]),
+    act("question.list", tr!("Questions from the leader that wait for your answer"), &[]),
+    act("question.answer", tr!("Answer a question"), &[must("id", tr!("Id of the question")), must("text", tr!("Your answer"))]),
+    act("project.list", tr!("The projects"), &[]),
+    act(
+        "project.add",
+        tr!("Add a folder you already have as a project"),
+        &[Arg { name: "path", about: tr!("Path of the folder"), kind: K::Path, need: true }],
+    ),
     act(
         "project.new",
-        "Tạo dự án mới",
+        tr!("Create a new project"),
         &[
-            must("name", "Tên dự án"),
-            may("parent", K::Path, "Thư mục chứa, mặc định ~/Rolica"),
-            may("git", Flag, "Quản lý bằng Git, cho dự án lập trình"),
+            must("name", tr!("Name of the project")),
+            may("parent", K::Path, tr!("Folder to put it in, ~/Rolica if left out")),
+            may("git", Flag, tr!("Manage it with Git, for software projects")),
         ],
     ),
     act(
         "project.edit",
-        "Đổi cài đặt của một dự án",
+        tr!("Change the settings of a project"),
         &[
-            must("project", "Tên hoặc mã dự án"),
-            may("name", Text, "Tên mới"),
-            may("checks", List, "Lệnh kiểm tra phải đạt trước khi nhận kết quả"),
-            may("setup", List, "Lệnh chuẩn bị bản sao mới"),
-            may("links", List, "Thư mục phụ thuộc dùng chung"),
-            may("archived", Flag, "Ẩn khỏi danh sách"),
+            must("project", tr!("Name or id of the project")),
+            may("name", Text, tr!("New name")),
+            may("checks", List, tr!("Checks that must pass before a result is taken")),
+            may("setup", List, tr!("Commands that prepare a fresh copy")),
+            may("links", List, tr!("Folders of dependencies to share")),
+            may("archived", Flag, tr!("Hide it from the list")),
         ],
     ),
-    act("project.notes", "Những gì các agent đã ghi nhớ về dự án", &[PROJECT]),
-    act("project.open", "Mở thư mục của dự án trên máy", &[PROJECT, may("path", Text, "Một tệp hoặc thư mục bên trong")]),
-    act("mission.list", "Các nhiệm vụ", &[PROJECT, may("all", Flag, "Cả những nhiệm vụ đã xong")]),
-    act("mission.show", "Kế hoạch, tiến độ và kết quả của một nhiệm vụ", &[MISSION]),
-    act("mission.approve", "Duyệt kế hoạch để đội bắt đầu", &[MISSION, may("version", Number, "Bản kế hoạch bạn đã xem")]),
+    act("project.notes", tr!("What the agents have noted about the project"), &[PROJECT]),
+    act("project.open", tr!("Open the project's folder on this computer"), &[PROJECT, may("path", Text, tr!("A file or folder inside it"))]),
+    act("mission.list", tr!("The missions"), &[PROJECT, may("all", Flag, tr!("Finished missions too"))]),
+    act("mission.show", tr!("Plan, progress and result of a mission"), &[MISSION]),
+    act(
+        "mission.approve",
+        tr!("Approve the plan so that the team starts"),
+        &[MISSION, may("version", Number, tr!("The version of the plan you have seen"))],
+    ),
     act(
         "mission.reject",
-        "Không duyệt kế hoạch; có góp ý thì trưởng nhóm sửa lại",
-        &[MISSION, may("text", Text, "Góp ý"), may("version", Number, "Bản kế hoạch bạn đã xem")],
+        tr!("Turn the plan down; with a comment, the leader revises it"),
+        &[MISSION, may("text", Text, tr!("Your comment")), may("version", Number, tr!("The version of the plan you have seen"))],
     ),
-    act("mission.diff", "Những gì đã thay đổi trong một nhiệm vụ", &[MISSION]),
+    act("mission.diff", tr!("What a mission has changed"), &[MISSION]),
     act(
         "mission.preview",
-        "Lấy địa chỉ để mở một tệp kết quả",
-        &[MISSION, may("path", Text, "Đường dẫn của tệp"), may("project", Text, "Mã dự án, khi nhiệm vụ làm ở nhiều nơi")],
+        tr!("Get the address of a result file"),
+        &[MISSION, may("path", Text, tr!("Path of the file")), may("project", Text, tr!("Id of the project, when the mission works in several"))],
     ),
-    act("mission.accept", "Nhận kết quả vào dự án", &[MISSION, may("version", Text, "Bản kết quả bạn đã xem")]),
+    act("mission.accept", tr!("Take the result into the project"), &[MISSION, may("version", Text, tr!("The version of the result you have seen"))]),
     act(
         "mission.changes",
-        "Yêu cầu sửa kết quả",
-        &[MISSION, may("text", Text, "Điều cần sửa"), may("comments", Json, "Góp ý theo dòng: [{file, line, text}]")],
+        tr!("Ask for changes to the result"),
+        &[MISSION, may("text", Text, tr!("What should change")), may("comments", Json, tr!("Comments on lines: [{file, line, text}]"))],
     ),
-    act("mission.undo", "Hoàn tác một kết quả đã nhận", &[MISSION]),
-    act("mission.pause", "Tạm dừng", &[MISSION]),
-    act("mission.resume", "Chạy tiếp", &[MISSION]),
-    act("mission.cancel", "Huỷ nhiệm vụ", &[MISSION]),
-    act("mission.older", "Các nhiệm vụ cũ hơn", &[must("project", "Mã dự án"), must("before", "Mã nhiệm vụ đầu trang trước")]),
+    act("mission.undo", tr!("Undo a result you took"), &[MISSION]),
+    act("mission.pause", tr!("Pause"), &[MISSION]),
+    act("mission.resume", tr!("Go on"), &[MISSION]),
+    act("mission.cancel", tr!("Cancel the mission"), &[MISSION]),
+    act(
+        "mission.older",
+        tr!("Older missions"),
+        &[must("project", tr!("Id of the project")), must("before", tr!("Id of the first mission on the previous page"))],
+    ),
     act(
         "mission.assign",
-        "Chọn ai làm một việc: vai trò, CLI, model",
-        &[MISSION, must("task", "Khoá của việc"), may("role", Text, "Vai trò"), may("cli", Text, "CLI"), may("model", Text, "Model")],
+        tr!("Choose who does a task: role, CLI, model"),
+        &[MISSION, must("task", tr!("Key of the task")), may("role", Text, tr!("Role")), may("cli", Text, "CLI"), may("model", Text, "Model")],
     ),
-    act("task.diff", "Thay đổi của một việc", &[must("id", "Mã việc")]),
-    act("task.retry", "Làm lại một việc với hướng dẫn mới", &[must("id", "Mã việc"), may("text", Text, "Hướng dẫn")]),
-    act("run.log", "Nhật ký của một lần agent chạy", &[must("id", "Mã lần chạy"), may("before", Number, "Trước dòng này")]),
-    act("run.stop", "Dừng một agent; việc của nó được giao lại", &[must("id", "Mã lần chạy")]),
-    act("role.list", "Các vai trò và kết quả làm việc của từng vai trò", &[]),
-    act("role.show", "Mô tả đầy đủ của một vai trò", &[ROLE]),
+    act("task.diff", tr!("Changes made by a task"), &[must("id", tr!("Id of the task"))]),
+    act("task.retry", tr!("Do a task again with new guidance"), &[must("id", tr!("Id of the task")), may("text", Text, tr!("Guidance"))]),
+    act("run.log", tr!("The record of one agent run"), &[must("id", tr!("Id of the run")), may("before", Number, tr!("Before this line"))]),
+    act("run.stop", tr!("Stop an agent; its task is handed out again"), &[must("id", tr!("Id of the run"))]),
+    act("role.list", tr!("The roles and how well each one does"), &[]),
+    act("role.show", tr!("The whole description of a role"), &[ROLE]),
     act(
         "role.save",
-        "Tạo hoặc sửa vai trò; phần không ghi giữ nguyên",
+        tr!("Create or change a role; what you leave out stays as it is"),
         &[
             ROLE,
-            may("title", Text, "Tên hiển thị"),
-            may("description", Text, "Khi nào dùng, khi nào không"),
-            may("access", Text, "read: chỉ xem; verify: chạy thử trong bản sao; write: được sửa"),
-            may("gate", Flag, "Là người kiểm duyệt việc của người khác"),
-            may("body", Text, "Hướng dẫn, gồm ## Mission, ## Method, ## Quality bar, ## Limits; hoặc cả tệp vai trò"),
-            may("harnesses", List, "CLI theo thứ tự ưu tiên"),
-            may("models", Pairs, "Model cho từng CLI: claude=opus"),
-            may("effort", Text, "low, medium hoặc high"),
+            may("title", Text, tr!("Name to show")),
+            may("description", Text, tr!("When to use it and when not to")),
+            may("access", Text, tr!("read: look only; verify: try things in a copy; write: may change files")),
+            may("gate", Flag, tr!("It judges the work of others")),
+            may("body", Text, tr!("Instructions with ## Mission, ## Method, ## Quality bar, ## Limits; or a whole role file")),
+            may("harnesses", List, tr!("CLIs in order of preference")),
+            may("models", Pairs, tr!("Model for each CLI: claude=opus")),
+            may("effort", Text, tr!("low, medium or high")),
             may("skills", List, "Skill"),
             may("mcps", List, "MCP server"),
             may("plugins", List, "Plugin"),
-            may("tools", List, "Chỉ được dùng các công cụ này, ví dụ shell(git *)"),
-            may("deny", List, "Không được dùng các công cụ này"),
-            may("paths", List, "Chỉ được sửa trong các đường dẫn này: tệp, thư mục (docs/) hoặc mẫu (**/*.md)"),
+            may("tools", List, tr!("Only these tools may be used, for example shell(git *)")),
+            may("deny", List, tr!("These tools may not be used")),
+            may("paths", List, tr!("Only these paths may be changed: files, folders (docs/) or patterns (**/*.md)")),
         ],
     ),
-    act("role.history", "Các bản trước của một vai trò", &[ROLE]),
-    act("role.revert", "Quay lại một bản trước", &[ROLE, Arg { name: "version", about: "Số bản", kind: Number, need: true }]),
-    act("role.remove", "Xoá vai trò bạn đã tạo", &[ROLE]),
-    act("store.list", "Skill, MCP server và plugin đã cài", &[]),
-    act("store.search", "Tìm thứ để cài", &[may("words", Text, "Từ khoá")]),
+    act("role.history", tr!("Earlier versions of a role"), &[ROLE]),
+    act(
+        "role.revert",
+        tr!("Go back to an earlier version"),
+        &[ROLE, Arg { name: "version", about: tr!("Number of the version"), kind: Number, need: true }],
+    ),
+    act("role.remove", tr!("Delete a role you made"), &[ROLE]),
+    act("store.list", tr!("Installed skills, MCP servers and plugins"), &[]),
+    act("store.search", tr!("Find something to install"), &[may("words", Text, tr!("Words to look for"))]),
     act(
         "store.look",
-        "Xem một nguồn có gì trước khi cài",
-        &[must("source", "Trang web, chủ/kho GitHub, thư mục, tệp, npm:gói, pypi:gói hoặc cấu hình MCP")],
+        tr!("See what a source holds before installing"),
+        &[must("source", tr!("Web address, GitHub owner/repository, folder, file, npm:package, pypi:package or an MCP configuration"))],
     ),
     act(
         "store.add",
-        "Cài từ một nguồn",
+        tr!("Install from a source"),
         &[
-            must("source", "Nguồn, hoặc mã stg_… từ store.look"),
-            may("names", List, "Chỉ các mục này"),
-            may("values", Pairs, "Khoá và cài đặt mà nó cần"),
-            may("replace", Flag, "Thay thế mục cùng tên"),
+            must("source", tr!("The source, or the stg_… id from store.look")),
+            may("names", List, tr!("Only these items")),
+            may("values", Pairs, tr!("Keys and settings it needs")),
+            may("replace", Flag, tr!("Replace an item of the same name")),
         ],
     ),
-    act("store.remove", "Gỡ khỏi kho", &[must("name", "Tên"), may("what", Text, "skill, mcp hoặc plugin, khi trùng tên")]),
+    act(
+        "store.remove",
+        tr!("Remove from the store"),
+        &[must("name", tr!("Name")), may("what", Text, tr!("skill, mcp or plugin, when names are the same"))],
+    ),
     act(
         "store.update",
-        "Tải lại bản mới từ nguồn cũ",
-        &[may("name", Text, "Tên; bỏ trống là tất cả"), may("what", Text, "skill, mcp hoặc plugin, khi trùng tên")],
+        tr!("Fetch the new version from the same source"),
+        &[may("name", Text, tr!("Name; leave it out for all")), may("what", Text, tr!("skill, mcp or plugin, when names are the same"))],
     ),
     act(
         "store.set",
-        "Đặt khoá và cài đặt cho một MCP server hoặc plugin",
-        &[must("name", "Tên"), Arg { name: "values", about: "TÊN=GIÁ TRỊ; để trống giá trị để xoá", kind: Pairs, need: true }],
+        tr!("Set keys and settings of an MCP server or plugin"),
+        &[must("name", tr!("Name")), Arg { name: "values", about: tr!("NAME=VALUE; an empty value removes it"), kind: Pairs, need: true }],
     ),
-    act("store.try", "Chạy thử một MCP server và liệt kê công cụ của nó", &[must("name", "Tên")]),
+    act("store.try", tr!("Try an MCP server and list its tools"), &[must("name", tr!("Name"))]),
     act(
         "store.tune",
-        "Giới hạn công cụ và thư mục của một MCP server",
-        &[must("name", "Tên"), may("tools", List, "Chỉ các công cụ này"), may("write", List, "Thư mục nó được sửa")],
+        tr!("Limit the tools and folders of an MCP server"),
+        &[must("name", tr!("Name")), may("tools", List, tr!("Only these tools")), may("write", List, tr!("Folders it may change"))],
     ),
-    act("store.login", "Đăng nhập một MCP server trên web", &[must("name", "Tên")]),
-    act("store.logout", "Bỏ đăng nhập một MCP server", &[must("name", "Tên")]),
-    act("skill.show", "Nội dung một skill", &[must("name", "Tên")]),
-    act("skill.save", "Viết hoặc sửa một skill", &[must("name", "Tên"), must("about", "Dùng khi nào"), must("body", "Nội dung Markdown")]),
-    act("hook.list", "Các hook và những sự kiện có thể dùng", &[]),
+    act("store.login", tr!("Sign in to an MCP server on the web"), &[must("name", tr!("Name"))]),
+    act("store.logout", tr!("Sign out of an MCP server"), &[must("name", tr!("Name"))]),
+    act("skill.show", tr!("The text of a skill"), &[must("name", tr!("Name"))]),
+    act(
+        "skill.save",
+        tr!("Write or change a skill"),
+        &[must("name", tr!("Name")), must("about", tr!("When to use it")), must("body", tr!("The text, as Markdown"))],
+    ),
+    act("hook.list", tr!("The hooks and the events they can use"), &[]),
     act(
         "hook.save",
-        "Thêm hoặc sửa một hook",
+        tr!("Add or change a hook"),
         &[
-            must("on", "Sự kiện, xem hook.list"),
-            may("name", Text, "Tên"),
-            may("run", Text, "Lệnh cần chạy; nhận JSON, mã thoát 2 là từ chối"),
-            may("url", Text, "Địa chỉ nhận JSON"),
-            may("text", Text, "Lời nhắc gửi cho agent"),
-            may("tool", Text, "Chỉ với công cụ này, ví dụ shell(rm *)"),
-            may("role", Text, "Chỉ với vai trò này"),
-            may("project", Text, "Chỉ với dự án này"),
-            may("cli", Text, "Chỉ với CLI này"),
-            may("timeout", Number, "Số giây tối đa"),
-            may("off", Flag, "Tạm tắt"),
+            must("on", tr!("The event, see hook.list")),
+            may("name", Text, tr!("Name")),
+            may("run", Text, tr!("Command to run; it gets JSON, and exit code 2 refuses")),
+            may("url", Text, tr!("Address that receives JSON")),
+            may("text", Text, tr!("Reminder sent to the agent")),
+            may("tool", Text, tr!("Only for this tool, for example shell(rm *)")),
+            may("role", Text, tr!("Only for this role")),
+            may("project", Text, tr!("Only for this project")),
+            may("cli", Text, tr!("Only for this CLI")),
+            may("timeout", Number, tr!("Most seconds it may take")),
+            may("off", Flag, tr!("Switch it off for now")),
         ],
     ),
-    act("hook.remove", "Xoá một hook", &[must("name", "Tên")]),
-    act("hook.test", "Chạy thử một hook với dữ liệu mẫu", &[must("name", "Tên")]),
-    act("cli.list", "Các CLI, hạn mức còn lại và model", &[]),
-    act("cli.check", "Kiểm tra lại các CLI và hạn mức ngay", &[]),
-    act("cli.retry", "Dùng lại một CLI đang bị tạm ngưng", &[must("name", "Tên CLI")]),
-    act("proposal.list", "Các đề xuất đang chờ bạn quyết định", &[]),
-    act("proposal.accept", "Đồng ý một đề xuất", &[must("id", "Mã đề xuất"), may("values", Pairs, "Khoá mà thứ cần cài đòi hỏi")]),
-    act("proposal.decline", "Từ chối một đề xuất", &[must("id", "Mã đề xuất")]),
-    act("setup.status", "Những gì cần có trên máy và đã có đến đâu", &[]),
+    act("hook.remove", tr!("Delete a hook"), &[must("name", tr!("Name"))]),
+    act("hook.test", tr!("Try a hook with sample data"), &[must("name", tr!("Name"))]),
+    act("cli.list", tr!("The CLIs, their remaining quota and models"), &[]),
+    act("cli.check", tr!("Check the CLIs and quotas again now"), &[]),
+    act("cli.retry", tr!("Use a CLI again that is set aside"), &[must("name", tr!("Name of the CLI"))]),
+    act("cli.forget", tr!("Take the login of a CLI away from Rolica"), &[must("name", tr!("Name of the CLI"))]),
+    act("proposal.list", tr!("Suggestions that wait for your decision"), &[]),
+    act(
+        "proposal.accept",
+        tr!("Agree to a suggestion"),
+        &[must("id", tr!("Id of the suggestion")), may("values", Pairs, tr!("Keys that the thing to install asks for"))],
+    ),
+    act("proposal.decline", tr!("Decline a suggestion"), &[must("id", tr!("Id of the suggestion"))]),
+    act("setup.status", tr!("What this computer needs and how far along it is"), &[]),
     act(
         "setup.install",
-        "Tải và cài từ nhà phát hành: git, claude, codex, agy, copilot, opencode, node, uv, app",
-        &[Arg { name: "names", about: "Tên các thứ cần cài hoặc cập nhật", kind: List, need: true }],
+        tr!("Fetch from the publisher and install: git, claude, codex, agy, copilot, opencode, node, uv, app"),
+        &[Arg { name: "names", about: tr!("What to install or update"), kind: List, need: true }],
     ),
-    act("setup.login", "Mở cửa sổ đăng nhập của một CLI", &[must("name", "Tên CLI")]),
-    act("settings.show", "Mọi cài đặt", &[]),
+    act("setup.login", tr!("Open the sign-in window of a CLI"), &[must("name", tr!("Name of the CLI"))]),
+    act("settings.show", tr!("All settings"), &[]),
     act(
         "settings.set",
-        "Đổi một cài đặt",
-        &[must("key", "Tên, ví dụ max_agents hoặc harness.claude.model"), may("value", Json, "Giá trị; bỏ trống để về mặc định")],
+        tr!("Change a setting"),
+        &[
+            must("key", tr!("Its name, for example max_agents or harness.claude.model")),
+            may("value", Json, tr!("The value; leave it out for the default")),
+        ],
     ),
-    act("rules.show", "Quy tắc chung cho mọi agent", &[]),
-    act("rules.set", "Viết lại quy tắc chung", &[must("text", "Nội dung")]),
-    act("backup.now", "Sao lưu dữ liệu ngay", &[]),
-    act("doctor.run", "Kiểm tra máy: Git, giới hạn an toàn, CLI, vai trò, kho", &[]),
-    act("files.list", "Các thư mục trong một thư mục, để chọn", &[may("path", K::Path, "Đường dẫn, mặc định thư mục cá nhân")]),
+    act("settings.fonts", tr!("Fonts on this computer that can show your language"), &[]),
+    act(
+        "text.translate",
+        tr!("Translate texts with a small AI model; what was translated once is remembered"),
+        &[
+            may("text", Text, tr!("What to translate")),
+            may("texts", List, tr!("Several texts at once")),
+            may("to", Text, tr!("Language, for example en; your own if left out")),
+        ],
+    ),
+    act("rules.show", tr!("Rules for every agent"), &[]),
+    act("rules.set", tr!("Rewrite the rules"), &[must("text", tr!("What to say"))]),
+    act("backup.now", tr!("Back up the data now"), &[]),
+    act("doctor.run", tr!("Check this computer: Git, safety limits, CLIs, roles, store"), &[]),
+    act("files.list", tr!("The folders inside a folder, to choose from"), &[may("path", K::Path, tr!("The path, your personal folder if left out"))]),
 ];
 
 /// Arguments of one call.
 struct A<'a>(&'a Value);
 impl A<'_> {
     fn text(&self, k: &str) -> Result<&str> {
-        self.opt(k).with_context(|| format!("thiếu {k}"))
+        self.opt(k).with_context(|| tr!("{0} is missing", k))
     }
     fn opt(&self, k: &str) -> Option<&str> {
         self.0[k].as_str().map(str::trim).filter(|s| !s.is_empty())
@@ -278,16 +320,16 @@ impl Engine {
         let hits: Vec<&Project> = all.iter().filter(|p| p.id == name || p.name == name || path.as_ref() == Some(&p.path)).collect();
         match hits.as_slice() {
             [p] => Ok((*p).clone()),
-            [] => bail!("không có dự án {name}"),
-            _ => bail!("có nhiều dự án tên {name}; hãy dùng mã của nó"),
+            [] => bail!(tr!("there is no project {0}", name)),
+            _ => bail!(tr!("several projects are called {0}; use the id instead", name)),
         }
     }
 
     fn find_mission(&self, id: &str) -> Result<Mission> {
         if id == "last" {
-            return self.db.list::<Mission>("", "")?.into_iter().max_by_key(|m| m.created).context("chưa có nhiệm vụ nào");
+            return self.db.list::<Mission>("", "")?.into_iter().max_by_key(|m| m.created).context(tr!("there is no mission yet"));
         }
-        self.db.find::<Mission>(id)?.with_context(|| format!("không có nhiệm vụ {id}"))
+        self.db.find::<Mission>(id)?.with_context(|| tr!("there is no mission {0}", id))
     }
 
     /// Things in the open that the page shows at once.
@@ -326,7 +368,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             ok()
         }
         "chat.release" => {
-            e.release_lead(&e.find_project(a.opt("project"))?.id, "Bạn đã giao lại dự án cho trưởng nhóm của Rolica.")?;
+            e.release_lead(&e.find_project(a.opt("project"))?.id, tr!("You gave the project back to Rolica's own leader."))?;
             ok()
         }
         "question.list" => Ok(json!(e.db.list::<Question>("", "")?.into_iter().filter(|q| q.answer.is_none()).collect::<Vec<_>>())),
@@ -366,12 +408,12 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         }
         "project.open" => {
             let p = e.find_project(a.opt("project"))?;
-            let root = os::real(Path::new(&p.path)).with_context(|| format!("không tìm thấy {}", p.path))?;
+            let root = os::real(Path::new(&p.path)).with_context(|| tr!("{0} was not found", p.path))?;
             let at = match a.opt("path") {
-                Some(rel) => os::real(&root.join(rel)).with_context(|| format!("không tìm thấy {rel}"))?,
+                Some(rel) => os::real(&root.join(rel)).with_context(|| tr!("{0} was not found", rel))?,
                 None => root.clone(),
             };
-            ensure!(at.starts_with(&root), "đường dẫn nằm ngoài dự án");
+            ensure!(at.starts_with(&root), tr!("the path is outside the project"));
             // Only show; a file made by an agent is never started from here.
             os::open_path(if at.is_dir() { &at } else { at.parent().unwrap_or(&root) })?;
             ok()
@@ -406,8 +448,8 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         }
         "mission.preview" => {
             let m = e.find_mission(a.text("id")?)?;
-            let project = a.opt("project").or(m.parts.first().map(|p| p.project.as_str())).context("nhiệm vụ này không có tệp nào")?.to_string();
-            ensure!(m.part(&project).is_some(), "nhiệm vụ này không làm trong dự án đó");
+            let project = a.opt("project").or(m.parts.first().map(|p| p.project.as_str())).context(tr!("this mission has no files"))?.to_string();
+            ensure!(m.part(&project).is_some(), tr!("this mission does not work in that project"));
             let mut all = e.previews.lock().unwrap();
             let token = match all.iter().find(|v| v.1 == m.id && v.2 == project) {
                 Some(v) => v.0.clone(),
@@ -459,22 +501,25 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             Ok(json!({"diff":clip(&e.task_diff(&t).await?, 1_000_000)}))
         }
         "task.retry" => {
-            e.retry_task(&e.db.get::<Task>(a.text("id")?)?, &a.opt("text").map(|t| format!("(from the user) {t}")).unwrap_or_default())?;
+            let said = e.in_english(a.opt("text").unwrap_or("")).await;
+            let said = if said.is_empty() { said } else { format!("(from the user) {said}") };
+            e.retry_task(&e.db.get::<Task>(a.text("id")?)?, &said)?;
             ok()
         }
         "run.log" => Ok(json!({"entries":e.db.logs(a.text("id")?, a.number("before").unwrap_or(i64::MAX), 300)?})),
         "run.stop" => {
             let id = a.text("id")?;
-            ensure!(e.live.lock().unwrap().contains_key(id), "agent này không còn chạy");
+            ensure!(e.live.lock().unwrap().contains_key(id), tr!("this agent is no longer running"));
             e.live.lock().unwrap().get(id).map(|l| l.ctl.send(crate::harness::Ctl::Stop));
             ok()
         }
 
         "role.list" => {
             let (roles, errors) = e.roles.all();
+            let roles: Vec<Value> = roles.iter().map(|r| e.role_for_user(r)).collect();
             Ok(json!({"roles":roles,"errors":errors,"stats":e.role_stats()?}))
         }
-        "role.show" => Ok(json!(e.roles.get(a.text("name")?)?)),
+        "role.show" => Ok(e.role_for_user(&e.roles.get(a.text("name")?)?)),
         "role.save" => {
             let name = a.text("name")?;
             let mut had = e.roles.get(name).unwrap_or_else(|_| Role { name: name.into(), ..Default::default() });
@@ -482,7 +527,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             let file = a.opt("body").filter(|b| b.starts_with("+++")).map(Role::parse).transpose()?;
             let whole = file.is_some();
             if let Some(f) = file {
-                ensure!(f.name == name, "tệp này mô tả vai trò {}", f.name);
+                ensure!(f.name == name, tr!("this file describes the role {0}", f.name));
                 had = f;
             }
             let list = |k: &str, had: &Vec<String>| a.list(k).unwrap_or_else(|| had.clone());
@@ -492,7 +537,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                 title: text("title", if had.title.is_empty() { name } else { &had.title }),
                 description: text("description", &had.description),
                 access: match a.opt("access") {
-                    Some(x) => serde_json::from_value(json!(x)).context("access phải là read, verify hoặc write")?,
+                    Some(x) => serde_json::from_value(json!(x)).context(tr!("access must be read, verify or write"))?,
                     None => had.access,
                 },
                 gate: a.flag("gate").unwrap_or(had.gate),
@@ -514,13 +559,20 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                 why: String::new(),
                 ..had
             };
+            // Agents read it, so it is kept in English whatever it was written in.
+            let r = Role {
+                title: e.in_english(&r.title).await,
+                description: e.in_english(&r.description).await,
+                body: e.sections_in_english(&r.body).await,
+                ..r
+            };
             let r = blocking(|| e.roles.save(r))?;
             e.roles_changed();
             Ok(json!(r))
         }
         "role.history" => Ok(json!(e.roles.history(a.text("name")?))),
         "role.revert" => {
-            let r = e.roles.revert(a.text("name")?, a.number("version").context("thiếu version")? as u32)?;
+            let r = e.roles.revert(a.text("name")?, a.number("version").context(tr!("version is missing"))? as u32)?;
             e.roles_changed();
             Ok(json!(r))
         }
@@ -545,7 +597,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             };
             let used: std::collections::BTreeMap<String, Vec<String>> =
                 items.iter().map(|i| (format!("{}:{}", i.what, i.name), used(i))).filter(|(_, v)| !v.is_empty()).collect();
-            Ok(json!({"items":items,"errors":errors,"signed_in":signed,"used_by":used}))
+            Ok(json!({"items":familiar(json!(items)),"errors":errors,"signed_in":signed,"used_by":used}))
         }
         "store.search" => {
             let (s, words, lists) = (store(), a.opt("words").unwrap_or("").to_string(), e.cfg.marketplaces.clone());
@@ -554,7 +606,9 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         }
         "store.look" => {
             let (s, source) = (store(), a.text("source")?.to_string());
-            Ok(json!(slow(move || s.look(&source)).await?))
+            let mut found = json!(slow(move || s.look(&source)).await?);
+            found["offers"] = familiar(found["offers"].take());
+            Ok(found)
         }
         "store.add" => {
             let (s, source, names, values, replace) =
@@ -564,7 +618,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                     source
                 } else {
                     let f = s.look(&source)?;
-                    ensure!(!f.offers.is_empty(), "đó là một danh sách nhiều thứ; hãy chọn một nguồn trong đó bằng `store search` hoặc `store look`");
+                    ensure!(!f.offers.is_empty(), tr!("that is a list of many things; pick one source from it with `store search` or `store look`"));
                     f.id
                 };
                 s.take(&id, &names, &values, "user", replace)
@@ -590,7 +644,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                         .items()
                         .0
                         .into_iter()
-                        .filter(|i| i.origin.at.is_some() && !i.origin.source.starts_with("viết"))
+                        .filter(|i| i.origin.at.is_some() && i.origin.source != crate::store::OWN)
                         .map(|i| (i.what, i.name))
                         .collect(),
                 };
@@ -608,7 +662,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         }
         "store.set" => {
             let name = a.text("name")?;
-            ensure!(e.roles.store.has(What::Mcp, name) || e.roles.store.has(What::Plugin, name), "kho không có {name}");
+            ensure!(e.roles.store.has(What::Mcp, name) || e.roles.store.has(What::Plugin, name), tr!("the store has no {0}", name));
             blocking(|| e.roles.store.set_values(name, &a.pairs("values")))?;
             e.roles_changed();
             ok()
@@ -632,13 +686,14 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         }
         "skill.show" => {
             let name = a.text("name")?;
-            let d = e.roles.store.skill_dir(name, None).with_context(|| format!("không có skill {name}"))?;
+            let d = e.roles.store.skill_dir(name, None).with_context(|| tr!("there is no skill {0}", name))?;
             let text = std::fs::read_to_string(d.join("SKILL.md"))?;
             let (head, body) = crate::store::front(&text);
             Ok(json!({"name":name,"about":head.get("description"),"body":body,"path":d,"own":d.starts_with(e.paths.skills())}))
         }
         "skill.save" => {
-            blocking(|| e.roles.store.write_skill(a.text("name")?, a.text("about")?, a.text("body")?, "user"))?;
+            let (about, body) = (e.in_english(a.text("about")?).await, e.in_english(a.text("body")?).await);
+            blocking(|| e.roles.store.write_skill(a.text("name")?, &about, &body, "user"))?;
             e.roles_changed();
             ok()
         }
@@ -652,7 +707,9 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             if let Some(o) = v.as_object_mut() {
                 o.retain(|_, v| !v.is_null());
             }
-            e.save_hook(serde_json::from_value::<Hook>(v).context("hook")?)?;
+            let mut h = serde_json::from_value::<Hook>(v).context("hook")?;
+            h.text = e.in_english(&h.text).await;
+            e.save_hook(h)?;
             ok()
         }
         "hook.remove" => {
@@ -661,7 +718,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         }
         "hook.test" => {
             let name = a.text("name")?;
-            let h = e.hooks()?.into_iter().find(|h| h.name == name).with_context(|| format!("không có hook {name}"))?;
+            let h = e.hooks()?.into_iter().find(|h| h.name == name).with_context(|| tr!("there is no hook {0}", name))?;
             let (code, out, err) = e.try_hook(&h).await?;
             Ok(json!({"code":code,"out":clip(&out, 4000),"err":clip(&err, 4000)}))
         }
@@ -677,9 +734,18 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         }
         "cli.retry" => {
             let name = a.text("name")?;
-            ensure!(e.cfg.harness.contains_key(name), "không có CLI tên {name}");
+            ensure!(e.cfg.harness.contains_key(name), tr!("there is no CLI called {0}", name));
             e.probe_all().await;
             e.retry_harness(name)?;
+            ok()
+        }
+        "cli.forget" => {
+            let name = a.text("name")?;
+            ensure!(e.cfg.harness.contains_key(name), tr!("there is no CLI called {0}", name));
+            let busy = e.live.lock().unwrap().values().any(|l| l.harness == name);
+            ensure!(!busy, tr!("{0} is working right now; stop its work first", crate::setup::title(name)));
+            blocking(|| e.logins.forget(name))?;
+            e.probe_all().await;
             ok()
         }
 
@@ -714,6 +780,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                 _ => Err(er),
             })?;
             let mut cfg = config::Config::parse(&new)?;
+            crate::lang::set(&cfg.language);
             let restart = cfg.port != e.cfg.port;
             cfg.port = e.cfg.port;
             config::write_private(&file, new.as_bytes())?;
@@ -725,9 +792,18 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             e.db.publish(json!({"type":"settings"}));
             Ok(json!({"ok":true,"restart":restart}))
         }
+        "settings.fonts" => {
+            let (home, language) = (e.paths.home.clone(), e.cfg.language.clone());
+            Ok(json!({"fonts":slow(move || Ok(crate::fonts::installed(&home, &language))).await?}))
+        }
+        "text.translate" => {
+            let texts = a.list("texts").or_else(|| a.opt("text").map(|t| vec![t.to_string()])).with_context(|| tr!("{0} is missing", "text"))?;
+            Ok(json!({"texts":e.translate(&texts, a.opt("to").unwrap_or(&crate::lang::current())).await?}))
+        }
         "rules.show" => Ok(json!({"text":e.app_context()})),
         "rules.set" => {
-            config::write_private(&e.paths.app_context(), args["text"].as_str().unwrap_or("").as_bytes())?;
+            let text = e.in_english(args["text"].as_str().unwrap_or("")).await;
+            config::write_private(&e.paths.app_context(), text.as_bytes())?;
             e.roles_changed();
             ok()
         }
@@ -740,15 +816,15 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             let at = a.opt("path").map(|p| os::expand(p, &e.paths.home)).unwrap_or_else(|| e.paths.home.clone());
             slow(move || files(&at)).await
         }
-        _ => bail!("không có chức năng {name}"),
+        _ => bail!(tr!("there is no action {0}", name)),
     }
 }
 
 /// Folders to choose from; hidden ones only confuse.
 fn files(at: &Path) -> Result<Value> {
-    let at = os::real(at).with_context(|| format!("không tìm thấy {}", at.display()))?;
+    let at = os::real(at).with_context(|| tr!("{0} was not found", at.display()))?;
     let mut dirs: Vec<String> = std::fs::read_dir(&at)
-        .with_context(|| format!("không mở được {}", at.display()))?
+        .with_context(|| tr!("{0} could not be opened", at.display()))?
         .flatten()
         .filter(|e| e.path().is_dir())
         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -761,25 +837,31 @@ fn files(at: &Path) -> Result<Value> {
 
 /// Settings most people care about, in the order they matter.
 const KNOWN: &[(&str, &str)] = &[
-    ("max_agents", "Số người trong đội làm việc cùng lúc"),
-    ("notify", "Báo trên màn hình khi cần bạn quyết định"),
-    ("learn_roles", "Tự cải thiện vai trò sau những nhiệm vụ chưa trôi chảy"),
-    ("quota_reserve_percent", "Ngừng giao việc mới cho một tài khoản khi đã dùng đến mức này (%)"),
-    ("official_only", "Chỉ dùng chương trình AI chính chủ, chưa bị sửa đổi"),
-    ("home_folder", "Thư mục cho dự án mới và việc không thuộc dự án nào"),
-    ("allow_unsandboxed", "Cho đội làm việc cả khi máy không giới hạn được (kém an toàn)"),
-    ("max_attempts", "Số lần thử lại khi một người gặp lỗi"),
-    ("max_review_rounds", "Số vòng sửa trước khi hỏi trưởng nhóm"),
-    ("max_extra_tasks", "Số việc trưởng nhóm được thêm mà không cần hỏi lại"),
-    ("run_timeout_minutes", "Thời gian tối đa cho một lượt làm việc (phút)"),
-    ("min_free_mb", "Ngừng giao việc khi ổ đĩa còn ít hơn (MB)"),
-    ("marketplaces", "Các danh sách gói mở rộng và kỹ năng để tìm kiếm"),
-    ("leader_harnesses", "AI cho trưởng nhóm, theo thứ tự ưu tiên"),
-    ("enabled", "Đang dùng"),
-    ("model", "Model mặc định"),
-    ("max_parallel", "Số agent cùng lúc trên CLI này"),
-    ("on_request", "Để dành: chỉ dùng khi việc được giao đích danh cho CLI này"),
-    ("max_access", "Quyền cao nhất: read, verify hoặc write"),
+    ("language", tr!("Language of the page and the terminal")),
+    ("text_size", tr!("Size of the text, in percent")),
+    ("font", tr!("Font of the page: standard, system, serif, mono or one that is installed")),
+    ("auto_translate", tr!("Show the agents' English texts in your language without being asked")),
+    ("translator", tr!("AI that translates, for example agy or claude:haiku; empty chooses by itself")),
+    ("max_agents", tr!("How many team members work at the same time")),
+    ("notify", tr!("Show a notification when you need to decide something")),
+    ("learn_roles", tr!("Improve roles after missions that did not go smoothly")),
+    ("quota_reserve_percent", tr!("Give an account no new work once this much of it is used (%)")),
+    ("official_only", tr!("Only use genuine AI programs that nobody has altered")),
+    ("key_in_file", tr!("Keep the key to the encrypted logins in a file instead of this computer's password store")),
+    ("home_folder", tr!("Folder for new projects and for work without a project")),
+    ("allow_unsandboxed", tr!("Let the team work even if this computer cannot confine it (less safe)")),
+    ("max_attempts", tr!("How often to try again when somebody fails")),
+    ("max_review_rounds", tr!("Rounds of changes before asking the leader")),
+    ("max_extra_tasks", tr!("Tasks the leader may add without asking you again")),
+    ("run_timeout_minutes", tr!("Longest time for one turn of work (minutes)")),
+    ("min_free_mb", tr!("Hand out no work when the disk has less room than this (MB)")),
+    ("marketplaces", tr!("Lists of plugins and skills to search")),
+    ("leader_harnesses", tr!("AI for the leader, in order of preference")),
+    ("enabled", tr!("In use")),
+    ("model", tr!("Usual model")),
+    ("max_parallel", tr!("Agents at the same time on this CLI")),
+    ("on_request", tr!("Keep back: only for tasks that name this CLI")),
+    ("max_access", tr!("Most it may do: read, verify or write")),
 ];
 
 fn settings(e: &Engine) -> Result<Value> {
@@ -820,40 +902,68 @@ async fn doctor(e: &Arc<Engine>) -> Result<Value> {
     line(
         git.is_ok(),
         "Git",
-        git.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_else(|_| "chưa cài; chạy `rolica setup`".into()),
+        git.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_else(|_| tr!("not installed; run `rolica setup`").into()),
     );
-    line(e.strength.writes, "Giới hạn an toàn", sandbox::describe(e.strength).into());
+    line(e.strength.writes, tr!("Safety limits"), sandbox::describe(e.strength).into());
     e.probe_all().await;
     let mut found = e.db.list::<HarnessState>("", "")?;
     found.sort_by(|a, b| a.name.cmp(&b.name));
     for h in found {
         let text = match h.status.as_str() {
-            "login" => format!("{}: chưa đăng nhập, chạy `rolica login {}`", h.version, h.name),
-            "disabled" => "đang tắt trong cài đặt".into(),
+            "login" => tr!("{0}: not signed in, run `rolica login {1}`", h.version, h.name),
+            "disabled" => tr!("switched off in the settings").into(),
             "blocked" => h.detail.clone(),
-            _ if !h.installed => format!("chưa cài, chạy `rolica setup install {}`", h.name),
-            _ => format!("{} (quyền tối đa: {})", h.version, access_name(h.max_access)),
+            _ if !h.installed => tr!("not installed, run `rolica setup install {0}`", h.name),
+            _ => {
+                let may = tr!("{0} (may at most: {1})", h.version, access_name(h.max_access));
+                if h.kept == "file" {
+                    tr!("{0}; it keeps its login unencrypted itself, `rolica login {1}` has Rolica keep an encrypted one", may, h.name)
+                } else {
+                    may
+                }
+            }
         };
         line(h.installed && !matches!(h.status.as_str(), "login" | "blocked"), &h.name, text);
     }
+    let vault = &e.logins.vault;
+    if let Some(k) = vault.keeper() {
+        let bad = blocking(|| vault.check()).err();
+        line(bad.is_none(), tr!("Logins"), bad.map_or(k.describe().into(), |b| format!("{b:#}")));
+    }
     let (roles, errors) = e.roles.all();
-    line(errors.is_empty(), "Vai trò", if errors.is_empty() { format!("{} vai trò", roles.len()) } else { errors.join("; ") });
+    line(errors.is_empty(), tr!("Role"), if errors.is_empty() { tr!("{0} {0:role|roles}", roles.len()) } else { errors.join("; ") });
     let (items, bad) = blocking(|| e.roles.store.items());
-    let missing: Vec<String> = items.iter().filter(|i| !i.missing.is_empty()).map(|i| format!("{} thiếu {}", i.name, i.missing.join(", "))).collect();
+    let missing: Vec<String> = items.iter().filter(|i| !i.missing.is_empty()).map(|i| tr!("{0} needs {1}", i.name, i.missing.join(", "))).collect();
     let trouble: Vec<String> = bad.into_iter().chain(missing).collect();
-    line(trouble.is_empty(), "Kho", if trouble.is_empty() { format!("{} mục", items.len()) } else { trouble.join("; ") });
+    line(trouble.is_empty(), tr!("Store"), if trouble.is_empty() { tr!("{0} {0:item|items}", items.len()) } else { trouble.join("; ") });
     let hooks = e.hooks();
     line(hooks.is_ok(), "Hook", hooks.map(|h| format!("{} hook", h.len())).unwrap_or_else(|e| format!("{e:#}")));
     let free = os::free_mb(&e.paths.data).unwrap_or(0);
-    line(free > e.cfg.min_free_mb, "Ổ đĩa", format!("còn {:.1} GB", free as f64 / 1024.0));
+    line(free > e.cfg.min_free_mb, tr!("Disk"), tr!("{0} GB free", format!("{:.1}", free as f64 / 1024.0)));
     Ok(json!({"lines":out,"config":e.paths.config,"data":e.paths.data}))
+}
+
+/// What Rolica suggests itself is described in the user's language.
+fn familiar(mut items: Value) -> Value {
+    let say = |v: &mut Value| {
+        for k in ["title", "about"] {
+            if let Some(s) = v[k].as_str() {
+                v[k] = json!(crate::lang::perhaps(s));
+            }
+        }
+    };
+    for i in items.as_array_mut().into_iter().flatten() {
+        say(i);
+        i["needs"].as_array_mut().into_iter().flatten().for_each(say);
+    }
+    items
 }
 
 pub fn access_name(a: Access) -> &'static str {
     match a {
-        Access::Read => "chỉ xem",
-        Access::Verify => "chạy thử trong bản sao",
-        Access::Write => "được sửa",
+        Access::Read => tr!("look only"),
+        Access::Verify => tr!("try things in a copy"),
+        Access::Write => tr!("may change files"),
     }
 }
 

@@ -806,3 +806,71 @@ fn a_reader_that_has_seen_enough() {
     let o = c.wait_with_output().unwrap();
     assert!(o.status.success() && o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
 }
+
+/// A login made through Rolica is used by the team, renewed by its CLI, and never lies on the disk as it is.
+#[test]
+fn logins_are_kept_encrypted() {
+    fn everything(d: &Path) -> String {
+        let mut out = String::new();
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => out += &everything(&e.path()),
+                Ok(t) if t.is_file() => out += &String::from_utf8_lossy(&std::fs::read(e.path()).unwrap_or_default()),
+                _ => {}
+            }
+        }
+        out
+    }
+    let by_codex = |key: &str, after: &[&str]| {
+        let mut t = task(key, "dev", after, &[]);
+        t["cli"] = json!("codex");
+        t
+    };
+    let script = std::env::temp_dir().join(format!("rolica-codex-{}.json", std::process::id()));
+    let rules = json!([
+        {"match":"KEY=one","steps":[{"renew":"2"},{"write":["one.txt","1"]}, report(json!({}))]},
+        {"match":"KEY=two","steps":[{"renew":"3"},{"write":["two.txt","2"]}, report(json!({}))]},
+    ]);
+    std::fs::write(&script, rules.to_string()).unwrap();
+    let mut rules = leader(json!([by_codex("one", &[]), by_codex("two", &["one"]), task("check", "qa", &["two"], &[])]));
+    rules.push(json!({"match":"KEY=check","steps":[pass()]}));
+    let w = World::new(
+        vec![rules],
+        &format!(
+            "[harness.codex]\nprotocol = \"acp\"\ncommand = {BIN:?}\nargs = [\"__fake-agent\", {script:?}]\nlogin_args = [\"__fake-agent\", \"login\"]\nlogin_check = [\"__fake-agent\", \"status\"]\n"
+        ),
+    );
+    let cli = |s: &Value| s["harness"].as_array().unwrap().iter().find(|h| h["name"] == "codex").unwrap().clone();
+    let s = w.wait("the CLI", |s| cli(s)["installed"] == true);
+    assert_eq!(cli(&s)["status"], "login", "{}", cli(&s));
+    let o = Command::new(BIN)
+        .args(["login", "codex"])
+        .env("ROLICA_HOME", w.path().join("rolica"))
+        .env("HOME", w.path().join("home"))
+        .env("USERPROFILE", w.path().join("home"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let s = w.wait("the login", |s| cli(s)["status"] == "ok");
+    assert_eq!(cli(&s)["kept"], "rolica");
+    let nowhere = || {
+        let all = everything(&w.path().join("rolica")) + &everything(&w.path().join("home"));
+        assert!(all.contains("cli:codex") && !all.contains("my-secret"));
+    };
+    nowhere();
+
+    let id = w.plan();
+    w.act("mission.approve", json!({"id":id,"version":1})).unwrap();
+    let s = w.wait("the result", |s| s["mission"][0]["status"] == "in_review");
+    let said = |key: &str| {
+        let t = World::task(&s, key);
+        let run = s["run"].as_array().unwrap().iter().find(|r| r["task"] == t["id"]).unwrap();
+        w.act("run.log", json!({"id":run["id"]})).unwrap().to_string()
+    };
+    assert!(said("one").contains("came with login 1") && said("two").contains("came with login 2"), "{}\n{}", said("one"), said("two"));
+    nowhere();
+
+    w.act("cli.forget", json!({"name":"codex"})).unwrap();
+    w.wait("nobody signed in", |s| cli(s)["status"] == "login" && cli(s)["kept"] != "rolica");
+    let _ = std::fs::remove_file(script);
+}

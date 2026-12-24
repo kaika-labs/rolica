@@ -144,7 +144,7 @@ pub(super) async fn drive(
             match r {
                 Ok(v) => session = Some((old.clone(), v)),
                 Err(e) => {
-                    let _ = ev.send(Event::Notice(format!("không nối lại được phiên trước, bắt đầu phiên mới: {e}")));
+                    let _ = ev.send(Event::Notice(tr!("could not pick up the earlier session, so a new one began: {0}", e)));
                 }
             }
         }
@@ -167,7 +167,7 @@ pub(super) async fn drive(
         && let Some(m) = info["modes"]["availableModes"].as_array().into_iter().flatten().find(|m| wanted.contains(&m["id"].as_str().unwrap_or("")))
         && let Err(e) = call!("session/set_mode", json!({"sessionId":sid,"modeId":m["id"]}))
     {
-        let _ = ev.send(Event::Notice(format!("không đặt được chế độ: {e}")));
+        let _ = ev.send(Event::Notice(tr!("could not set the mode: {0}", e)));
     }
     let _ = ev.send(Event::Models(models(&info)));
     let mut model = current_model(&info);
@@ -179,7 +179,7 @@ pub(super) async fn drive(
         match r {
             Ok(_) => model = spec.model.clone(),
             Err(e) => {
-                let _ = ev.send(Event::Notice(format!("không dùng được model {}, chuyển sang model mặc định: {e}", spec.model)));
+                let _ = ev.send(Event::Notice(tr!("could not use the model {0}, so the usual one is used: {1}", spec.model, e)));
             }
         }
     }
@@ -190,7 +190,7 @@ pub(super) async fn drive(
         && o["options"].to_string().contains(&format!("\"{}\"", spec.effort))
         && let Err(e) = call!("session/set_config_option", json!({"sessionId":sid,"configId":o["id"],"value":spec.effort}))
     {
-        let _ = ev.send(Event::Notice(format!("không đặt được mức suy nghĩ: {e}")));
+        let _ = ev.send(Event::Notice(tr!("could not set how hard to think: {0}", e)));
     }
 
     let mut prompt = if native_system || resumed { spec.prompt.clone() } else { format!("{}\n\n---\n\n{}", spec.system, spec.prompt) };
@@ -207,7 +207,7 @@ pub(super) async fn drive(
             "cancelled" => return Ok(End::Stopped),
             "refusal" => return Ok(End::Failed("the model declined the request".into())),
             other => {
-                let _ = ev.send(Event::Notice(format!("lượt này kết thúc sớm: {other}")));
+                let _ = ev.send(Event::Notice(tr!("this turn ended early: {0}", other)));
             }
         }
         // Some agents report a spent quota as an ordinary message.
@@ -260,7 +260,7 @@ impl Turn<'_> {
                             }
                             if !allow {
                                 let what = m["params"]["toolCall"]["title"].as_str().unwrap_or("edit");
-                                let _ = self.ev.send(Event::Notice(format!("đã chặn: {what}{why}")));
+                                let _ = self.ev.send(Event::Notice(tr!("refused: {0}{1}", what, why)));
                                 if !why.is_empty() {
                                     // The protocol has no room for a reason, so the agent hears it next.
                                     self.queue

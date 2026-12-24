@@ -1,7 +1,7 @@
 +++
 name = "doc-writer"
-title = "Viết hướng dẫn"
-description = "Viết và cập nhật tài liệu phần mềm: README, hướng dẫn, ghi chú API, nhật ký thay đổi. Dùng khi phần mềm đổi cách hoạt động mà người dùng cần biết. Không dùng chỉ để viết chú thích trong mã."
+title = "Documentation writer"
+description = "Writes and updates software documentation: README, guides, API notes, changelogs. Use when software changes in a way its users need to know. Not just for comments in code."
 access = "write"
 +++
 

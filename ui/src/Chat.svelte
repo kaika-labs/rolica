@@ -5,6 +5,7 @@
   import Md from './Md.svelte'
   import Offer from './Offer.svelte'
   import Plan from './Plan.svelte'
+  import { tr } from './lang.svelte.js'
   import { clock, harness } from './lib.js'
   import { act, store } from './store.svelte.js'
 
@@ -67,26 +68,26 @@
   const answer = (q, text) => text.trim() && act('question.answer', { id: q.id, text })
 </script>
 
-<section class="chat" class:narrow aria-label="Trò chuyện với trưởng nhóm">
+<section class="chat" class:narrow aria-label={tr`Conversation with the leader`}>
   <header>
     <Avatar role="leader" size={38} busy={!!run} cli={run?.harness ?? ''} />
     <span class="who">
-      <b>Trưởng nhóm</b>
+      <b>{tr`Leader`}</b>
       <small class="cut">
-        {#if external}đang do một phiên bên ngoài dẫn dắt
-        {:else if run}{run.activity || 'đang suy nghĩ'}
-        {:else}{project?.leader_note ? 'đang chờ để làm tiếp' : 'sẵn sàng nghe bạn'}{/if}
+        {#if external}{tr`is led by an outside session`}
+        {:else if run}{run.activity || tr`is thinking`}
+        {:else}{project?.leader_note ? tr`waits to go on` : tr`is listening`}{/if}
       </small>
     </span>
-    {#if run}<button class="btn small" onclick={() => act('chat.stop', { project: project.id })} title="Dừng câu trả lời này"><Icon name="stop" size={15} />Dừng</button>{/if}
-    {#if external}<button class="btn small" onclick={() => act('chat.release', { project: project.id })}>Lấy lại</button>{/if}
+    {#if run}<button class="btn small" onclick={() => act('chat.stop', { project: project.id })} title={tr`Stop this answer`}><Icon name="stop" size={15} />{tr`Stop`}</button>{/if}
+    {#if external}<button class="btn small" onclick={() => act('chat.release', { project: project.id })}>{tr`Take back`}</button>{/if}
   </header>
 
   <div class="pane" bind:this={pane} onscroll={scrolled}><div class="log" {@attach follow}>
-    {#if all.length > shown}<button class="btn small quiet mid" onclick={() => (shown += 100)}>Tin cũ hơn</button>{/if}
+    {#if all.length > shown}<button class="btn small quiet mid" onclick={() => (shown += 100)}>{tr`Older messages`}</button>{/if}
     {#if !all.length && project}
       <div class="hello">
-        <p>{project.kind === 'desk' ? 'Cứ nói việc bạn cần, việc gì cũng được.' : `Đây là dự án ${project.name}.`} Trưởng nhóm sẽ tìm hiểu, chọn người phù hợp, rồi đưa kế hoạch để bạn duyệt trước khi làm.</p>
+        <p>{tr`${project.kind === 'desk' ? tr`Just say what you need. Any kind of work is fine.` : tr`This is the project ${project.name}.`} The leader looks into it, picks fitting people and shows you a plan to approve before anything starts.`}</p>
       </div>
     {/if}
     {#each messages as m (m.id)}
@@ -96,22 +97,22 @@
         {@const mi = store.mission[m.data.mission]}
         {@const on = mi?.status === 'in_review' && !mi.changes_requested}
         <article class="card" class:open={on}>
-          <div class="head"><small>{on ? 'Đã làm xong, mời bạn xem' : 'Kết quả'}</small><b>{mi?.title ?? ''}</b></div>
+          <div class="head"><small>{on ? tr`It is done, please have a look` : tr`Result`}</small><b>{mi?.title ?? ''}</b></div>
           <Md text={m.text} />
-          {#if mi}<button class="btn {on ? 'main' : ''}" onclick={() => (store.view.review = mi.id)}><Icon name="eye" size={18} />{on ? 'Xem kết quả' : 'Xem lại'}</button>{/if}
+          {#if mi}<button class="btn {on ? 'main' : ''}" onclick={() => (store.view.review = mi.id)}><Icon name="eye" size={18} />{on ? tr`See the result` : tr`Look again`}</button>{/if}
         </article>
       {:else if m.kind === 'question'}
         {@const q = store.question[m.data.question]}
         {#if q}
           <article class="card" class:open={q.answer == null}>
-            <div class="head"><small>Trưởng nhóm hỏi bạn</small></div>
+            <div class="head"><small>{tr`The leader asks you`}</small></div>
             <Md text={q.question} />
             {#if q.answer == null}
               {#if q.options.length}<div class="opts">{#each q.options as o}<button class="btn" onclick={() => answer(q, o)}>{o}</button>{/each}</div>{/if}
               <form class="row" onsubmit={(e) => { e.preventDefault(); answer(q, e.target.a.value) }}>
-                <input class="field" name="a" placeholder={q.options.length ? 'Hoặc tự viết câu trả lời' : 'Câu trả lời của bạn'} autocomplete="off" aria-label="Câu trả lời" /><button class="btn main">Gửi</button>
+                <input class="field" name="a" placeholder={q.options.length ? tr`Or write your own answer` : tr`Your answer`} autocomplete="off" aria-label={tr`Answer`} /><button class="btn main">{tr`Send`}</button>
               </form>
-            {:else}<p class="dim">{q.answer.startsWith('(không cần nữa') ? q.answer.slice(1, -1) : `Bạn trả lời: ${q.answer}`}</p>{/if}
+            {:else}<p class="dim">{q.answer.startsWith(tr`(no longer needed`) ? q.answer.slice(1, -1) : tr`You answered: ${q.answer}`}</p>{/if}
           </article>
         {/if}
       {:else if m.from === 'system'}<p class="note">{m.text}</p>
@@ -126,23 +127,23 @@
       </article>
     {:else if project?.leader_note && !external}
       <article class="card" role="status">
-        <div class="head"><b>Việc này được giữ lại và sẽ tự chạy tiếp</b></div>
+        <div class="head"><b>{tr`The work is kept and goes on by itself`}</b></div>
         {#if store.lacks}
-          <p>{store.lacks === 'login' ? 'Trợ lý AI trên máy cần bạn đăng nhập trước.' : 'Đội chưa có trợ lý AI nào để làm việc.'}</p>
-          <button class="btn main" onclick={() => store.welcome()}>{store.lacks === 'login' ? 'Đăng nhập' : 'Cài trợ lý'}</button>
+          <p>{store.lacks === 'login' ? tr`The AI assistant on this computer needs you to sign in first.` : tr`The team has no AI assistant to work with yet.`}</p>
+          <button class="btn main" onclick={() => store.welcome()}>{store.lacks === 'login' ? tr`Sign in` : tr`Install an assistant`}</button>
         {:else}
           <p>{project.leader_note}</p>
-          <button class="btn small" onclick={() => store.go('accounts')}><Icon name="key" size={16} />Xem tài khoản AI</button>
+          <button class="btn small" onclick={() => store.go('accounts')}><Icon name="key" size={16} />{tr`See AI accounts`}</button>
         {/if}
       </article>
     {/if}
   </div></div>
 
   <footer>
-    {#if revising}<div class="mode">Bạn đang góp ý cho kế hoạch<button class="btn small quiet" onclick={() => (store.view.revise = '')}>Thôi</button></div>{/if}
+    {#if revising}<div class="mode">{tr`You are commenting on the plan`}<button class="btn small quiet" onclick={() => (store.view.revise = '')}>{tr`Never mind`}</button></div>{/if}
     <div class="box">
-      <textarea bind:this={input} bind:value={draft} onkeydown={key} rows="1" disabled={!project} placeholder={revising ? 'Bạn muốn đổi gì?' : 'Nhắn cho trưởng nhóm'} aria-label="Tin nhắn"></textarea>
-      <button class="go" onclick={send} disabled={!draft.trim()} aria-label="Gửi"><Icon name="send" size={20} /></button>
+      <textarea bind:this={input} bind:value={draft} onkeydown={key} rows="1" disabled={!project} placeholder={revising ? tr`What would you like to change?` : tr`Write to the leader`} aria-label={tr`Message`}></textarea>
+      <button class="go" onclick={send} disabled={!draft.trim()} aria-label={tr`Send`}><Icon name="send" size={20} /></button>
     </div>
   </footer>
 </section>

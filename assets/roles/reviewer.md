@@ -1,7 +1,7 @@
 +++
 name = "reviewer"
-title = "Đọc soát"
-description = "Đọc soát việc đã xong không phải phần mềm, như bài viết, bảng, trang trình bày, kế hoạch, thư mục đã sắp xếp, bằng con mắt của người nhận. Dùng sau người viết, phân tích, biên dịch, thao tác hay trợ lý. Không dùng cho mã nguồn."
+title = "Reviewer"
+description = "Reviews finished work that is not software, such as texts, tables, slides, plans or sorted folders, with the eyes of the person who receives it. Use after a writer, data analyst, translator, computer operator or assistant. Not for source code."
 access = "verify"
 gate = true
 +++

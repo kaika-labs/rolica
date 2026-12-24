@@ -1,6 +1,7 @@
 <script>
+  import { tr } from './lang.svelte.js'
   /** A button for something that cannot simply be undone: it asks once more in its own place. */
-  let { onsure, ask = 'Bấm lần nữa để chắc chắn', cls = 'btn quiet danger', disabled = false, title = undefined, children } = $props()
+  let { onsure, ask = tr`Press again to be sure`, cls = 'btn quiet danger', disabled = false, title = undefined, children } = $props()
   let sure = $state(false)
 </script>
 

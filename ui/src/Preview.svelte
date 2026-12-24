@@ -1,6 +1,7 @@
 <script>
   import Icon from './Icon.svelte'
   import Md from './Md.svelte'
+  import { tr } from './lang.svelte.js'
   import { fileKind, rows } from './lib.js'
 
   /** A result file as the user would see it. It comes from an address of its own without any rights here. */
@@ -15,7 +16,7 @@
     error = ''
     if (!['doc', 'table', 'text', 'code'].includes(kind)) return
     fetch(at).then(async (r) => {
-      if (!r.ok) throw new Error('Không mở được tệp này.')
+      if (!r.ok) throw new Error(tr`This file could not be opened.`)
       const t = await r.text()
       if (at === url) text = t.length > 400000 ? `${t.slice(0, 400000)}\n…` : t
     }).catch((e) => (error = e.message))
@@ -30,8 +31,8 @@
 {:else if kind === 'video'}<!-- svelte-ignore a11y_media_has_caption --><video src={url} controls></video>
 {:else if kind === 'audio'}<div class="pad"><audio src={url} controls></audio></div>
 {:else if kind === 'other'}
-  <div class="none"><Icon name="file" size={44} /><p>Loại tệp này cần mở bằng chương trình của nó.</p><a class="btn main" href="{url}?save" download><Icon name="save" size={18} />Lưu về máy để xem</a></div>
-{:else if text == null}<p class="dim pad">Đang mở…</p>
+  <div class="none"><Icon name="file" size={44} /><p>{tr`This kind of file needs its own program.`}</p><a class="btn main" href="{url}?save" download><Icon name="save" size={18} />{tr`Save it to look at it`}</a></div>
+{:else if text == null}<p class="dim pad">{tr`Opening…`}</p>
 {:else if kind === 'doc'}<div class="paper"><Md {text} /></div>
 {:else if kind === 'table'}
   <div class="grid"><table><thead><tr>{#each table[0] ?? [] as c}<th>{c}</th>{/each}</tr></thead><tbody>{#each table.slice(1) as r}<tr>{#each r as c}<td>{c}</td>{/each}</tr>{/each}</tbody></table></div>

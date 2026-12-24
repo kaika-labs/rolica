@@ -9,13 +9,16 @@ use crate::{
     git::Repo,
     harness::{self, Ctl, End, Event, Spec, clip},
     hooks::About,
+    lang,
     launch::Ask,
+    logins::Logins,
     model::*,
     os::{self, process_start},
     plain, prompts,
     roles::{Library, Role},
     sandbox::{self, Strength},
     setup,
+    vault::Vault,
 };
 use anyhow::{Context, Result, ensure};
 use jiff::SignedDuration;
@@ -56,13 +59,26 @@ pub struct Live {
     pub reach: Vec<Reach>,
 }
 
-const DISK_FULL: &str = "ổ đĩa sắp đầy";
+/// Why no CLI can take a piece of work now.
+pub struct Idle {
+    pub why: String,
+    /// It takes the user or a new quota to change that, and not just a little time.
+    pub spent: bool,
+}
+impl From<String> for Idle {
+    fn from(why: String) -> Self {
+        Idle { why, spent: false }
+    }
+}
+
+const DISK_FULL: &str = tr!("the disk is almost full");
 
 pub struct Engine {
     pub cfg: Settings,
     pub paths: Paths,
     pub db: Db,
     pub roles: Library,
+    pub logins: Arc<Logins>,
     /// What this machine enforces on agents.
     pub strength: Strength,
     /// Where agents find this server.
@@ -110,7 +126,7 @@ pub fn random_token() -> String {
 
 pub fn slug(s: &str) -> String {
     let mut out = String::new();
-    for c in s.to_lowercase().chars() {
+    for c in lang::bare(&lang::english(s)).to_lowercase().chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c)
         } else if !out.ends_with('-') && !out.is_empty() {
@@ -151,8 +167,10 @@ impl Engine {
             Ok(t)
         };
         let (user_token, leader_token) = (token("user")?, token("leader")?);
+        let vault = Arc::new(Vault::new(&paths, cfg.key_in_file));
         let e = Arc::new(Engine {
-            roles: Library::new(&paths),
+            roles: Library::new(&paths, vault.clone()),
+            logins: Arc::new(Logins::new(&paths, vault)),
             strength: sandbox::strength(&paths.data),
             cfg: Settings::new(cfg),
             paths,
@@ -240,7 +258,14 @@ impl Engine {
     }
 
     pub fn tell_leader(&self, project: &str, mission: &str, text: String) -> Result<()> {
-        self.db.put(&Inbox { id: new_id("in"), project: project.into(), mission: mission.into(), text, run: String::new(), at: now() })?;
+        self.db.put(&Inbox {
+            id: new_id("in"),
+            project: project.into(),
+            mission: mission.into(),
+            text: lang::english(&text).into(),
+            run: String::new(),
+            at: now(),
+        })?;
         self.poke();
         Ok(())
     }
@@ -248,6 +273,10 @@ impl Engine {
     // ---- life cycle ---------------------------------------------------------
 
     pub fn start(self: &Arc<Self>) -> Result<()> {
+        self.logins.tidy();
+        if let Err(e) = self.roles.store.adopt_old_values() {
+            tracing::error!("the keys of the servers stay as they are: {e:#}");
+        }
         self.recover()?;
         let me = self.clone();
         tokio::spawn(async move {
@@ -280,6 +309,7 @@ impl Engine {
                 if let Err(e) = me.tick() {
                     tracing::error!("scheduler: {e:#}");
                 }
+                blocking(|| me.logins.save_used());
             }
         });
         Ok(())
@@ -344,7 +374,7 @@ impl Engine {
             if m.status == MissionStatus::Merging {
                 self.db.update::<Mission>(&m.id, |m| {
                     m.status = MissionStatus::InReview;
-                    m.note = "Rolica khởi động lại khi đang merge. Hãy duyệt lại.".into();
+                    m.note = tr!("Rolica restarted in the middle of taking the result. Please take it again.").into();
                 })?;
             }
         }
@@ -383,6 +413,7 @@ impl Engine {
         if let Err(e) = self.db.backup(&self.paths.backup()) {
             tracing::error!("backup: {e:#}");
         }
+        self.logins.tidy();
     }
     pub fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::Relaxed)
@@ -425,6 +456,18 @@ impl Engine {
         }
     }
 
+    /// What a role that asks for this may do here. Who checks can also judge by reading alone, when no assistant
+    /// on this computer is allowed more.
+    pub fn possible(&self, want: Access) -> Access {
+        if want == Access::Verify && self.most_access() == Some(Access::Read) { Access::Read } else { want }
+    }
+
+    /// The most that any assistant on this computer may do.
+    pub fn most_access(&self) -> Option<Access> {
+        let here = |n: &str| self.db.find::<HarnessState>(n).ok().flatten().is_some_and(|h| h.installed);
+        self.cfg.harness.iter().filter(|(n, h)| h.enabled && here(n)).map(|(_, h)| h.max_access).max()
+    }
+
     /// Choose a CLI for a role, or say why none can take the work now.
     pub fn pick_harness(
         &self,
@@ -434,13 +477,14 @@ impl Engine {
         access: Access,
         avoid: &[String],
         model: &dyn Fn(&str) -> String,
-    ) -> std::result::Result<String, String> {
-        self.repo(p).present().map_err(|e| e.to_string())?;
+    ) -> std::result::Result<String, Idle> {
+        self.repo(p).present().map_err(|e| Idle::from(e.to_string()))?;
         if self.disk_full(p) {
-            return Err(format!("{DISK_FULL} (còn dưới {} MB)", self.cfg.min_free_mb));
+            return Err(Idle::from(tr!("{0} (less than {1} MB left)", DISK_FULL, self.cfg.min_free_mb)));
         }
         let live = self.live.lock().unwrap();
         let mut why = vec![];
+        let (mut spent_all, mut busy) = (false, false);
         let mut fit = vec![];
         // A role's list is a preference: when none of those can work, another CLI takes over.
         let order = order.iter().chain(&self.cfg.leader_harnesses).chain(self.cfg.harness.keys());
@@ -453,36 +497,38 @@ impl Engine {
                 continue;
             }
             if cfg.max_access < access {
-                why.push(format!("{who} chỉ được phép đọc"));
+                why.push(tr!("{0} may only read", who));
                 continue;
             }
             if cfg.on_request && named != Some(name.as_str()) {
-                why.push(format!("{who} được để dành, chỉ dùng khi được chỉ định"));
+                why.push(tr!("{0} is kept back and only used when named", who));
                 continue;
             }
             if st.until.is_some_and(|u| u > now()) {
+                spent_all = true;
                 let t = clock(st.until.unwrap());
-                why.push(if st.status == "login" { format!("{who} cần đăng nhập") } else { format!("{who} hết lượt đến {t}") });
+                why.push(if st.status == "login" { tr!("{0} needs you to sign in", who) } else { tr!("{0} has no turns left until {1}", who, t) });
                 continue;
             }
             let model = model(name);
             let spent = |w: &&QuotaWindow| w.used_percent >= self.cfg.quota_reserve_percent as f64 && w.resets.is_none_or(|r| r > now());
             if let Some(w) = st.windows.iter().filter(|w| w.counts_for(&model)).find(spent) {
-                let again = w.resets.map(|r| format!(", làm mới {}", clock(r))).unwrap_or_default();
-                why.push(format!("{who} đã dùng {:.0}% số lượt{again}", w.used_percent));
+                spent_all = true;
+                let again = w.resets.map(|r| tr!(", renewed {0}", clock(r))).unwrap_or_default();
+                why.push(tr!("{0} has used {1}% of its turns{2}", who, format!("{:.0}", w.used_percent), again));
                 continue;
             }
             if live.values().filter(|l| l.harness == *name).count() >= cfg.max_parallel {
-                why.push(format!("{who} đang bận đủ số người"));
+                busy = true;
+                why.push(tr!("{0} has no free places", who));
                 continue;
             }
             fit.push(name.clone());
         }
-        fit.iter()
-            .find(|n| !avoid.contains(n))
-            .or(fit.first())
-            .cloned()
-            .ok_or_else(|| if why.is_empty() { "máy chưa có trợ lý AI nào".into() } else { why.join("; ") })
+        fit.iter().find(|n| !avoid.contains(n)).or(fit.first()).cloned().ok_or_else(|| Idle {
+            why: if why.is_empty() { tr!("there is no AI assistant on this computer yet").into() } else { why.join("; ") },
+            spent: spent_all && !busy,
+        })
     }
 
     // ---- scheduling ---------------------------------------------------------
@@ -560,9 +606,10 @@ impl Engine {
             id,
             "system",
             "notice",
-            &format!(
-                "\"{}\" đang đứng yên và trưởng nhóm chưa xử lý được. {said}\nHãy nhắn cho trưởng nhóm biết bạn muốn làm gì, hoặc huỷ nhiệm vụ.",
-                m.title
+            &tr!(
+                "\"{0}\" is stuck and the leader could not solve it. {1}\nTell the leader what you would like, or cancel the mission.",
+                m.title,
+                said
             ),
             Value::Null,
         )
@@ -587,7 +634,7 @@ impl Engine {
                 )
             }
             MissionStatus::WrappingUp if m.wrap_ready.is_some() => match m.checks.iter().find(|c| !c.ok) {
-                Some(c) => (format!("`{}` fails on the combined result", c.command), format!("Bước kiểm tra `{}` chưa đạt.", c.command)),
+                Some(c) => (format!("`{}` fails on the combined result", c.command), tr!("The check `{0}` does not pass yet.", c.command)),
                 None => return Ok(None),
             },
             _ => return Ok(None),
@@ -634,7 +681,7 @@ impl Engine {
             if t.access == Access::Write
                 && let Some(o) = busy.iter().find(|o| o.access == Access::Write && o.place == t.place && overlap(&t.files, &o.files))
             {
-                wait(&format!("chờ \"{}\" vì cùng sửa một chỗ", o.title))?;
+                wait(&tr!("waits for \"{0}\", which changes the same place", o.title))?;
                 continue;
             }
             // Folders worked in directly have no copies, so there only one agent may be at a time, of any mission.
@@ -646,20 +693,25 @@ impl Engine {
                 .flat_map(|l| l.reach.clone())
                 .find(|o| t.reach.iter().any(|r| (r.write || o.write) && nested(&r.path, &o.path)));
             if let Some(o) = taken {
-                wait(&format!("chờ agent khác làm xong trong {}", o.path))?;
+                wait(&tr!("waits for another agent to finish in {0}", o.path))?;
                 continue;
             }
             if self.live.lock().unwrap().values().filter(|l| !l.task.is_empty()).count() >= self.cfg.max_agents {
-                wait("chờ một người rảnh")?;
+                wait(tr!("waits for somebody to be free"))?;
                 continue;
             }
             let role = match self.roles.get(&t.role) {
                 Ok(r) => r,
                 Err(e) => {
-                    self.block(t, &format!("{e:#}"), "Không còn vai trò này trong đội.")?;
+                    self.block(t, &format!("{e:#}"), tr!("This role is no longer in the team."))?;
                     continue;
                 }
             };
+            let access = self.possible(role.access);
+            if access < t.access {
+                self.db.update::<Task>(&t.id, |t| t.access = access)?;
+                continue; // with the next round
+            }
             // A reviewer from another vendor does not share the author's blind spots.
             let mut avoid: Vec<String> = if t.gate { authors(t, &by_key).iter().map(|a| a.last_harness.clone()).collect() } else { vec![] };
             if t.attempts >= 1 {
@@ -672,35 +724,34 @@ impl Engine {
                 avoid.retain(|a| *a != t.cli);
             }
             match self.pick_harness(&place, &order, Some(&t.cli), t.access, &avoid, &|h| self.task_model(t, &role, h)) {
-                Err(why) => {
-                    if why.starts_with(crate::git::NO_REPO) && t.waiting != why {
+                Err(Idle { why, spent }) => {
+                    if why.contains(crate::git::NO_REPO) && t.waiting != why {
                         self.say(
                             &m.project,
                             &m.id,
                             "system",
                             "notice",
-                            &format!("Đội tạm dừng vì {why}. Rolica tự chạy tiếp khi thư mục trở lại."),
+                            &tr!("The team paused because {0}. Rolica goes on by itself when the folder is back.", why),
                             Value::Null,
                         )?;
                     }
-                    if why.starts_with(DISK_FULL) && !self.told_full.swap(true, Ordering::Relaxed) {
+                    if why.contains(DISK_FULL) && !self.told_full.swap(true, Ordering::Relaxed) {
                         self.say(
                             &m.project,
                             &m.id,
                             "system",
                             "notice",
-                            &format!("Đội tạm dừng vì {why}. Hãy dọn bớt ổ đĩa, Rolica sẽ tự chạy tiếp."),
+                            &tr!("The team paused because {0}. Please free some space; Rolica goes on by itself.", why),
                             Value::Null,
                         )?;
                     }
-                    if t.waiting != why && ["hết lượt", "đăng nhập", "đã dùng"].iter().any(|w| why.contains(w)) && !why.contains("đang bận")
-                    {
+                    if t.waiting != why && spent {
                         self.say(
                             &m.project,
                             &m.id,
                             "system",
                             "notice",
-                            &format!("\"{}\" đang chờ vì không còn trợ lý nào nhận được: {why}. Rolica tự chạy tiếp khi có lượt.", t.title),
+                            &tr!("\"{0}\" is waiting because no assistant can take it: {1}. Rolica goes on by itself when one can.", t.title, why),
                             Value::Null,
                         )?;
                     }
@@ -735,7 +786,7 @@ impl Engine {
             return self.block(
                 t,
                 &format!("its role now uses {names}, which the user did not approve for this mission"),
-                &format!("Vai trò này vừa có thêm {names}, thứ bạn chưa đồng ý cho nhiệm vụ này."),
+                &tr!("This role has just gained {0}, which you have not agreed to for this mission.", names),
             );
         }
         let run = Run {
@@ -754,7 +805,7 @@ impl Engine {
             pid_start: 0,
             started: now(),
             ended: None,
-            activity: "chuẩn bị thư mục làm việc".into(),
+            activity: tr!("preparing the work folder").into(),
             usage: Usage::default(),
             error: String::new(),
             final_text: String::new(),
@@ -861,10 +912,10 @@ impl Engine {
             }
         }
         if t.access != Access::Read && fresh && !p.setup.is_empty() {
-            self.activity(&run.id, "cài đặt dự án");
+            self.activity(&run.id, tr!("setting up the project"));
             for c in self.shell_all(p, &wt, &p.setup, &run.id, || self.is(&t.id, TaskStatus::Running)).await? {
                 if !c.ok {
-                    self.db.log(&run.id, "notice", &format!("Lệnh cài đặt lỗi: {}\n{}", c.command, c.output), Value::Null)?;
+                    self.db.log(&run.id, "notice", &tr!("A setup command failed: {0}\n{1}", c.command, c.output), Value::Null)?;
                 }
             }
         }
@@ -907,7 +958,11 @@ impl Engine {
             )
             .await;
         if let Some(why) = said.refused {
-            self.block(t, &format!("a hook of the user refused to start it: {why}"), &format!("Một việc tự động bạn đặt không cho bắt đầu: {why}"))?;
+            self.block(
+                t,
+                &format!("a hook of the user refused to start it: {why}"),
+                &tr!("One of your automatic actions did not let it start: {0}", why),
+            )?;
             return Ok(End::Stopped);
         }
         for text in &said.text {
@@ -924,6 +979,7 @@ impl Engine {
         let mut reveal: Vec<PathBuf> = others.iter().flat_map(|(op, o)| [PathBuf::from(&o.worktree), self.repo(op).root.join(".git")]).collect();
         reveal.extend(t.reach.iter().map(|r| r.path.clone().into()));
         let write = t.reach.iter().filter(|r| r.write && t.access == Access::Write).map(|r| r.path.clone().into()).collect();
+        let role = &Role { access: t.access, ..role.clone() };
         let ask = Ask { p, role, run, cwd: &wt, access: t.access, token: &token, prompt, task: &t.id, reveal, write };
         let spec = blocking(|| self.spec(ask, |skills| prompts::worker_system(role, &self.app_context(), &notes, skills, self.strength.writes)));
         let spec = spec.inspect_err(|_| self.revoke(&token))?;
@@ -961,7 +1017,7 @@ impl Engine {
     pub async fn drive(self: &Arc<Self>, run: &Run, spec: Spec, rx: mpsc::UnboundedReceiver<Ctl>, next: harness::NextTurn) -> End {
         let (tx, mut events) = mpsc::unbounded_channel();
         let _ = self.db.log(&run.id, "prompt", &spec.prompt, json!({"system": spec.system}));
-        self.activity(&run.id, "khởi động");
+        self.activity(&run.id, tr!("starting"));
         let (me, id, name) = (self.clone(), run.id.clone(), run.harness.clone());
         let recorder = tokio::spawn(async move {
             let mut buf = String::new();
@@ -1005,8 +1061,8 @@ impl Engine {
                 &run.mission,
                 "system",
                 "notice",
-                &format!(
-                    "Cấu hình trợ lý AI của bạn thay đổi trong lúc {} đang làm: {}. Nếu không phải bạn sửa, hãy kiểm tra lại.",
+                &tr!(
+                    "The settings of your AI assistant changed while {0} was working: {1}. If that was not you, please check them.",
                     run.role,
                     touched.join(", ")
                 ),
@@ -1046,7 +1102,7 @@ impl Engine {
             Event::Session(s) => {
                 self.db.update::<Run>(id, |r| {
                     r.session = s;
-                    r.activity = "suy nghĩ".into();
+                    r.activity = tr!("thinking").into();
                 })?;
             }
             Event::Text(t) => {
@@ -1055,7 +1111,7 @@ impl Engine {
             }
             Event::Thinking(t) => {
                 self.db.log(id, "thinking", &t, Value::Null)?;
-                self.activity(id, "suy nghĩ");
+                self.activity(id, tr!("thinking"));
             }
             Event::Tool { id: tid, name, title, input } => {
                 let input = clip(&if input.is_null() { String::new() } else { input.to_string() }, 4000);
@@ -1141,8 +1197,8 @@ impl Engine {
                     &m.id,
                     "system",
                     "notice",
-                    &format!(
-                        "{} hết lượt hoặc cần đăng nhập lại. \"{}\" được chuyển cho người khác cùng vai trò.",
+                    &tr!(
+                        "{0} has no turns left or needs you to sign in again. \"{1}\" went to somebody else in the same role.",
                         setup::title(&run.harness),
                         t.title
                     ),
@@ -1218,7 +1274,7 @@ impl Engine {
             if t.attempts < self.cfg.max_attempts {
                 t.status = TaskStatus::Pending;
                 t.not_before = Some(now() + SignedDuration::from_secs(10 * 3i64.pow(t.attempts.min(5))));
-                t.waiting = format!("sẽ tự làm lại, vì {}", plain::run(why));
+                t.waiting = tr!("will be tried again, because {0}", plain::run(why));
             }
         })?
         else {
@@ -1229,7 +1285,7 @@ impl Engine {
             self.block(
                 &t,
                 &format!("failed {} times; last error: {}", t.attempts, clip(why, 1200)),
-                &format!("Đã thử {} lần chưa được, vì {}.", t.attempts, plain::run(why)),
+                &tr!("Tried {0} times without success, because {1}.", t.attempts, plain::run(why)),
             )?;
         }
         self.poke();
@@ -1314,7 +1370,7 @@ impl Engine {
             return self.block(
                 t,
                 &format!("still not right after {} rounds. Latest problem:\n{}", t.rounds, clip(&feedback, 3000)),
-                &format!("Đã sửa {} lần mà vẫn chưa đạt.", t.rounds),
+                &tr!("Changed {0} times and it still does not pass.", t.rounds),
             );
         }
         self.unless_cancelled(&t.id, |t| {
@@ -1357,14 +1413,14 @@ impl Engine {
             return self.block(
                 &t,
                 &format!("still asks for changes after {} rounds:\n{}", t.rounds, prompts::findings(&t.title, &r)),
-                &format!("Đã sửa {} lần mà người kiểm tra vẫn chưa đồng ý.", t.rounds),
+                &tr!("Changed {0} times and the checker still does not agree.", t.rounds),
             );
         }
         if authors.is_empty() {
             return self.block(
                 &t,
                 &format!("asks for changes but no task before it writes code:\n{}", prompts::findings(&t.title, &r)),
-                "Người kiểm tra muốn sửa, nhưng chưa có ai được giao phần cần sửa.",
+                tr!("The checker wants changes, but nobody has been given the part that needs them."),
             );
         }
         let named: Vec<String> = r.findings.iter().filter(|f| !f.file.is_empty()).map(|f| f.file.clone()).collect();
@@ -1571,7 +1627,8 @@ mod tests {
     }
     #[test]
     fn slugs() {
-        assert_eq!(slug("Thêm đăng nhập!"), "th-m-ng-nh-p");
+        assert_eq!(slug("Thêm đăng nhập!"), "them-dang-nhap");
+        assert_eq!(slug(&lang::both("Sort photos", "Xếp ảnh")), "sort-photos");
         assert_eq!(slug("***"), "work");
     }
 }

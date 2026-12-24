@@ -31,8 +31,24 @@ const CLAUDE: &str = "https://downloads.claude.ai/claude-code-releases";
 const AGY: &str = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 const NPM: &str = "https://registry.npmjs.org";
 
+/// Linux with another C library: Alpine, Void and others. The usual ones can have musl's loader as well, from a
+/// package for developers, and Alpine a stand-in for the usual loader.
 fn musl() -> bool {
-    os::OS == "linux" && ["x86_64", "aarch64"].iter().any(|a| Path::new(&format!("/lib/ld-musl-{a}.so.1")).exists())
+    let there = |p: &str| Path::new(p).exists();
+    let usual = there("/lib64/ld-linux-x86-64.so.2") || there("/lib/ld-linux-aarch64.so.1");
+    os::OS == "linux" && (there("/etc/alpine-release") || !usual && (there("/lib/ld-musl-x86_64.so.1") || there("/lib/ld-musl-aarch64.so.1")))
+}
+/// NixOS starts programs made for other systems only when its user allows it.
+fn can_start_others() -> Result<()> {
+    let refuses =
+        Path::new("/etc/NIXOS").exists() && std::env::var_os("NIX_LD").is_none() && !Path::new("/run/current-system/sw/share/nix-ld").exists();
+    ensure!(
+        !refuses,
+        tr!(
+            "NixOS does not start programs made for other systems yet: put `programs.nix-ld.enable = true;` into your configuration, rebuild, and sign in to the computer again"
+        )
+    );
+    Ok(())
 }
 fn arch(x64: &'static str) -> &'static str {
     if os::ARM { "arm64" } else { x64 }
@@ -87,20 +103,20 @@ fn npm(package: &str, version: Option<&str>, program: &'static str) -> Result<Re
         (Some(v), Some(t)) => format!("{v}-{t}"),
         (None, None) => "latest".into(),
         (None, Some(t)) => {
-            format!("{}-{t}", fetch::json(&format!("{NPM}/{name}/latest"))?["version"].as_str().context("npm không trả về phiên bản")?)
+            format!("{}-{t}", fetch::json(&format!("{NPM}/{name}/latest"))?["version"].as_str().context(tr!("npm did not tell the version"))?)
         }
     };
     let v = fetch::json(&format!("{NPM}/{name}/{version}"))?;
-    let url = v["dist"]["tarball"].as_str().filter(|u| u.starts_with(&format!("{NPM}/"))).context("npm không cho biết tệp cần tải")?;
-    let sum = v["dist"]["integrity"].as_str().and_then(|s| s.strip_prefix("sha512-")).context("npm không cho biết mã kiểm tra")?;
+    let url = v["dist"]["tarball"].as_str().filter(|u| u.starts_with(&format!("{NPM}/"))).context(tr!("npm did not tell which file to fetch"))?;
+    let sum = v["dist"]["integrity"].as_str().and_then(|s| s.strip_prefix("sha512-")).context(tr!("npm did not tell the checksum"))?;
     let sum = hex::encode(base64::engine::general_purpose::STANDARD.decode(sum)?);
-    let version = v["version"].as_str().context("npm không trả về phiên bản")?;
+    let version = v["version"].as_str().context(tr!("npm did not tell the version"))?;
     let version = tail.map_or(version, |t| version.trim_end_matches(&format!("-{t}")));
     Ok(Release { version: version.into(), url: url.into(), sum: Sum::Sha512(sum), program })
 }
 
 fn claude_manifest(version: &str) -> Result<Value> {
-    ensure!(version.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c)), "phiên bản lạ: {version}");
+    ensure!(version.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c)), tr!("strange version: {0}", version));
     fetch::json(&format!("{CLAUDE}/{version}/manifest.json"))
 }
 
@@ -111,6 +127,7 @@ fn agy_manifest() -> Result<Value> {
 
 /// The newest release of a CLI for this system.
 pub fn latest(cli: &str) -> Result<Release> {
+    can_start_others()?;
     let exe = |unix: &'static str, windows: &'static str| if cfg!(windows) { windows } else { unix };
     match cli {
         "claude" => {
@@ -118,7 +135,7 @@ pub fn latest(cli: &str) -> Result<Release> {
             let platform = format!("{}-{}{}", node_os(), arch("x64"), if musl() { "-musl" } else { "" });
             let m = claude_manifest(&version)?;
             let sum =
-                m["platforms"][&platform]["checksum"].as_str().with_context(|| format!("Anthropic không phát hành Claude Code cho {platform}"))?;
+                m["platforms"][&platform]["checksum"].as_str().with_context(|| tr!("Anthropic does not publish Claude Code for {0}", platform))?;
             Ok(Release {
                 url: format!("{CLAUDE}/{version}/{platform}/{}", exe("claude", "claude.exe")),
                 sum: Sum::Sha256(sum.into()),
@@ -127,16 +144,16 @@ pub fn latest(cli: &str) -> Result<Release> {
             })
         }
         "agy" => {
-            ensure!(!musl(), "Antigravity CLI không chạy trên bản Linux dùng musl");
+            ensure!(!musl(), tr!("the Antigravity CLI does not run on Linux systems with musl"));
             let m = agy_manifest()?;
-            let get = |k: &str| m[k].as_str().map(String::from).with_context(|| format!("Google không cho biết {k}"));
+            let get = |k: &str| m[k].as_str().map(String::from).with_context(|| tr!("Google did not tell the {0}", k));
             let url = get("url")?;
-            ensure!(url.starts_with("https://storage.googleapis.com/antigravity-public/"), "địa chỉ tải lạ: {url}");
+            ensure!(url.starts_with("https://storage.googleapis.com/antigravity-public/"), tr!("strange address to fetch from: {0}", url));
             let program = if url.contains(".tar.gz") || url.contains(".zip") { exe("antigravity", "antigravity.exe") } else { "" };
             Ok(Release { version: get("version")?, sum: Sum::Sha512(get("sha512")?), url, program })
         }
         _ => {
-            let (names, _) = packages(cli).with_context(|| format!("Rolica không biết nơi phát hành {cli}"))?;
+            let (names, _) = packages(cli).with_context(|| tr!("Rolica does not know who publishes {0}", cli))?;
             let program = match cli {
                 "codex" => exe("codex", "codex.exe"),
                 "copilot" => exe("copilot", "copilot.exe"),
@@ -158,7 +175,7 @@ pub fn get(r: &Release, dir: &Path, progress: &dyn Fn(u64, u64)) -> Result<PathB
     };
     if !same {
         let _ = std::fs::remove_file(&file);
-        bail!("tệp tải từ {} không khớp mã kiểm tra của nhà phát hành nên đã bị bỏ", r.url);
+        bail!(tr!("the file from {0} does not match its publisher's checksum and was thrown away", r.url));
     }
     if r.program.is_empty() {
         let to = dir.join(if cfg!(windows) { "program.exe" } else { "program" });
@@ -169,7 +186,7 @@ pub fn get(r: &Release, dir: &Path, progress: &dyn Fn(u64, u64)) -> Result<PathB
     let all = dir.join("files");
     fetch::unpack(&file, &all, true)?;
     let _ = std::fs::remove_file(&file);
-    let p = find(&all, r.program).with_context(|| format!("không thấy {} trong tệp tải về", r.program))?;
+    let p = find(&all, r.program).with_context(|| tr!("{0} is not in the fetched file", r.program))?;
     os::make_executable(&p)?;
     Ok(p)
 }
@@ -230,7 +247,7 @@ fn parts(cli: &str, program: &Path) -> Vec<PathBuf> {
 pub fn genuine(cli: &str, program: &Path, version: &str, scratch: &Path) -> Result<bool> {
     let files = parts(cli, program);
     let have: Vec<String> = files.iter().map(|f| Ok(fetch::sums(f)?.sha256)).collect::<Result<_>>()?;
-    ensure!(!have.is_empty(), "không thấy chương trình");
+    ensure!(!have.is_empty(), tr!("the program was not found"));
     if cli == "claude" {
         let m = claude_manifest(version)?;
         let known: HashSet<&str> = m["platforms"].as_object().into_iter().flatten().filter_map(|(_, p)| p["checksum"].as_str()).collect();
@@ -254,10 +271,13 @@ pub fn genuine(cli: &str, program: &Path, version: &str, scratch: &Path) -> Resu
         let mut known = HashSet::new();
         if cli == "agy" {
             let r = latest(cli)?;
-            ensure!(r.version == version, "Google chỉ công bố mã kiểm tra của bản mới nhất ({}), máy này có bản {version}", r.version);
+            ensure!(
+                r.version == version,
+                tr!("Google only publishes the checksum of the newest version ({0}), and this computer has {1}", r.version, version)
+            );
             add(r, &mut known)?;
         } else {
-            let (builds, main) = packages(cli).with_context(|| format!("Rolica không biết nơi phát hành {cli}"))?;
+            let (builds, main) = packages(cli).with_context(|| tr!("Rolica does not know who publishes {0}", cli))?;
             if files.len() > 1 || !files[0].file_name().is_some_and(|n| n == cli || n == format!("{cli}.exe").as_str()) {
                 add(npm(main, Some(version), "")?, &mut known)?;
             }

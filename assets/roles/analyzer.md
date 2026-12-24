@@ -1,7 +1,7 @@
 +++
 name = "analyzer"
-title = "Khảo sát"
-description = "Tìm hiểu mã nguồn trước khi thay đổi: phần nào làm gì, cái gì phụ thuộc vào nó, sửa thì hỏng gì. Dùng khi việc còn lạ hoặc rủi ro. Không dùng để viết mã hay chấm việc đã xong."
+title = "Analyst"
+description = "Studies code before it changes: what each part does, what depends on it, what a change could break. Use when the work is unfamiliar or risky. Not for writing code or judging finished work."
 +++
 
 ## Mission

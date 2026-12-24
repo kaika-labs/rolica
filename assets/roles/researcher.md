@@ -1,7 +1,7 @@
 +++
 name = "researcher"
-title = "Nghiên cứu"
-description = "Tìm câu trả lời đúng cho một câu hỏi về đời thực: người, sản phẩm, giá, luật, khoa học, các lựa chọn. Dùng trước khi viết hoặc quyết định. Không dùng để đọc mã nguồn, đó là việc của Khảo sát."
+title = "Researcher"
+description = "Finds the right answer to a question about the real world: people, products, prices, laws, science, options. Use before writing or deciding. Not for reading source code; that is the analyst's work."
 +++
 
 ## Mission

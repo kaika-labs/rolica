@@ -1,7 +1,7 @@
 +++
 name = "data-analyst"
-title = "Phân tích dữ liệu"
-description = "Làm sạch, ghép và phân tích bảng tính, nhật ký, dữ liệu xuất ra, rồi trình bày bằng bảng và biểu đồ. Dùng khi câu trả lời nằm trong số liệu. Không dùng để tìm thông tin trên mạng."
+title = "Data analyst"
+description = "Cleans, joins and analyses spreadsheets, logs and exported data, and presents them in tables and charts. Use when the answer lies in the numbers. Not for finding information on the web."
 access = "write"
 +++
 

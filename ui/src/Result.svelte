@@ -4,7 +4,9 @@
   import Icon from './Icon.svelte'
   import Md from './Md.svelte'
   import Preview from './Preview.svelte'
+  import Said from './Said.svelte'
   import Sure from './Sure.svelte'
+  import { tr } from './lang.svelte.js'
   import { TASK, fileKind, missionState, parseDiff, span } from './lib.js'
   import { act, get, store } from './store.svelte.js'
 
@@ -26,7 +28,7 @@
   let file = $derived(files?.find((f) => f.id === picked))
   let several = $derived(new Set((files ?? []).map((f) => f.project)).size > 1)
   let taken = $derived(mission.status === 'merged' && !mission.undone)
-  let place = $derived(project?.kind === 'desk' ? 'thư mục Việc chung' : `dự án ${project?.name}`)
+  let place = $derived(project?.kind === 'desk' ? tr`the folder General work` : tr`the project ${project?.name}`)
 
   let turn = 0
   async function load() {
@@ -77,13 +79,13 @@
   async function accept() {
     busy = true
     const r = await act('mission.accept', { id: mission.id, version })
-    if (r?.result === 'resync') store.toast('Dự án vừa có thay đổi mới. Đội đang ghép và kiểm tra lại, bạn sẽ được xem lần nữa.', false)
-    else if (r) store.toast(`Đã đưa kết quả vào ${place}.`, false)
+    if (r?.result === 'resync') store.toast(tr`The project has just changed. The team is merging and checking again, and you will be asked once more.`, false)
+    else if (r) store.toast(tr`The result is now in ${place}.`, false)
     if (r?.result === 'resync') onclose()
     busy = false
   }
   async function undo() {
-    if (await act('mission.undo', { id: mission.id })) store.toast('Đã hoàn tác. Mọi thứ trở lại như trước.', false)
+    if (await act('mission.undo', { id: mission.id })) store.toast(tr`Undone. Everything is as it was before.`, false)
   }
   const show = (n) => {
     n.showModal()
@@ -92,21 +94,21 @@
   const focus = (n) => n.focus()
   /** Files that tools run by themselves deserve a second look. */
   const RUNS = /^(\.github\/|\.gitlab-ci|\.claude\/|\.mcp\.json|\.husky\/|\.vscode\/|\.envrc|\.gitattributes|\.gitmodules)|(^|\/)(package\.json|build\.rs|Makefile|setup\.py|conftest\.py)$/
-  const MARK = { A: ['mới', 'var(--ok)'], D: ['đã xoá', 'var(--bad)'], R: ['đổi tên', 'var(--note)'], M: ['đã sửa', 'var(--dim)'] }
+  const MARK = { A: [tr`new`, 'var(--ok)'], D: [tr`deleted`, 'var(--bad)'], R: [tr`renamed`, 'var(--note)'], M: [tr`changed`, 'var(--dim)'] }
   const old = (c) => mission.parts.some((p) => p.project === c.project && p.broken_before.includes(c.command))
 </script>
 
-<dialog {@attach show} aria-label="Kết quả" oncancel={(e) => (e.preventDefault(), onclose())}>
+<dialog {@attach show} aria-label={tr`Result`} oncancel={(e) => (e.preventDefault(), onclose())}>
   <header>
     <div class="grow"><h1 class="cut">{mission.title}</h1><p style:color={missionState(mission).color}>{missionState(mission).text}</p></div>
-    <button class="btn quiet" onclick={onclose}><Icon name="close" size={18} />Đóng</button>
+    <button class="btn quiet" onclick={onclose}><Icon name="close" size={18} />{tr`Close`}</button>
   </header>
   <div class="body">
     <nav>
       <Md text={mission.summary || mission.goal} />
-      {#if mission.how_to_test}<h2>Cách xem thử</h2><Md text={mission.how_to_test} />{/if}
-      <h2>{files?.length ? `${files.length} tệp` : 'Tệp'}</h2>
-      {#if files && !files.length}<p class="dim">Việc này không tạo hay sửa tệp nào.</p>{/if}
+      {#if mission.how_to_test}<h2>{tr`How to try it`}</h2><Md text={mission.how_to_test} />{/if}
+      <h2>{files?.length ? tr`${files.length} {0:file|files}` : tr`Files`}</h2>
+      {#if files && !files.length}<p class="dim">{tr`This work created or changed no files.`}</p>{/if}
       {#each files ?? [] as f, i (f.id)}
         {#if several && f.project !== files[i - 1]?.project}<h3>{f.home}</h3>{/if}
         <button class="f" class:on={f.id === picked} onclick={() => pick(f)} title={f.path}>
@@ -116,26 +118,26 @@
         </button>
       {/each}
       {#if mission.checks.length}
-        <h2>Kiểm tra tự động</h2>
+        <h2>{tr`Automatic checks`}</h2>
         {#each mission.checks as c}
-          <details><summary><i style:background={c.ok ? 'var(--ok)' : 'var(--bad)'}></i><code class="cut grow">{c.command}</code><small>{c.new?.length ? 'có lỗi mới' : c.ok ? span(c.seconds * 1000) : old(c) ? 'hỏng từ trước' : 'không đạt'}</small></summary><pre>{c.output || '(không có gì)'}</pre></details>
+          <details><summary><i style:background={c.ok ? 'var(--ok)' : 'var(--bad)'}></i><code class="cut grow">{c.command}</code><small>{c.new?.length ? tr`has new failures` : c.ok ? span(c.seconds * 1000) : old(c) ? tr`failed before` : tr`failed`}</small></summary><pre>{c.output || tr`(nothing)`}</pre></details>
         {/each}
       {/if}
-      <h2>Đội đã làm</h2>
+      <h2>{tr`What the team did`}</h2>
       {#each tasks as t (t.id)}
-        <details><summary><i style:background={TASK[t.status].color}></i><span class="cut grow">{t.title}</span><small>{t.gate && t.status === 'done' ? 'đạt' : t.status === 'cancelled' ? 'bỏ' : ''}</small></summary>
-          {#if t.status === 'cancelled'}<p class="soft">{t.waiting}</p>{:else if t.report}<Md text={t.report.summary} />{/if}</details>
+        <details><summary><i style:background={TASK[t.status].color}></i><span class="cut grow">{t.title}</span><small>{t.gate && t.status === 'done' ? tr`passed` : t.status === 'cancelled' ? tr`dropped` : ''}</small></summary>
+          {#if t.status === 'cancelled'}<p class="soft">{t.waiting}</p>{:else if t.report}{#if t.report.summary_local}<p>{t.report.summary_local}</p>{/if}<Said text={t.report.summary} />{/if}</details>
       {/each}
     </nav>
     <main>
-      {#if cut}<p class="warn"><Icon name="warn" size={18} />Có quá nhiều thay đổi nên chỉ hiện phần đầu.</p>{/if}
-      {#if files === null}<p class="dim pad">Đang mở kết quả…</p>
+      {#if cut}<p class="warn"><Icon name="warn" size={18} />{tr`There are too many changes, so only the first part is shown.`}</p>{/if}
+      {#if files === null}<p class="dim pad">{tr`Opening the result…`}</p>
       {:else if file}
         <div class="fh">
-          <div class="grow"><b class="cut">{name(file.path)}</b>{#if RUNS.test(file.path)}<small class="auto">Máy có thể tự chạy tệp này, hãy xem kỹ</small>{/if}</div>
+          <div class="grow"><b class="cut">{name(file.path)}</b>{#if RUNS.test(file.path)}<small class="auto">{tr`The computer may run this file by itself, so look at it closely`}</small>{/if}</div>
           {#if file.status !== 'D'}
-            <div class="how" role="group">{#each [['view', 'Xem'], ['diff', 'Thay đổi']] as [k, n]}<button class:on={how === k} aria-pressed={how === k} onclick={() => (how = k)}>{n}</button>{/each}</div>
-            <a class="btn small quiet" href="{address(file)}?save" download title="Lưu một bản về máy"><Icon name="save" size={17} />Lưu</a>
+            <div class="how" role="group">{#each [['view', tr`Look`], ['diff', tr`Changes`]] as [k, n]}<button class:on={how === k} aria-pressed={how === k} onclick={() => (how = k)}>{n}</button>{/each}</div>
+            <a class="btn small quiet" href="{address(file)}?save" download title={tr`Save a copy`}><Icon name="save" size={17} />{tr`Save`}</a>
           {/if}
         </div>
         <div class="see">
@@ -150,22 +152,22 @@
   {#if active || taken || mission.undone}
     <footer>
       {#if active && mission.note}<p class="warn"><Icon name="warn" size={18} />{mission.note}</p>{/if}
-      {#if stale}<p class="grow">Đội vừa sửa xong một bản mới hơn.</p><button class="btn main big" onclick={load}>Xem bản mới</button>
+      {#if stale}<p class="grow">{tr`The team has just finished a newer version.`}</p><button class="btn main big" onclick={load}>{tr`See the new version`}</button>
       {:else if active}
         {#if asking || comments.length}
-          <input class="field grow" bind:value={text} {@attach focus} placeholder="Bạn muốn sửa gì? Viết bằng lời của bạn" onkeydown={(e) => e.key === 'Enter' && !e.isComposing && text.trim() && changes()} />
-          <button class="btn quiet" onclick={() => ((asking = false), (comments = []))}>Thôi</button>
-          <button class="btn main big" disabled={busy || (!text.trim() && !comments.length)} onclick={changes}>Gửi yêu cầu sửa{comments.length ? ` (${comments.length} góp ý)` : ''}</button>
+          <input class="field grow" bind:value={text} {@attach focus} placeholder={tr`What would you like to change? In your own words`} onkeydown={(e) => e.key === 'Enter' && !e.isComposing && text.trim() && changes()} />
+          <button class="btn quiet" onclick={() => ((asking = false), (comments = []))}>{tr`Never mind`}</button>
+          <button class="btn main big" disabled={busy || (!text.trim() && !comments.length)} onclick={changes}>{tr`Ask for changes${comments.length ? tr` (${comments.length} {0:comment|comments})` : ''}`}</button>
         {:else}
-          <p class="grow soft">Kết quả sẽ được đưa vào <b>{place}</b>. Nhận rồi vẫn hoàn tác được.</p>
-          <button class="btn big" onclick={() => (asking = true)}>Nhờ sửa lại</button>
-          <button class="btn main big" disabled={busy || files === null} onclick={accept}><Icon name="check" size={20} />{busy ? 'Đang đưa vào…' : 'Nhận kết quả'}</button>
+          <p class="grow soft">{tr`The result goes into ${place}. You can still undo it afterwards.`}</p>
+          <button class="btn big" onclick={() => (asking = true)}>{tr`Ask for changes`}</button>
+          <button class="btn main big" disabled={busy || files === null} onclick={accept}><Icon name="check" size={20} />{busy ? tr`Taking it over…` : tr`Take the result`}</button>
         {/if}
       {:else if taken}
-        <p class="grow got"><Icon name="check" size={20} />Kết quả đã nằm trong {place}.</p>
-        <Sure cls="btn quiet" ask="Bấm lần nữa để hoàn tác" onsure={undo}><Icon name="undo" size={18} />Hoàn tác</Sure>
-        <button class="btn main big" onclick={() => act('project.open', { project: file?.project ?? mission.project, path: file && file.status !== 'D' ? file.path.split('/').slice(0, -1).join('/') : '' })}><Icon name="folder" size={19} />Mở thư mục</button>
-      {:else}<p class="grow soft">Bạn đã hoàn tác kết quả này. Các tệp ở đây chỉ còn để xem lại.</p>{/if}
+        <p class="grow got"><Icon name="check" size={20} />{tr`The result is in ${place}.`}</p>
+        <Sure cls="btn quiet" ask={tr`Press again to undo`} onsure={undo}><Icon name="undo" size={18} />{tr`Undo`}</Sure>
+        <button class="btn main big" onclick={() => act('project.open', { project: file?.project ?? mission.project, path: file && file.status !== 'D' ? file.path.split('/').slice(0, -1).join('/') : '' })}><Icon name="folder" size={19} />{tr`Open folder`}</button>
+      {:else}<p class="grow soft">{tr`You have undone this result. The files here are only kept to look at.`}</p>{/if}
     </footer>
   {/if}
 </dialog>
@@ -206,6 +208,6 @@
   .got { display: flex; gap: 0.6rem; align-items: center; color: var(--ok); font-weight: 500; }
   .pad { padding: 1.2rem; }
   footer .field { min-width: 14rem; }
-  @media (max-width: 860px) { dialog { width: 100vw; height: 100vh; border-radius: 0; border: 0; } .body { display: block; overflow-y: auto; } nav { border-right: 0; overflow: visible; } .see { overflow: visible; } }
-  @media (max-width: 560px) { footer { padding: 0.8rem 1.1rem; } footer > p { flex: 1 0 100%; } footer > :global(.btn) { flex: 1; } }
+  @container (max-width: 53.75rem) { dialog { width: 100vw; height: 100vh; border-radius: 0; border: 0; } .body { display: block; overflow-y: auto; } nav { border-right: 0; overflow: visible; } .see { overflow: visible; } }
+  @container (max-width: 35rem) { footer { padding: 0.8rem 1.1rem; } footer > p { flex: 1 0 100%; } footer > :global(.btn) { flex: 1; } }
 </style>

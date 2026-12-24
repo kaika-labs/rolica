@@ -23,18 +23,20 @@ pub struct Piece {
 
 pub const PIECES: &[Piece] = &[
     Piece {
-        name: "git", title: "Git", about: "Ghi lại từng thay đổi để bạn xem trước và hoàn tác được", kind: "system", from: "git-scm.com"
+        name: "git",
+        title: "Git",
+        about: tr!("Records every change, so that you can look first and undo later"),
+        kind: "system",
+        from: "git-scm.com",
     },
-    Piece { name: "claude", title: "Claude Code", about: "Dùng tài khoản Claude (Pro, Max, Team) của bạn", kind: "cli", from: "Anthropic" },
-    Piece { name: "codex", title: "Codex", about: "Dùng tài khoản ChatGPT của bạn", kind: "cli", from: "OpenAI" },
-    Piece { name: "agy", title: "Antigravity", about: "Dùng tài khoản Google của bạn", kind: "cli", from: "Google" },
-    Piece { name: "copilot", title: "GitHub Copilot", about: "Dùng tài khoản GitHub có Copilot", kind: "cli", from: "GitHub" },
-    Piece { name: "opencode", title: "OpenCode", about: "Dùng được với nhiều nhà cung cấp AI khác nhau", kind: "cli", from: "OpenCode" },
-    Piece {
-        name: "node", title: "Node.js", about: "Để chạy các công cụ mở rộng viết bằng JavaScript", kind: "tool", from: "nodejs.org"
-    },
-    Piece { name: "uv", title: "uv", about: "Để chạy các công cụ mở rộng viết bằng Python", kind: "tool", from: "Astral" },
-    Piece { name: "app", title: "Biểu tượng Rolica", about: "Mở Rolica từ danh sách ứng dụng", kind: "system", from: "Rolica" },
+    Piece { name: "claude", title: "Claude Code", about: tr!("Use your Claude account (Pro, Max, Team)"), kind: "cli", from: "Anthropic" },
+    Piece { name: "codex", title: "Codex", about: tr!("Use your ChatGPT account"), kind: "cli", from: "OpenAI" },
+    Piece { name: "agy", title: "Antigravity", about: tr!("Use your Google account"), kind: "cli", from: "Google" },
+    Piece { name: "copilot", title: "GitHub Copilot", about: tr!("Use a GitHub account with Copilot"), kind: "cli", from: "GitHub" },
+    Piece { name: "opencode", title: "OpenCode", about: tr!("Works with many different AI providers"), kind: "cli", from: "OpenCode" },
+    Piece { name: "node", title: "Node.js", about: tr!("Runs extensions written in JavaScript"), kind: "tool", from: "nodejs.org" },
+    Piece { name: "uv", title: "uv", about: tr!("Runs extensions written in Python"), kind: "tool", from: "Astral" },
+    Piece { name: "app", title: tr!("Rolica's icon"), about: tr!("Open Rolica from your list of apps"), kind: "system", from: "Rolica" },
 ];
 
 /// How far an installation is.
@@ -62,7 +64,7 @@ fn program(name: &str) -> &str {
 
 /// This very program, as a command and in the list of applications.
 pub fn install_self(paths: &Paths) -> Result<PathBuf> {
-    let to = os::install_app(&paths.home, &os::self_exe()?, include_str!("../ui/public/icon.svg"), "Đội AI làm việc cho bạn")?;
+    let to = os::install_app(&paths.home, &os::self_exe()?, include_str!("../ui/public/icon.svg"), tr!("A team of AI agents that works for you"))?;
     std::fs::write(paths.data.join("installed"), env!("CARGO_PKG_VERSION"))?;
     Ok(to)
 }
@@ -109,7 +111,10 @@ impl Engine {
     /// Install or update pieces, one after the other, in the background.
     pub fn setup_install(self: &Arc<Self>, names: &[String]) -> Result<()> {
         for n in names {
-            ensure!(PIECES.iter().any(|p| p.name == n), "không có {n}; có: {}", PIECES.iter().map(|p| p.name).collect::<Vec<_>>().join(", "));
+            ensure!(
+                PIECES.iter().any(|p| p.name == n),
+                tr!("there is no {0}; there are: {1}", n, PIECES.iter().map(|p| p.name).collect::<Vec<_>>().join(", "))
+            );
         }
         let mut todo = vec![];
         {
@@ -207,9 +212,12 @@ impl Engine {
                 let mut c = std::process::Command::new(&start);
                 c.arg("install").env("PATH", self.path()).stdin(std::process::Stdio::null());
                 os::no_window_std(&mut c);
-                let o = c.output().with_context(|| format!("chạy {}", start.display()))?;
+                let o = c.output().with_context(|| tr!("running {0}", start.display()))?;
                 let at = home_bin.join(&command);
-                ensure!(at.exists() && (o.status.success() || name == "agy"), "{name} chưa cài xong: {}", String::from_utf8_lossy(&o.stderr).trim());
+                ensure!(
+                    at.exists() && (o.status.success() || name == "agy"),
+                    tr!("{0} is not installed: {1}", name, String::from_utf8_lossy(&o.stderr).trim())
+                );
                 at
             }
             _ => {
@@ -241,7 +249,7 @@ impl Engine {
         std::fs::create_dir_all(&home)?;
         let to = home.join(version);
         if to.exists() {
-            std::fs::remove_dir_all(&to).with_context(|| format!("{name} đang chạy; hãy thử lại sau"))?;
+            std::fs::remove_dir_all(&to).with_context(|| tr!("{0} is running; please try again later", name))?;
         }
         std::fs::rename(files, &to).or_else(|_| os::copy_dir(files, &to))?;
         std::fs::write(home.join("path"), to.join(bin).to_string_lossy().as_bytes())?;
@@ -261,12 +269,12 @@ impl Engine {
                     .into_iter()
                     .flatten()
                     .find(|a| a["name"].as_str().is_some_and(|n| n.starts_with("MinGit-") && n.ends_with(end) && !n.contains("busybox")));
-                let a = a.context("không thấy bản Git cho Windows")?;
+                let a = a.context(tr!("no Git for Windows was found"))?;
                 let (url, sum) = (
                     a["browser_download_url"].as_str().unwrap_or(""),
-                    a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).context("Git không có mã kiểm tra")?,
+                    a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).context(tr!("Git came without a checksum"))?,
                 );
-                ensure!(url.starts_with("https://github.com/git-for-windows/"), "địa chỉ tải lạ: {url}");
+                ensure!(url.starts_with("https://github.com/git-for-windows/"), tr!("strange address to fetch from: {0}", url));
                 let version = v["tag_name"].as_str().unwrap_or("git").trim_start_matches('v').to_string();
                 let dir = archive(url, sum, scratch, show)?;
                 self.keep_tool("git", &version, &dir, "cmd")
@@ -281,31 +289,49 @@ impl Engine {
                         return Ok(());
                     }
                 }
-                bail!("chưa thấy Git; hãy bấm Cài đặt trong hộp thoại của macOS rồi thử lại")
+                bail!(tr!("Git is not there yet; press Install in the macOS window, then try again"))
             }
             _ => {
                 installing();
                 let path = self.path();
-                let managers: [(&str, &[&str]); 6] = [
+                let managers: [(&str, &[&str]); 15] = [
                     ("apt-get", &["install", "-y", "git"]),
+                    ("rpm-ostree", &["install", "-y", "--apply-live", "git"]),
                     ("dnf", &["install", "-y", "git"]),
+                    ("microdnf", &["install", "-y", "git"]),
+                    ("yum", &["install", "-y", "git"]),
                     ("pacman", &["-S", "--noconfirm", "git"]),
                     ("zypper", &["--non-interactive", "install", "git"]),
-                    ("apk", &["add", "git"]),
+                    // The last three are what the assistants need on Alpine.
+                    ("apk", &["add", "git", "libgcc", "libstdc++", "ripgrep"]),
                     ("xbps-install", &["-Sy", "git"]),
+                    ("eopkg", &["install", "-y", "git"]),
+                    ("emerge", &["--ask=n", "dev-vcs/git"]),
+                    ("urpmi", &["--auto", "git"]),
+                    ("swupd", &["bundle-add", "git"]),
+                    ("tdnf", &["install", "-y", "git"]),
+                    ("nix-env", &["-iA", "nixos.git"]),
                 ];
-                let (m, args) =
-                    managers.iter().find(|(m, _)| os::which(m, &path).is_some()).context("hãy cài Git bằng trình quản lý gói của máy bạn")?;
-                let by_hand = format!("sudo {m} {}", args.join(" "));
+                let (m, args) = managers
+                    .iter()
+                    .find(|(m, _)| os::which(m, &path).is_some())
+                    .context(tr!("please install Git with your system's package manager"))?;
+                let by_hand = format!("{}{m} {}", if *m == "nix-env" { "" } else { "sudo " }, args.join(" "));
+                // Nobody to ask: in a container, or where people install for themselves.
+                if *m == "nix-env" || os::is_admin() {
+                    let o = std::process::Command::new(m).args(*args).env("PATH", &path).stdin(std::process::Stdio::null()).output()?;
+                    ensure!(o.status.success(), tr!("Git could not be installed; please try: {0}", by_hand));
+                    return Ok(());
+                }
                 // The system asks for the password in a window of its own; Rolica never sees it.
                 let mut c = match os::which("pkexec", &path) {
                     Some(p) if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() => {
                         std::process::Command::new(p)
                     }
-                    _ => bail!("cần quyền quản trị để cài Git; hãy chạy: {by_hand}"),
+                    _ => bail!(tr!("installing Git needs administrator rights; please run: {0}", by_hand)),
                 };
                 let o = c.arg(m).args(*args).output()?;
-                ensure!(o.status.success(), "Git chưa cài được; hãy thử: {by_hand}");
+                ensure!(o.status.success(), tr!("Git could not be installed; please try: {0}", by_hand));
                 Ok(())
             }
         }
@@ -313,9 +339,9 @@ impl Engine {
 
     /// Open a terminal window with the CLI's own sign-in. Rolica never sees what is typed there.
     pub fn setup_login(&self, name: &str) -> Result<()> {
-        ensure!(self.cfg.harness.get(name).is_some_and(|h| !h.login_args.is_empty()), "{name} không có lệnh đăng nhập");
-        os::open_terminal(&os::self_exe()?, &["login", name], &format!("Dang nhap {name}"))
-            .with_context(|| format!("hãy tự mở cửa sổ dòng lệnh và chạy: rolica login {name}"))
+        ensure!(self.cfg.harness.get(name).is_some_and(|h| !h.login_args.is_empty()), tr!("{0} has no sign-in command", name));
+        os::open_terminal(&os::self_exe()?, &["login", name], &format!("Rolica: {name}"), &self.paths.data)
+            .with_context(|| tr!("please open a terminal window yourself and run: rolica login {0}", name))
     }
 }
 
@@ -323,7 +349,7 @@ impl Engine {
 fn archive(url: &str, sum: &str, scratch: &Path, show: &dyn Fn(u64, u64)) -> Result<PathBuf> {
     let file = scratch.join("download");
     let s = fetch::download(url, &file, show)?;
-    ensure!(s.sha256.eq_ignore_ascii_case(sum.trim()), "tệp tải từ {url} không khớp mã kiểm tra nên đã bị bỏ");
+    ensure!(s.sha256.eq_ignore_ascii_case(sum.trim()), tr!("the file from {0} does not match its checksum and was thrown away", url));
     let dir = scratch.join("files");
     fetch::unpack(&file, &dir, true)?;
     std::fs::remove_file(&file)?;
@@ -342,7 +368,7 @@ fn node(scratch: &Path, show: &dyn Fn(u64, u64)) -> Result<(String, PathBuf)> {
         .flatten()
         .find(|v| v["lts"].is_string())
         .and_then(|v| v["version"].as_str())
-        .context("nodejs.org không cho biết phiên bản")?
+        .context(tr!("nodejs.org did not tell the version"))?
         .to_string();
     let (os, end) = match os::OS {
         "windows" => ("win", "zip"),
@@ -352,7 +378,7 @@ fn node(scratch: &Path, show: &dyn Fn(u64, u64)) -> Result<(String, PathBuf)> {
     let name = format!("node-{v}-{os}-{}.{end}", if os::ARM { "arm64" } else { "x64" });
     let base = format!("https://nodejs.org/dist/{v}");
     let sums = fetch::text(&format!("{base}/SHASUMS256.txt"))?;
-    let sum = sums.lines().find_map(|l| l.split_once("  ").filter(|(_, n)| *n == name)).with_context(|| format!("nodejs.org không có {name}"))?.0;
+    let sum = sums.lines().find_map(|l| l.split_once("  ").filter(|(_, n)| *n == name)).with_context(|| tr!("nodejs.org has no {0}", name))?.0;
     Ok((v.trim_start_matches('v').into(), archive(&format!("{base}/{name}"), sum, scratch, show)?))
 }
 
@@ -365,7 +391,7 @@ fn uv(scratch: &Path, show: &dyn Fn(u64, u64)) -> Result<(String, PathBuf)> {
     };
     let base = "https://github.com/astral-sh/uv/releases/latest/download";
     let sum = fetch::text(&format!("{base}/{name}.sha256"))?;
-    let sum = sum.split_whitespace().next().context("uv không có mã kiểm tra")?.to_string();
+    let sum = sum.split_whitespace().next().context(tr!("uv came without a checksum"))?.to_string();
     let dir = archive(&format!("{base}/{name}"), &sum, scratch, show)?;
     Ok((sum[..12].into(), dir))
 }

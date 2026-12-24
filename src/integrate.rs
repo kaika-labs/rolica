@@ -35,13 +35,13 @@ impl Engine {
                     role.paths.join(", "),
                     out.join(", ")
                 );
-                self.db.log(&run.id, "notice", &format!("Bỏ các thay đổi ngoài phạm vi của vai trò: {}", out.join(", ")), Value::Null)?;
+                self.db.log(&run.id, "notice", &tr!("Changes outside the role's area were taken back: {0}", out.join(", ")), Value::Null)?;
                 // Whoever continues must not count on files that are gone.
                 if repo.changed_files(&wt).await?.is_empty() {
                     return self.block(
                         t,
                         &format!("{lost} Nothing is left of the work."),
-                        &format!("Người làm chỉ sửa những tệp ngoài phạm vi của mình, nên phần đó đã được bỏ: {}.", out.join(", ")),
+                        &tr!("Only files outside this role's area were changed, so that part was taken back: {0}.", out.join(", ")),
                     );
                 }
                 self.db.update::<Task>(&t.id, |t| {
@@ -109,7 +109,7 @@ impl Engine {
             // Judged by all that would land, not only by what this round touched.
             let only_notes = repo.files_between(&head, &mine).await?.iter().all(|f| f.starts_with(".rolica/"));
             if !only_notes && !p.checks.is_empty() {
-                self.db.update::<Task>(&t.id, |t| t.waiting = "đang chạy kiểm tra của dự án".into())?;
+                self.db.update::<Task>(&t.id, |t| t.waiting = tr!("running the project's checks").into())?;
                 let mut doubts = String::new();
                 let wanted = || self.is(&t.id, TaskStatus::Integrating);
                 for c in &p.checks {
@@ -186,8 +186,8 @@ impl Engine {
             }
         })?;
         if new {
-            let text = format!(
-                "Lệnh kiểm tra `{}` đã thất bại từ trước khi đội sửa gì. Đội vẫn làm tiếp và không tính lỗi cũ cho từng việc. Lỗi mới vẫn bị trả lại; chỗ nào không rõ cũ hay mới thì người kiểm tra xem xét.",
+            let text = tr!(
+                "The check `{0}` failed before the team changed anything. The team goes on and does not hold old failures against a task. New failures still send it back, and where old and new cannot be told apart the checker decides.",
                 bad.command
             );
             self.say(&m.project, &m.id, "system", "notice", &text, Value::Null)?;

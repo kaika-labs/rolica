@@ -3,9 +3,11 @@ use crate::{
     actions::{ACTIONS, Action, K},
     config::{Config, Paths},
     engine::Engine,
+    lang::{self, local},
+    launch::Confined,
     os,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::{Value, json};
 use std::{
@@ -13,26 +15,111 @@ use std::{
     path::Path,
     time::Duration,
 };
+use unicode_width::UnicodeWidthStr;
+
+/// Everything printed here is for people, so it is said in their language.
+macro_rules! println {
+    () => { std::println!() };
+    ($($x:tt)*) => { std::println!("{}", local(&format!($($x)*))) };
+}
 
 const NOUNS: &[(&str, &str)] = &[
-    ("chat", "Trò chuyện với trưởng nhóm; không ghi gì thêm thì mở cuộc trò chuyện ở đây"),
-    ("question", "Câu hỏi đang chờ bạn"),
-    ("project", "Dự án"),
-    ("mission", "Nhiệm vụ: xem, duyệt, nhận kết quả"),
-    ("task", "Từng việc trong nhiệm vụ"),
-    ("run", "Từng lần agent chạy"),
-    ("role", "Vai trò của agent"),
-    ("store", "Kho skill, MCP server và plugin"),
-    ("skill", "Nội dung skill"),
-    ("hook", "Việc tự chạy khi có sự kiện"),
-    ("cli", "Các CLI, hạn mức và model"),
-    ("proposal", "Đề xuất của trưởng nhóm"),
-    ("setup", "Cài mọi thứ cần thiết và đăng nhập; không ghi gì thêm thì hỏi từng bước"),
-    ("settings", "Cài đặt"),
-    ("rules", "Quy tắc chung cho mọi agent"),
-    ("backup", "Sao lưu"),
-    ("files", "Thư mục trên máy"),
+    ("chat", tr!("Talk with the leader; alone, it opens the conversation here")),
+    ("question", tr!("Questions that wait for you")),
+    ("project", tr!("Projects")),
+    ("mission", tr!("Missions: look, approve, take results")),
+    ("task", tr!("The tasks of a mission")),
+    ("run", tr!("Single agent runs")),
+    ("role", tr!("Roles of the agents")),
+    ("store", tr!("Store of skills, MCP servers and plugins")),
+    ("skill", tr!("Text of a skill")),
+    ("hook", tr!("Things that run by themselves on an event")),
+    ("cli", tr!("The CLIs, their quota and models")),
+    ("proposal", tr!("Suggestions from the leader")),
+    ("setup", tr!("Install all you need and sign in; alone, it asks step by step")),
+    ("settings", tr!("Settings")),
+    ("text", tr!("Translation between the team's English and your language")),
+    ("rules", tr!("Rules for every agent")),
+    ("backup", tr!("Backup")),
+    ("files", tr!("Folders on this computer")),
 ];
+
+/// Help in the user's language, with headings of its own instead of those the parser brings along.
+/// All commands, described in the user's language.
+pub fn whole_command() -> Command {
+    in_words(commands(<crate::Cli as clap::CommandFactory>::command()), "rolica")
+}
+
+fn in_words(mut c: Command, name: &str) -> Command {
+    let names: Vec<String> = c.get_subcommands().map(|s| s.get_name().to_string()).collect();
+    for n in names {
+        let whole = format!("{name} {n}");
+        c = c.mut_subcommand(n, |s| in_words(s, &whole));
+    }
+    let text = |s: Option<&clap::builder::StyledStr>| s.map(|s| local(&s.ansi().to_string()));
+    if let Some(t) = text(c.get_about()) {
+        c = c.about(t);
+    }
+    if let Some(t) = text(c.get_after_help()) {
+        c = c.after_help(t);
+    }
+    c = c.mut_args(|a| {
+        let heading = if a.is_positional() { tr!("Values") } else { tr!("Options") };
+        let help = local(&a.get_help().map(|h| h.ansi().to_string()).unwrap_or_default());
+        a.help(help).help_heading(local(heading))
+    });
+    let help =
+        Arg::new("help").short('h').long("help").action(ArgAction::Help).help(local(tr!("Show this help"))).help_heading(local(tr!("Options")));
+    if name == "rolica" {
+        c = c.disable_version_flag(true).arg(
+            Arg::new("version")
+                .short('V')
+                .long("version")
+                .action(ArgAction::Version)
+                .help(local(tr!("Show the version")))
+                .help_heading(local(tr!("Options"))),
+        );
+    }
+    c.disable_help_flag(true)
+        .disable_help_subcommand(true)
+        .arg(help)
+        .subcommand_help_heading(local(tr!("Commands")))
+        .help_template(format!("{{about-with-newline}}\n{}: {{usage}}\n\n{{all-args}}{{after-help}}", local(tr!("Usage"))))
+        .bin_name(name)
+}
+
+/// `rolica chat make a poster for me` says it to the leader, without the word `send`.
+/// One unknown word alone is rather a slip of the finger.
+pub fn spoken(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let said: Vec<&str> = args.iter().skip(2).filter_map(|a| a.to_str()).collect();
+    if args.get(1).is_some_and(|a| a == "chat")
+        && let Some(first) = said.first()
+        && !first.starts_with('-')
+        && !["send", "read", "stop", "release"].contains(first)
+        && (said.len() > 1 || first.trim().contains(char::is_whitespace))
+    {
+        args.insert(2, "send".into());
+    }
+    args
+}
+
+/// What was wrong with a command line, in the user's language.
+pub fn wrong(e: &clap::Error) -> String {
+    use clap::error::{ContextKind as C, ErrorKind as E};
+    let get = |k: C| e.get(k).map(|v| v.to_string()).unwrap_or_default();
+    let what = match e.kind() {
+        E::InvalidSubcommand => tr!("there is no command {0}", get(C::InvalidSubcommand)),
+        E::UnknownArgument => tr!("there is no option {0} here", get(C::InvalidArg)),
+        E::InvalidValue | E::ValueValidation if !get(C::InvalidValue).is_empty() => {
+            tr!("{0} cannot be {1}", get(C::InvalidArg), get(C::InvalidValue))
+        }
+        E::MissingRequiredArgument => tr!("{0} is missing", get(C::InvalidArg)),
+        E::InvalidValue | E::NoEquals | E::TooFewValues | E::WrongNumberOfValues => tr!("{0} needs a value", get(C::InvalidArg)),
+        E::ArgumentConflict => tr!("{0} cannot be used here", get(C::InvalidArg)),
+        _ => e.to_string(),
+    };
+    local(&what)
+}
 
 /// Add a command for each action: `mission.show` becomes `rolica mission show`.
 pub fn commands(mut base: Command) -> Command {
@@ -41,10 +128,10 @@ pub fn commands(mut base: Command) -> Command {
         let alone = matches!(*noun, "chat" | "setup");
         c = c.subcommand_required(!alone).arg_required_else_help(!alone);
         if *noun == "setup" {
-            c = c.arg(Arg::new("yes").long("yes").short('y').action(ArgAction::SetTrue).help("Cài tất cả, không hỏi"));
+            c = c.arg(Arg::new("yes").long("yes").short('y').action(ArgAction::SetTrue).help(tr!("Install everything without asking")));
         }
         if *noun == "chat" {
-            c = c.arg(Arg::new("project").long("project").help("Tên, mã hoặc thư mục của dự án"));
+            c = c.arg(Arg::new("project").long("project").help(tr!("Name, id or folder of the project")));
         }
         for a in ACTIONS.iter().filter(|a| a.name.split('.').next() == Some(noun)) {
             let mut v = Command::new(a.name.split_once('.').map_or(a.name, |n| n.1)).about(a.about);
@@ -59,16 +146,22 @@ pub fn commands(mut base: Command) -> Command {
                     K::Number => arg.value_parser(clap::value_parser!(i64)),
                     _ => arg,
                 };
-                v = v.arg(arg.required(x.need));
+                // Words need no quotation marks, which every shell has its own rules for, and what is missing is asked for.
+                v = v.arg(if words(x) { arg.num_args(1..) } else { arg.required(x.need) });
             }
             if let Some(x) = next(a) {
-                v = v.arg(Arg::new("next").value_name(x.name).help(format!("Như --{}", x.name)).conflicts_with(x.name));
+                v = v.arg(Arg::new("next").value_name(x.name).help(tr!("Same as --{0}", x.name)).conflicts_with(x.name));
             }
-            c = c.subcommand(v.arg(Arg::new("json").long("json").action(ArgAction::SetTrue).help("In kết quả dạng JSON")));
+            c = c.subcommand(v.arg(Arg::new("json").long("json").action(ArgAction::SetTrue).help(tr!("Print the result as JSON"))));
         }
         base = base.subcommand(c);
     }
     base
+}
+
+/// What somebody says, as opposed to a name or a number.
+fn words(x: &crate::actions::Arg) -> bool {
+    x.need && x.name == "text"
 }
 
 /// The optional argument that may also be given by its place, right after the needed ones.
@@ -103,6 +196,7 @@ impl Call {
                 K::Number => m.get_one::<i64>(x.name).map(|v| json!(v)),
                 K::Json => m.get_one::<String>(x.name).map(|v| serde_json::from_str(v).unwrap_or(json!(v))),
                 K::Path => m.get_one::<String>(x.name).map(|v| json!(full(v))),
+                K::Text if words(x) => m.get_many::<String>(x.name).map(|v| json!(v.cloned().collect::<Vec<_>>().join(" "))),
                 K::Text => m.get_one::<String>(x.name).map(|v| json!(v)),
             };
             if let Some(v) = v {
@@ -128,6 +222,9 @@ impl Call {
             Call::Setup { yes } => return setup(paths, yes),
             Call::Act { action, args, json } => (action, args, json),
         };
+        if let Some(x) = action.args.iter().find(|x| words(x) && args[x.name].is_null()) {
+            args[x.name] = json!(if std::io::stdin().is_terminal() { line(&format!("{}:", x.about))? } else { "-".into() });
+        }
         for (k, v) in args.as_object_mut().into_iter().flatten() {
             let Some(s) = v.as_str() else { continue };
             // Long texts come from a file (@name) or from the input (-).
@@ -156,7 +253,7 @@ impl Call {
             "setup.install" => follow(&c, &strings(&args["names"])),
             "store.login" => {
                 let url = v["url"].as_str().unwrap_or("");
-                println!("Mở trang này để đăng nhập:\n{url}");
+                say!("Open this page to sign in:\n{0}", url);
                 let _ = os::open_page(url);
                 Ok(())
             }
@@ -209,39 +306,39 @@ fn project_here(c: &Client) -> Option<Value> {
 /// The name of a quota window; of those without one, how long it is.
 fn window(s: &str) -> String {
     match s.strip_suffix('m').and_then(|n| n.parse::<u64>().ok()) {
-        Some(n) if n >= 2880 => format!("{} ngày", (n + 720) / 1440),
-        Some(n) if n >= 120 => format!("{} giờ", (n + 30) / 60),
-        Some(n) => format!("{n} phút"),
+        Some(n) if n >= 2880 => tr!("{0} {0:day|days}", (n + 720) / 1440),
+        Some(n) if n >= 120 => tr!("{0} {0:hour|hours}", (n + 30) / 60),
+        Some(n) => tr!("{0} {0:minute|minutes}", n),
         None => word(s).into(),
     }
 }
 
 pub fn word(s: &str) -> &str {
     match s {
-        "awaiting_approval" => "chờ bạn duyệt",
-        "running" => "đang làm",
-        "wrapping_up" => "đang kiểm tra lần cuối",
-        "in_review" => "xong, chờ bạn xem",
-        "merging" => "đang đưa vào dự án",
-        "merged" => "đã nhận",
-        "rejected" => "đã bỏ",
-        "cancelled" => "đã huỷ",
-        "pending" => "chờ tới lượt",
-        "integrating" => "đang gộp",
-        "done" => "xong",
-        "blocked" => "bị kẹt",
-        "ok" | "ready" => "sẵn sàng",
-        "limited" => "hết hạn mức",
-        "login" => "chưa đăng nhập",
-        "missing" => "chưa cài",
-        "disabled" => "đang tắt",
-        "checking" => "đang kiểm tra",
-        "read" => "chỉ xem",
-        "verify" => "chạy thử",
-        "write" => "được sửa",
-        "five_hour" => "5 giờ",
-        "seven_day" => "tuần",
-        "month" => "tháng",
+        "awaiting_approval" => tr!("waits for your approval"),
+        "running" => tr!("working"),
+        "wrapping_up" => tr!("checking one last time"),
+        "in_review" => tr!("done, waits for you to look"),
+        "merging" => tr!("going into the project"),
+        "merged" => tr!("taken"),
+        "rejected" => tr!("dropped"),
+        "cancelled" => tr!("cancelled"),
+        "pending" => tr!("waits its turn"),
+        "integrating" => tr!("merging"),
+        "done" => tr!("done"),
+        "blocked" => tr!("stuck"),
+        "ok" | "ready" => tr!("ready"),
+        "limited" => tr!("quota used up"),
+        "login" => tr!("not signed in"),
+        "missing" => tr!("not installed"),
+        "disabled" => tr!("switched off"),
+        "checking" => tr!("checking"),
+        "read" => tr!("look only"),
+        "verify" => tr!("tries things"),
+        "write" => tr!("may change files"),
+        "five_hour" => tr!("5 hours"),
+        "seven_day" => tr!("week"),
+        "month" => tr!("month"),
         s => s,
     }
 }
@@ -251,31 +348,32 @@ fn t<'a>(v: &'a Value, k: &str) -> &'a str {
 }
 
 fn cut(s: &str, n: usize) -> String {
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let s = local(s).split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= n { s } else { s.chars().take(n - 1).collect::<String>() + "…" }
 }
 
 fn table(rows: &[Vec<String>]) {
+    let rows: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(|c| local(c)).collect()).collect();
     let n = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let wide: Vec<usize> = (0..n).map(|i| rows.iter().map(|r| r.get(i).map_or(0, |c| c.chars().count())).max().unwrap_or(0)).collect();
-    for r in rows {
+    let wide: Vec<usize> = (0..n).map(|i| rows.iter().map(|r| r.get(i).map_or(0, |c| c.width())).max().unwrap_or(0)).collect();
+    for r in &rows {
         let line: String = r
             .iter()
             .enumerate()
-            .map(|(i, c)| if i + 1 == r.len() { c.clone() } else { format!("{c}{}  ", " ".repeat(wide[i] - c.chars().count())) })
+            .map(|(i, c)| if i + 1 == r.len() { c.clone() } else { format!("{c}{}  ", " ".repeat(wide[i] - c.width())) })
             .collect();
         println!("{}", line.trim_end());
     }
     if rows.is_empty() {
-        println!("(trống)");
+        say!("(empty)");
     }
 }
 
 fn quota(h: &Value) -> String {
     let one = |w: &Value| {
         let left = 100.0 - w["used_percent"].as_f64().unwrap_or(0.0);
-        let at = w["resets"].as_str().and_then(|r| r.parse::<jiff::Timestamp>().ok()).map(|r| format!(", làm mới {}", crate::model::clock(r)));
-        format!("{} còn {:.0}%{}", window(t(w, "name")), left.floor(), at.unwrap_or_default())
+        let at = w["resets"].as_str().and_then(|r| r.parse::<jiff::Timestamp>().ok()).map(|r| tr!(", renewed {0}", crate::model::clock(r)));
+        tr!("{0}: {1}% left{2}", window(t(w, "name")), format!("{:.0}", left.floor()), at.unwrap_or_default())
     };
     h["windows"].as_array().into_iter().flatten().map(one).collect::<Vec<_>>().join("; ")
 }
@@ -286,10 +384,10 @@ fn cli_lines(all: &[Value]) {
         .map(|h| {
             vec![
                 t(h, "name").into(),
-                if h["on_request"] == json!(true) && t(h, "status") == "ok" { "để dành" } else { word(t(h, "status")) }.into(),
+                if h["on_request"] == json!(true) && t(h, "status") == "ok" { tr!("kept back") } else { word(t(h, "status")) }.into(),
                 t(h, "version").into(),
                 match t(h, "until").parse().ok().filter(|_| t(h, "status") == "limited") {
-                    Some(until) => format!("dùng lại được từ {}", crate::model::clock(until)),
+                    Some(until) => tr!("can be used again from {0}", crate::model::clock(until)),
                     None if t(h, "detail").is_empty() => quota(h),
                     None => cut(t(h, "detail"), 120),
                 },
@@ -305,37 +403,42 @@ fn mission(m: &Value, tasks: &[Value]) {
     for x in tasks {
         let who = [t(x, "role"), t(x, "cli"), t(x, "model")].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
         println!("  {} {}  ({who}, {})", if t(x, "status") == "done" { "✓" } else { "·" }, t(x, "title"), word(t(x, "status")));
-        let after = strings(&x["depends_on"]);
+        if !t(x, "about").is_empty() {
+            println!("      {}", t(x, "about"));
+        }
+        // The other tasks by their titles, as they stand in this list.
+        let name = |k: &String| tasks.iter().find(|o| t(o, "key") == k).map_or(k.clone(), |o| t(o, "title").to_string());
+        let after: Vec<String> = strings(&x["depends_on"]).iter().map(name).collect();
         if !after.is_empty() {
-            println!("      sau: {}", after.join(", "));
+            say!("      after: {0}", after.join(", "));
         }
         if !t(x, "waiting").is_empty() {
             println!("      {}", t(x, "waiting"));
         }
     }
     for r in m["grants"]["reach"].as_array().into_iter().flatten() {
-        println!(
-            "  ! làm trực tiếp trong {} ({})",
+        say!(
+            "  ! works directly in {0} ({1})",
             t(r, "path"),
-            if r["write"] == json!(true) { "được sửa, không hoàn tác được" } else { "chỉ xem" }
+            if r["write"] == json!(true) { tr!("may change files, cannot be undone") } else { tr!("look only") }
         );
     }
     if m["grants"]["unchecked"] == json!(true) {
-        println!("  ! không có người soát lại kết quả");
+        say!("  ! nobody checks the result");
     }
     if !t(m, "summary").is_empty() {
         println!("\n{}", t(m, "summary"));
     }
     if !t(m, "how_to_test").is_empty() {
-        println!("\nCách xem thử: {}", t(m, "how_to_test"));
+        say!("\nHow to try it: {0}", t(m, "how_to_test"));
     }
     if !t(m, "note").is_empty() {
-        println!("\nLưu ý: {}", t(m, "note"));
+        say!("\nNote: {0}", t(m, "note"));
     }
     match t(m, "status") {
-        "awaiting_approval" => println!("\nĐồng ý: rolica mission approve {0}\nGóp ý:  rolica mission reject {0} --text \"...\"", t(m, "id")),
-        "in_review" => println!(
-            "\nXem thay đổi: rolica mission diff {0}\nNhận kết quả: rolica mission accept {0}\nYêu cầu sửa:  rolica mission changes {0} --text \"...\"",
+        "awaiting_approval" => say!("\nApprove: rolica mission approve {0}\nComment: rolica mission reject {0} --text \"...\"", t(m, "id")),
+        "in_review" => say!(
+            "\nSee the changes:  rolica mission diff {0}\nTake the result:  rolica mission accept {0}\nAsk for changes:  rolica mission changes {0} --text \"...\"",
             t(m, "id")
         ),
         _ => {}
@@ -344,8 +447,8 @@ fn mission(m: &Value, tasks: &[Value]) {
 
 fn message(m: &Value) {
     let who = match t(m, "from") {
-        "user" => "Bạn",
-        "leader" => "Trưởng nhóm",
+        "user" => tr!("You"),
+        "leader" => tr!("Leader"),
         _ => "·",
     };
     println!("{who}: {}", t(m, "text"));
@@ -356,7 +459,7 @@ fn show(name: &str, v: &Value) {
     let all = v.as_array().cloned().unwrap_or_default();
     match name {
         "chat.read" => all.iter().for_each(message),
-        "chat.send" => println!("Đã gửi. Xem trả lời: rolica chat read, hoặc trò chuyện trực tiếp: rolica chat"),
+        "chat.send" => say!("Sent. To read the answer: rolica chat read, or talk directly: rolica chat"),
         "mission.show" => mission(&v["mission"], v["task"].as_array().map_or(&[], Vec::as_slice)),
         "mission.diff" => {
             for p in v["parts"].as_array().into_iter().flatten() {
@@ -367,9 +470,9 @@ fn show(name: &str, v: &Value) {
         "mission.accept" => println!(
             "{}",
             if v["result"] == "resync" {
-                "Dự án vừa thay đổi; Rolica đang gộp và kiểm tra lại, rồi mời bạn xem lần nữa."
+                tr!("The project has just changed; Rolica merges and checks again and will then ask you once more.")
             } else {
-                "Đã nhận kết quả."
+                tr!("The result is taken.")
             }
         ),
         "mission.preview" => {
@@ -379,19 +482,21 @@ fn show(name: &str, v: &Value) {
         "cli.list" => cli_lines(&all.iter().map(|x| x["cli"].clone()).collect::<Vec<_>>()),
         "cli.check" => cli_lines(&all),
         "doctor.run" => {
+            let mut rows = vec![];
             for l in v["lines"].as_array().into_iter().flatten() {
-                println!("{} {:<17} {}", if l["ok"] == json!(true) { "✓" } else { "✗" }, t(l, "name"), t(l, "text"));
+                rows.push(vec![format!("{} {}", if l["ok"] == json!(true) { "✓" } else { "✗" }, t(l, "name")), t(l, "text").into()]);
             }
-            println!("\n  cài đặt: {}\n  dữ liệu: {}", t(v, "config"), t(v, "data"));
+            table(&rows);
+            say!("\n  settings: {0}\n  data: {1}", t(v, "config"), t(v, "data"));
         }
         "role.show" => {
-            println!(
-                "{} ({}, {}, bản {})\n{}\n\n{}",
-                t(v, "title"),
+            say!(
+                "{0} ({1}, {2}, version {3})\n{4}\n\n{5}",
+                t(&v["shown"], "title"),
                 t(v, "name"),
                 word(t(v, "access")),
                 v["version"],
-                t(v, "description"),
+                t(&v["shown"], "description"),
                 t(v, "body")
             );
             for (k, about) in [
@@ -399,9 +504,9 @@ fn show(name: &str, v: &Value) {
                 ("skills", "Skill"),
                 ("mcps", "MCP"),
                 ("plugins", "Plugin"),
-                ("tools", "Chỉ dùng"),
-                ("deny", "Không dùng"),
-                ("paths", "Chỉ sửa trong"),
+                ("tools", tr!("Only uses")),
+                ("deny", tr!("Never uses")),
+                ("paths", tr!("Only changes")),
             ] {
                 if v[k].as_array().is_some_and(|a| !a.is_empty()) {
                     println!("{about}: {}", strings(&v[k]).join(", "));
@@ -413,41 +518,45 @@ fn show(name: &str, v: &Value) {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|r| vec![t(r, "name").into(), t(r, "title").into(), word(t(r, "access")).into(), cut(t(r, "description"), 90)])
+                .map(|r| {
+                    vec![t(r, "name").into(), t(&r["shown"], "title").into(), word(t(r, "access")).into(), cut(t(&r["shown"], "description"), 90)]
+                })
                 .collect();
             table(&rows);
-            strings(&v["errors"]).iter().for_each(|e| println!("Lỗi: {e}"));
+            strings(&v["errors"]).iter().for_each(|e| say!("Error: {0}", e));
         }
         "proposal.list" => {
             for x in &all {
-                println!(
-                    "{}: {}\nĐồng ý: rolica proposal accept {2}\nTừ chối: rolica proposal decline {2}\n",
+                say!(
+                    "{0}: {1}\nAgree: rolica proposal accept {2}\nDecline: rolica proposal decline {2}\n",
                     t(x, "title"),
                     t(x, "reason"),
                     t(x, "id")
                 );
             }
             if all.is_empty() {
-                println!("(trống)");
+                say!("(empty)");
             }
         }
         "question.list" => {
             for x in &all {
                 println!("{}", t(x, "question"));
                 strings(&x["options"]).iter().for_each(|o| println!("  - {o}"));
-                println!("Trả lời: rolica question answer {} \"...\"\n", t(x, "id"));
+                say!("Answer: rolica question answer {0} \"...\"\n", t(x, "id"));
             }
             if all.is_empty() {
-                println!("(trống)");
+                say!("(empty)");
             }
         }
         "skill.show" => println!("{}: {}\n\n{}", t(v, "name"), t(v, "about"), t(v, "body")),
         "rules.show" => println!("{}", t(v, "text")),
+        "settings.fonts" => strings(&v["fonts"]).iter().for_each(|x| println!("{x}")),
+        "text.translate" => strings(&v["texts"]).iter().for_each(|x| println!("{x}")),
         "setup.status" => pieces(v),
         "settings.show" => {
             let line = |s: &Value| vec![t(s, "key").to_string(), cut(&s["value"].to_string(), 60), t(s, "about").to_string()];
             table(&v["settings"].as_array().into_iter().flatten().map(line).collect::<Vec<_>>());
-            println!("\nTệp: {}", t(v, "file"));
+            say!("\nFile: {0}", t(v, "file"));
         }
         "store.list" => items(&v["items"], &v["errors"]),
         "store.search" => {
@@ -461,27 +570,27 @@ fn show(name: &str, v: &Value) {
             for o in v["offers"].as_array().into_iter().flatten().chain(v["list"].as_array().into_iter().flatten()) {
                 println!("- {} {}: {}", t(o, "what"), t(o, "name"), cut(t(o, "about"), 160));
                 for n in o["needs"].as_array().into_iter().flatten() {
-                    println!("    cần {}: {}", t(n, "name"), t(n, "about"));
+                    say!("    needs {0}: {1}", t(n, "name"), t(n, "about"));
                 }
             }
-            println!("Cài: rolica store add {}", t(v, "id"));
+            say!("Install: rolica store add {0}", t(v, "id"));
         }
         "store.try" => table(&all.iter().map(|x| vec![t(x, "name").into(), cut(t(x, "about"), 120)]).collect::<Vec<_>>()),
         "hook.list" => {
             let what = |h: &Value| [t(h, "run"), t(h, "url"), t(h, "text")].iter().find(|s| !s.is_empty()).map(|s| cut(s, 80)).unwrap_or_default();
             table(&v["hooks"].as_array().into_iter().flatten().map(|h| vec![t(h, "name").into(), t(h, "on").into(), what(h)]).collect::<Vec<_>>());
-            println!("\nSự kiện:");
+            say!("\nEvents:");
             table(
                 &v["events"].as_array().into_iter().flatten().map(|h| vec![format!("  {}", t(h, "name")), t(h, "about").into()]).collect::<Vec<_>>(),
             );
         }
-        "hook.test" => println!("Mã thoát {}\n{}{}", v["code"], t(v, "out"), t(v, "err")),
+        "hook.test" => say!("Exit code {0}\n{1}{2}", v["code"], t(v, "out"), t(v, "err")),
         "run.log" => {
             for l in v["entries"].as_array().into_iter().flatten() {
                 println!("[{}] {}", t(l, "kind"), t(l, "text"));
             }
         }
-        _ if v["ok"] == json!(true) => println!("Xong."),
+        _ if v["ok"] == json!(true) => say!("Done."),
         _ if v.is_array() => {
             const COLUMNS: [&str; 8] = ["id", "what", "name", "title", "question", "status", "path", "error"];
             table(&all.iter().map(|x| COLUMNS.iter().filter(|k| x[**k].is_string()).map(|k| cut(word(t(x, k)), 80)).collect()).collect::<Vec<_>>());
@@ -497,24 +606,22 @@ fn show(name: &str, v: &Value) {
 fn items(list: &Value, errors: &Value) {
     let missing = |i: &Value| {
         let m = strings(&i["missing"]);
-        if m.is_empty() {
-            cut(t(i, "about"), 90)
-        } else {
-            format!("cần điền: {} (rolica store set {} TÊN=GIÁ_TRỊ)", m.join(", "), t(i, "name"))
-        }
+        if m.is_empty() { cut(t(i, "about"), 90) } else { tr!("needs: {0} (rolica store set {1} NAME=VALUE)", m.join(", "), t(i, "name")) }
     };
     table(&list.as_array().into_iter().flatten().map(|i| vec![t(i, "what").into(), t(i, "name").into(), missing(i)]).collect::<Vec<_>>());
-    strings(errors).iter().for_each(|e| println!("Lỗi: {e}"));
+    strings(errors).iter().for_each(|e| say!("Error: {0}", e));
 }
 
 // ---- setup ------------------------------------------------------------------
 
 fn pieces(v: &Value) {
+    let mut rows = vec![];
     for p in v["pieces"].as_array().into_iter().flatten() {
         let ok = t(p, "state") == "ready";
         let more = if t(p, "detail").is_empty() || t(p, "state") == "login" { t(p, "version") } else { t(p, "detail") };
-        println!("  {} {:<16} {:<15} {}", if ok { "✓" } else { "✗" }, t(p, "title"), word(t(p, "state")), more);
+        rows.push(vec![format!("  {} {}", if ok { "✓" } else { "✗" }, t(p, "title")), word(t(p, "state")).into(), more.into()]);
     }
+    table(&rows);
 }
 
 /// Show how far the installation is until all of it has ended.
@@ -547,32 +654,43 @@ fn follow(c: &Client, names: &[String]) -> Result<()> {
                     }
                 }
                 "download" if mb("total") > 0 => now.push(format!("{title} {}/{} MB", mb("done"), mb("total"))),
-                "install" => now.push(format!("{title} đang cài")),
-                "download" => now.push(format!("{title} đang tải")),
+                "install" => now.push(tr!("{0} is being installed", title)),
+                "download" => now.push(tr!("{0} is being fetched", title)),
                 _ => {}
             }
         }
         if live && !now.is_empty() {
-            print!("\r\x1b[K{}", now.join("  ·  "));
+            print!("\r\x1b[K{}", local(&now.join("  ·  ")));
             let _ = std::io::stdout().flush();
         }
     }
     if !failed.is_empty() {
-        bail!("chưa cài được: {}", failed.join(", "));
+        bail!(tr!("not installed: {0}", failed.join(", ")));
     }
     Ok(())
 }
 
 fn ask(text: &str) -> Result<String> {
-    print!("{text} ");
+    Ok(line(text)?.to_lowercase())
+}
+fn line(text: &str) -> Result<String> {
+    print!("{} ", local(text));
     std::io::stdout().flush()?;
     let mut s = String::new();
     std::io::stdin().read_line(&mut s)?;
-    Ok(s.trim().to_lowercase())
+    Ok(s.trim().into())
 }
 /// Enter means yes.
 fn yes(text: &str) -> Result<bool> {
-    Ok(!ask(&format!("{text} [C/k]"))?.starts_with(['k', 'n']))
+    let keys = tr!("[Y/n]");
+    let no = local(keys).to_lowercase().split('/').nth(1).and_then(|k| k.chars().next()).unwrap_or('n');
+    Ok(!ask(&format!("{text} {keys}"))?.starts_with([no, 'n']))
+}
+
+/// Whether somebody typed one of these words, in their language, in English or without its accents.
+fn is(said: &str, words: &[&str]) -> bool {
+    let plain = |s: &str| lang::bare(&s.to_lowercase());
+    words.iter().any(|w| [local(w).as_str(), &lang::english(w)].iter().any(|w| plain(w) == plain(said)))
 }
 
 /// Everything from an empty machine to the first conversation.
@@ -580,7 +698,7 @@ fn setup(paths: &Paths, all: bool) -> Result<()> {
     let talk = std::io::stdin().is_terminal() && !all;
     let c = Client::ensure(paths)?;
     let s = c.act("setup.status", json!({}))?;
-    println!("Rolica cần những thứ sau. Mọi thứ đều tải từ chính nhà phát hành.\n");
+    say!("Rolica needs the following. All of it comes straight from its publishers.\n");
     pieces(&s);
     println!();
     let list = s["pieces"].as_array().cloned().unwrap_or_default();
@@ -588,11 +706,11 @@ fn setup(paths: &Paths, all: bool) -> Result<()> {
     let mut names: Vec<String> = list.iter().filter(missing).map(|p| t(p, "name").to_string()).collect();
     let clis: Vec<&Value> = list.iter().filter(|p| t(p, "kind") == "cli").filter(missing).collect();
     if talk && !clis.is_empty() {
-        println!("Bạn có tài khoản nào? Mỗi tài khoản là một nguồn AI cho đội; càng nhiều càng ít lo hết hạn mức.");
+        say!("Which accounts do you have? Each is a source of AI for the team; the more there are, the less a used-up quota matters.");
         for (i, p) in clis.iter().enumerate() {
             println!("  {}. {} — {}", i + 1, t(p, "title"), t(p, "about"));
         }
-        let a = ask("Nhập các số, cách nhau bằng dấu cách. Enter: tất cả. 0: không cài thêm.")?;
+        let a = ask(tr!("Enter the numbers, with spaces between. Enter: all. 0: install nothing more."))?;
         if !a.is_empty() {
             let picked: Vec<usize> = a.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
             let out: Vec<&str> = clis.iter().enumerate().filter(|(i, _)| !picked.contains(&(i + 1))).map(|(_, p)| t(p, "name")).collect();
@@ -602,7 +720,7 @@ fn setup(paths: &Paths, all: bool) -> Result<()> {
     if !names.is_empty() {
         c.act("setup.install", json!({"names":names}))?;
         if let Err(e) = follow(&c, &names) {
-            println!("\n{e:#}\nBạn có thể chạy lại `rolica setup` bất cứ lúc nào.");
+            say!("\n{0}\nYou can run `rolica setup` again at any time.", format!("{:#}", e));
         }
     }
     let s = c.act("setup.status", json!({}))?;
@@ -611,26 +729,26 @@ fn setup(paths: &Paths, all: bool) -> Result<()> {
         let new = names.iter().any(|n| n == t(p, "name"));
         if t(p, "state") == "login" || (!sure && new) {
             if !talk {
-                println!("Đăng nhập {}: rolica login {}", t(p, "title"), t(p, "name"));
-            } else if yes(&format!("\nĐăng nhập {} bây giờ?", t(p, "title")))?
+                say!("Sign in to {0}: rolica login {1}", t(p, "title"), t(p, "name"));
+            } else if yes(&tr!("\nSign in to {0} now?", t(p, "title")))?
                 && let Err(e) = login(paths, t(p, "name"))
             {
-                println!("{e:#}\nLàm lại sau bằng: rolica login {}", t(p, "name"));
+                say!("{0}\nTo do it later: rolica login {1}", format!("{:#}", e), t(p, "name"));
             }
         }
     }
     let s = c.act("setup.status", json!({}))?;
     if s["ready"] != json!(true) {
-        println!("\nChưa đủ để bắt đầu: cần Git và ít nhất một CLI đã đăng nhập.");
+        say!("\nNot enough to begin yet: Git and at least one signed-in CLI are needed.");
         return Ok(());
     }
     let ready = s["pieces"].as_array().into_iter().flatten().filter(|p| t(p, "kind") == "cli" && t(p, "state") == "ready");
     let names: Vec<&str> = ready.map(|p| t(p, "title")).collect();
-    println!("\nMọi thứ đã sẵn sàng.{}", if names.is_empty() { String::new() } else { format!(" Đội của bạn dùng: {}.", names.join(", ")) });
-    if talk && yes("Mở Rolica?")? {
+    say!("\nEverything is ready.{0}", if names.is_empty() { String::new() } else { tr!(" Your team uses: {0}.", names.join(", ")) });
+    if talk && yes(tr!("Open Rolica?"))? {
         return up(paths, false);
     }
-    println!("Mở giao diện: rolica\nTrò chuyện ở đây: rolica chat");
+    say!("Open the window: rolica\nTalk here: rolica chat");
     Ok(())
 }
 
@@ -651,10 +769,10 @@ fn talk(paths: &Paths, project: Option<String>) -> Result<()> {
         .into_iter()
         .flatten()
         .find(|p| p["id"] == project || p["name"] == project || p["path"].as_str() == path.as_deref())
-        .context("không có dự án này")?;
+        .context(tr!("there is no such project"))?;
     let id = t(p, "id").to_string();
-    println!(
-        "{} ({})\nBạn muốn làm gì? Viết rồi nhấn Enter. Gõ /thoat để ra; đội vẫn làm tiếp.\n",
+    say!(
+        "{0} ({1})\nWhat would you like to do? Write it and press Enter. Type /exit to leave; the team keeps working.\n",
         t(p, "name"),
         os::tilde(Path::new(t(p, "path")), &home)
     );
@@ -665,7 +783,7 @@ fn talk(paths: &Paths, project: Option<String>) -> Result<()> {
                 return;
             }
         }
-        let _ = tx.send("/thoat".into());
+        let _ = tx.send("/exit".into());
     });
     let mut seen: std::collections::HashSet<String> =
         c.act("chat.read", json!({"project":id,"count":200}))?.as_array().into_iter().flatten().map(|m| t(m, "id").to_string()).collect();
@@ -706,9 +824,9 @@ fn talk(paths: &Paths, project: Option<String>) -> Result<()> {
                 println!(
                     "\n{}",
                     if kind == "in_review" {
-                        "Gõ \"nhận\" để nhận kết quả, hoặc viết điều cần sửa."
+                        tr!("Type \"take\" to take the result, or write what should change.")
                     } else {
-                        "Gõ \"duyệt\" để bắt đầu, \"bỏ\" để thôi, hoặc viết góp ý."
+                        tr!("Type \"approve\" to start, \"drop\" to leave it, or write a comment.")
                     }
                 );
             }
@@ -720,12 +838,12 @@ fn talk(paths: &Paths, project: Option<String>) -> Result<()> {
         let r = match (&open, said.as_str()) {
             (_, "") => continue,
             (_, "/thoat" | "/exit" | "/quit") => return Ok(()),
-            (Some((k, i)), "duyệt" | "duyet" | "ok" | "có" | "co" | "đồng ý") if k == "awaiting_approval" => {
+            (Some((k, i)), w) if k == "awaiting_approval" && is(w, &[tr!("approve"), tr!("yes"), tr!("agree"), "ok"]) => {
                 c.act("mission.approve", json!({"id":i,"version":m.as_ref().map(|m| m["plan_version"].clone())}))
             }
-            (Some((k, i)), "bỏ" | "bo" | "không" | "khong") if k == "awaiting_approval" => c.act("mission.reject", json!({"id":i})),
+            (Some((k, i)), w) if k == "awaiting_approval" && is(w, &[tr!("drop"), tr!("no")]) => c.act("mission.reject", json!({"id":i})),
             (Some((k, i)), _) if k == "awaiting_approval" => c.act("mission.reject", json!({"id":i,"text":line})),
-            (Some((k, i)), "nhận" | "nhan" | "ok" | "có" | "co" | "đồng ý") if k == "in_review" => {
+            (Some((k, i)), w) if k == "in_review" && is(w, &[tr!("take"), tr!("yes"), tr!("agree"), "ok"]) => {
                 c.act("mission.accept", json!({"id":i,"version":m.as_ref().map(|m| m["review"].clone())}))
             }
             (Some((k, i)), _) if k == "in_review" => c.act("mission.changes", json!({"id":i,"text":line})),
@@ -750,18 +868,18 @@ pub fn running(paths: &Paths) -> bool {
 }
 pub fn stop(paths: &Paths) -> Result<()> {
     let Some(c) = Client::connect(paths) else {
-        println!("Rolica không chạy.");
+        say!("Rolica is not running.");
         return Ok(());
     };
     c.post("/api/shutdown", json!({}))?;
     for _ in 0..150 {
         if Client::connect(paths).is_none() {
-            println!("Đã dừng.");
+            say!("Stopped.");
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    bail!("Rolica chưa dừng hẳn, hãy thử lại")
+    bail!(tr!("Rolica has not stopped completely, please try again"))
 }
 
 pub fn up(paths: &Paths, no_open: bool) -> Result<()> {
@@ -773,26 +891,26 @@ pub fn up(paths: &Paths, no_open: bool) -> Result<()> {
         return Ok(());
     }
     match os::open_page(url) {
-        Ok(()) => println!("Rolica đang chạy tại {}", url.split("/login").next().unwrap_or(url)),
-        Err(_) => println!("Mở liên kết này trong trình duyệt:\n{url}"),
+        Ok(()) => say!("Rolica is running at {0}", url.split("/login").next().unwrap_or(url)),
+        Err(_) => say!("Open this link in a browser:\n{0}", url),
     }
     Ok(())
 }
 
 pub fn status(paths: &Paths) -> Result<()> {
     let Some(c) = Client::connect(paths) else {
-        println!("Rolica không chạy.");
+        say!("Rolica is not running.");
         return Ok(());
     };
     let s = c.state()?;
     let arr = |k: &str| s[k].as_array().cloned().unwrap_or_default();
-    println!("Rolica {} tại {}", t(&s, "version"), c.url);
+    say!("Rolica {0} at {1}", t(&s, "version"), c.url);
     for p in arr("project").iter().filter(|p| p["archived"] != json!(true)) {
         println!("\n{}  {}", t(p, "name"), t(p, "path"));
         for m in arr("mission").iter().filter(|m| m["project"] == p["id"] && !matches!(t(m, "status"), "merged" | "rejected" | "cancelled")) {
             let tasks: Vec<_> = arr("task").into_iter().filter(|t| t["mission"] == m["id"]).collect();
-            println!(
-                "  {} [{}] {}/{} việc xong",
+            say!(
+                "  {0} [{1}] {2}/{3} tasks done",
                 t(m, "title"),
                 word(t(m, "status")),
                 tasks.iter().filter(|x| t(x, "status") == "done").count(),
@@ -848,14 +966,19 @@ impl Client {
         let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
         let before = log.metadata()?.len() as usize;
         let mut c = std::process::Command::new(os::self_exe()?);
-        c.arg("serve").current_dir(&paths.home).env("PATH", os::login_path()).stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
+        c.arg("serve")
+            .current_dir(&paths.home)
+            .env("PATH", os::login_path(&paths.home))
+            .stdin(std::process::Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log);
         os::detach(&mut c);
         let mut child = c.spawn()?;
         // A busy hard disk can hold up the first write for half a minute, so give up late.
         for n in 0..1800 {
             std::thread::sleep(Duration::from_millis(100));
             if n == 150 {
-                eprintln!("Ổ đĩa đang chậm, Rolica vẫn đang khởi động…");
+                eprintln!("{}", local(tr!("The disk is slow, Rolica is still starting…")));
             }
             if let Some(c) = Self::connect(paths) {
                 return Ok(c);
@@ -867,7 +990,7 @@ impl Client {
         let text = std::fs::read(&log_path).unwrap_or_default();
         let text = String::from_utf8_lossy(text.get(before..).unwrap_or_default());
         let text = text.find("Error: ").map_or(&*text, |i| &text[i + 7..]).trim();
-        bail!("Rolica không khởi động được: {}", if text.is_empty() { "không rõ lý do" } else { text })
+        bail!(tr!("Rolica did not start: {0}", if text.is_empty() { tr!("the reason is not known") } else { text }))
     }
     pub fn act(&self, name: &str, args: Value) -> Result<Value> {
         self.post(&format!("/api/do/{name}"), args)
@@ -878,7 +1001,7 @@ impl Client {
             Self::agent(900).post(format!("{}{path}", self.url)).header("authorization", format!("Bearer {}", self.token)).send_json(&body)?;
         let v: Value = r.body_mut().with_config().limit(200 << 20).read_json()?;
         if !r.status().is_success() {
-            bail!("{}", v["error"].as_str().unwrap_or("lỗi không rõ"));
+            bail!("{}", v["error"].as_str().unwrap_or(tr!("unknown error")));
         }
         Ok(v)
     }
@@ -899,26 +1022,40 @@ impl Client {
 pub fn login(paths: &Paths, cli: &str) -> Result<()> {
     let e = Engine::new(Config::load(paths)?, paths.clone(), String::new(), String::new())?;
     let Some(h) = e.cfg.harness.get(cli).filter(|h| !h.login_args.is_empty()) else {
-        bail!("không có CLI tên {cli}; chọn: {}", e.cfg.harness.keys().cloned().collect::<Vec<_>>().join(", "));
+        bail!(tr!("there is no CLI called {0}; choose: {1}", cli, e.cfg.harness.keys().cloned().collect::<Vec<_>>().join(", ")));
     };
     if tokio::runtime::Runtime::new()?.block_on(e.version(&h.command)).is_none() {
         let how = if h.install.is_empty() {
             String::new()
         } else {
-            format!(" Cài bằng lệnh này rồi chạy lại `rolica login {cli}`:\n  {}", h.install)
+            tr!(" Install it with this command, then run `rolica login {0}` again:\n  {1}", cli, h.install)
         };
-        bail!("{cli} chưa được cài.{how}");
+        bail!(tr!("{0} is not installed.{1}", cli, how));
     }
-    println!("Chạy `{} {}`. Rolica không đọc hay lưu thông tin đăng nhập.\n", h.command, h.login_args.join(" "));
-    let mut c = e.confined(cli, &h.login_args)?.into_std();
-    let ok = c.status().with_context(|| format!("chạy {}", h.command))?.success();
+    say!("Running `{0} {1}`. Rolica never sees your password, and keeps the login itself encrypted.\n", h.command, h.login_args.join(" "));
+    if let Err(why) = e.logins.vault.check() {
+        eprintln!("{}", local(&format!("{why:#}")));
+        ensure!(
+            yes(tr!(
+                "Begin anew? Everything Rolica kept encrypted is lost then: sign in to the assistants again, and give the keys of your MCP servers again."
+            ))?,
+            tr!("nothing was changed")
+        );
+        e.logins.vault.start_over()?;
+    }
+    // The user finishes it, however long that takes, and what comes of it goes into the vault at the end.
+    let Confined { command, seat } = e.confined_as(cli, &h.login_args, true)?;
+    let ok = command.into_std().status().with_context(|| tr!("running {0}", h.command))?.success();
+    let kept = seat.is_some();
+    drop(seat);
+    ensure!(!ok || !kept || e.logins.has(cli) || cli == "opencode", tr!("{0} did not leave a login where Rolica looks for it", cli));
     if !ok {
-        bail!("{cli} chưa đăng nhập xong");
+        bail!(tr!("{0} is not signed in yet", cli));
     }
     if let Some(c) = Client::connect(paths) {
         c.act("cli.retry", json!({"name":cli}))?;
     }
-    println!("\nXong. Rolica dùng được {cli}.");
+    say!("\nDone. Rolica can use {0}.", cli);
     Ok(())
 }
 
@@ -926,6 +1063,8 @@ pub fn login(paths: &Paths, cli: &str) -> Result<()> {
 pub fn bridge(paths: &Paths) -> Result<()> {
     let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
     let mut client = Client::ensure(paths)?;
+    // This speaks to an agent.
+    lang::set(lang::ENGLISH);
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
@@ -955,4 +1094,19 @@ pub fn bridge(paths: &Paths) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn talking_needs_no_command() {
+        let line = |s: &[&str]| spoken(s.iter().map(|a| a.into()).collect()).join(" ".as_ref()).into_string().unwrap();
+        assert_eq!(line(&["rolica", "chat", "make", "a", "poster"]), "rolica chat send make a poster");
+        assert_eq!(line(&["rolica", "chat", "make a poster"]), "rolica chat send make a poster");
+        assert_eq!(line(&["rolica", "chat", "read", "--count", "3"]), "rolica chat read --count 3");
+        assert_eq!(line(&["rolica", "chat", "sned"]), "rolica chat sned");
+        assert_eq!(line(&["rolica", "chat", "--help"]), "rolica chat --help");
+    }
 }

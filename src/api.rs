@@ -3,7 +3,7 @@ use crate::{
     actions::{self, page_of, work_of},
     engine::{Engine, Scope},
     hooks::Use,
-    mcp,
+    lang, mcp,
     model::*,
 };
 use axum::{
@@ -44,12 +44,17 @@ impl<E: Into<anyhow::Error>> From<E> for Fail {
 }
 impl IntoResponse for Fail {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"error":self.1}))).into_response()
+        (self.0, Json(json!({"error":lang::local(&self.1)}))).into_response()
     }
 }
 type R = Result<Json<Value>, Fail>;
 fn done() -> R {
     Ok(Json(json!({"ok":true})))
+}
+/// An answer for the page or the terminal, with its texts in the user's language.
+fn shown(mut v: Value) -> R {
+    lang::show_all(&mut v, &lang::current());
+    Ok(Json(v))
 }
 
 pub fn router(e: Arc<Engine>) -> Router {
@@ -68,6 +73,7 @@ pub fn router(e: Arc<Engine>) -> Router {
         .route("/oauth/callback", get(signed_in))
         .route("/view/{token}/{*path}", get(view))
         .route("/login", get(login))
+        .route("/words", get(words))
         .route("/api/health", get(|| async { Json(json!({"app":"rolica","version":env!("CARGO_PKG_VERSION")})) }))
         .fallback(ui)
         .layer(middleware::from_fn_with_state(e.clone(), local_only))
@@ -131,7 +137,7 @@ fn has_session(e: &Engine, h: &HeaderMap) -> bool {
 async fn user_only(State(e): State<Arc<Engine>>, req: Request, next: Next) -> Response {
     let ok = has_session(&e, req.headers()) || e.scope(bearer(req.headers())) == Some(Scope::User);
     if !ok {
-        return Fail(StatusCode::UNAUTHORIZED, "Mở Rolica bằng lệnh `rolica` để đăng nhập vào cửa sổ này.".into()).into_response();
+        return Fail(StatusCode::UNAUTHORIZED, tr!("Open Rolica with the command `rolica` to sign in to this window.").into()).into_response();
     }
     next.run(req).await
 }
@@ -148,10 +154,18 @@ async fn ticket(State(e): S) -> R {
 async fn login(State(e): S, Query(q): Query<HashMap<String, String>>) -> Response {
     let ok = q.get("ticket").and_then(|t| e.tickets.lock().unwrap().remove(t)).is_some_and(|at| at.elapsed() < Duration::from_secs(120));
     if !ok {
-        return (StatusCode::UNAUTHORIZED, "Liên kết đã hết hạn. Chạy lại lệnh `rolica`.").into_response();
+        return (StatusCode::UNAUTHORIZED, lang::local(tr!("This link has expired. Run `rolica` again."))).into_response();
     }
     let cookie = format!("{COOKIE}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000", session_value(&e));
     ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
+}
+
+/// The page's texts and how it looks. It asks before anybody has signed in, and nothing here is private.
+async fn words(State(e): S, Query(q): Query<HashMap<String, String>>) -> Response {
+    let code = q.get("of").filter(|c| lang::known(c)).unwrap_or(&e.cfg.language).clone();
+    let none = lang::Words::new();
+    let words = lang::catalog(&code).unwrap_or(&none);
+    Json(json!({"code":code,"words":words,"all":lang::LANGUAGES,"text_size":e.cfg.text_size,"font":e.cfg.font})).into_response()
 }
 
 async fn ui(req: Request) -> Response {
@@ -188,13 +202,13 @@ async fn state(State(e): S) -> R {
     }
     let (tasks, work) = work_of(&e, &missions)?;
     runs.extend(work);
-    Ok(Json(json!({
+    shown(json!({
         "version":env!("CARGO_PKG_VERSION"),"sandboxed":e.strength.writes,"strength":e.strength,"blocked":e.may_run().is_err(),"os":crate::os::NAME,"max_agents":e.cfg.max_agents,"now":now(),
         "project":projects,"mission":missions,"older":older,"task":tasks,
         "run":runs,"message":messages,"question":e.db.list::<Question>("", "")?,"proposal":e.db.list::<Proposal>("", "")?,
-        "harness":e.db.list::<HarnessState>("", "")?,"tokens":e.used_tokens()?,"roles":roles,"role_errors":role_errors,
-        "note":notes,"home":e.paths.home,"new_home":e.home_folder(),
-    })))
+        "harness":e.db.list::<HarnessState>("", "")?,"tokens":e.used_tokens()?,"roles":roles.iter().map(|r| e.role_for_user(r)).collect::<Vec<_>>(),"role_errors":role_errors,
+        "note":notes,"languages":lang::LANGUAGES,"home":e.paths.home,"new_home":e.home_folder(),
+    }))
 }
 
 async fn shutdown(State(e): S) -> R {
@@ -207,7 +221,7 @@ async fn shutdown(State(e): S) -> R {
 
 /// Everything the window can do goes through here; see `actions`.
 async fn act(State(e): S, Path(name): Path<String>, Json(b): Json<Value>) -> R {
-    Ok(Json(actions::run(&e, &name, &b).await?))
+    shown(actions::run(&e, &name, &b).await?)
 }
 
 /// A result file as it is, so that the page can show pictures, documents and web pages. The address
@@ -247,7 +261,10 @@ async fn view(State(e): S, Path((token, path)): Path<(String, String)>, Query(q)
 async fn gate(State(e): S, Path(name): Path<String>, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let Some(kit) = e.kit(bearer(&h)) else { return StatusCode::UNAUTHORIZED.into_response() };
     match e.gate(&kit, &name, b).await {
-        Some(v) => Json(v).into_response(),
+        Some(mut v) => {
+            lang::show_all(&mut v, lang::ENGLISH);
+            Json(v).into_response()
+        }
         None => StatusCode::ACCEPTED.into_response(),
     }
 }
@@ -275,9 +292,9 @@ async fn claude_hook(State(e): S, Path(event): Path<String>, h: HeaderMap, Json(
     if event == "PreToolUse" {
         if served {
         } else if let Some(why) = e.may_use_tool(&kit, &u).await {
-            let _ = e.db.log(&kit.run, "notice", &format!("đã chặn: {}: {why}", u.plain(&kit.cwd)), Value::Null);
+            let _ = e.db.log(&kit.run, "notice", &tr!("refused: {0}: {1}", u.plain(&kit.cwd), why), Value::Null);
             out["permissionDecision"] = json!("deny");
-            out["permissionDecisionReason"] = json!(why);
+            out["permissionDecisionReason"] = json!(lang::english(&why));
         } else if let Some(call) = b["tool_use_id"].as_str().filter(|_| asks_again.is_some()) {
             kit.judged.lock().unwrap().insert(call.into());
         }
@@ -290,7 +307,7 @@ async fn claude_hook(State(e): S, Path(event): Path<String>, h: HeaderMap, Json(
         let mut more = e.was_used(&kit, &u, ok, &text).await;
         more.extend(e.news_for(&kit.task));
         if !more.is_empty() {
-            out["additionalContext"] = json!(more.join("\n\n"));
+            out["additionalContext"] = json!(lang::english(&more.join("\n\n")));
         }
     }
     Json(json!({"hookSpecificOutput":out})).into_response()
@@ -306,10 +323,10 @@ async fn signed_in(State(e): S, Query(q): Query<HashMap<String, String>>) -> Res
     };
     e.db.publish(json!({"type":"roles"}));
     let text = match r {
-        Ok(name) => format!("Đã đăng nhập {name}. Bạn có thể đóng trang này và quay lại Rolica."),
-        Err(er) => format!("Chưa đăng nhập được: {er:#}"),
+        Ok(name) => tr!("Signed in to {0}. You can close this page and go back to Rolica.", name),
+        Err(er) => tr!("Not signed in: {0}", format!("{:#}", er)),
     };
-    let safe = text.replace('&', "&amp;").replace('<', "&lt;");
+    let safe = lang::local(&text).replace('&', "&amp;").replace('<', "&lt;");
     axum::response::Html(format!("<!doctype html><meta charset=utf-8><title>Rolica</title><body style=\"font:20px system-ui;display:grid;place-items:center;height:90vh;text-align:center\"><p>{safe}</p>")).into_response()
 }
 
@@ -339,6 +356,17 @@ impl Drop for Eyes {
     }
 }
 
+/// An event with its texts in the user's language. Most hold none.
+fn in_words(event: String) -> String {
+    if !event.contains("\\u0002") {
+        return event;
+    }
+    serde_json::from_str(&event).map_or(event, |mut v| {
+        lang::show_all(&mut v, &lang::current());
+        v.to_string()
+    })
+}
+
 async fn pump(e: Arc<Engine>, mut s: ws::WebSocket, mut rx: tokio::sync::broadcast::Receiver<String>) {
     use tokio::sync::broadcast::error::RecvError;
     let mut eyes = Eyes(e, false);
@@ -347,7 +375,7 @@ async fn pump(e: Arc<Engine>, mut s: ws::WebSocket, mut rx: tokio::sync::broadca
         tokio::select! {
             m = rx.recv() => {
                 let text = match m {
-                    Ok(t) => t,
+                    Ok(t) => in_words(t),
                     // A slow window missed something; it reloads the full state.
                     Err(RecvError::Lagged(_)) => json!({"type":"resync"}).to_string(),
                     Err(RecvError::Closed) => return,
@@ -371,7 +399,10 @@ async fn mcp_post(State(e): S, h: HeaderMap, Json(b): Json<Value>) -> Response {
     };
     let cwd = h.get("x-rolica-cwd").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     match mcp::handle(&e, &scope, &cwd, b).await {
-        Some(v) => Json(v).into_response(),
+        Some(mut v) => {
+            lang::show_all(&mut v, lang::ENGLISH);
+            Json(v).into_response()
+        }
         None => StatusCode::ACCEPTED.into_response(),
     }
 }

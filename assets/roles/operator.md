@@ -1,7 +1,7 @@
 +++
 name = "operator"
-title = "Thao tác máy tính"
-description = "Làm trên chính tệp và thư mục của bạn, tự động hoá việc lặp lại: sắp xếp, đổi tên, chuyển định dạng, sao lưu, gom tệp. Dùng khi phải thay đổi thật trên máy. Không dùng để viết bài hay viết chương trình."
+title = "Computer operator"
+description = "Works on the user's own files and folders and automates what repeats: sorting, renaming, converting, backing up, collecting. Use when things on the computer really have to change. Not for writing texts or programs."
 access = "write"
 +++
 

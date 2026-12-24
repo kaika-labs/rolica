@@ -6,6 +6,7 @@ pub mod codex;
 
 use crate::{
     config::{Access, Protocol},
+    lang,
     model::{QuotaWindow, Time, Usage, now},
     os::{self, TAG},
     sandbox::{self, Policy},
@@ -45,6 +46,9 @@ pub struct Spec {
     pub hooks: Vec<(String, String)>,
     pub resume: Option<String>,
     pub policy: Policy,
+    /// The login that Rolica keeps for the CLI, for as long as it runs.
+    #[allow(dead_code)]
+    pub seat: Option<crate::logins::Seat>,
     pub run_dir: PathBuf,
     pub idle: Duration,
     pub total: Duration,
@@ -108,7 +112,10 @@ pub enum End {
 /// Called after each turn with the agent's last text; returns a follow-up prompt or None to finish.
 pub type NextTurn = Box<dyn FnMut(&str) -> Option<String> + Send>;
 
-pub async fn run(spec: Spec, events: mpsc::UnboundedSender<Event>, mut ctl: mpsc::UnboundedReceiver<Ctl>, next: NextTurn) -> End {
+pub async fn run(mut spec: Spec, events: mpsc::UnboundedSender<Event>, mut ctl: mpsc::UnboundedReceiver<Ctl>, mut next: NextTurn) -> End {
+    // Agents work in English, whatever the page speaks.
+    spec.prompt = lang::english(&spec.prompt).into();
+    let next: NextTurn = Box::new(move |said| next(said).map(|t| lang::english(&t).into()));
     let total = spec.total;
     let protocol = spec.protocol;
     let turn = if protocol == Protocol::Acp { start_turn(&spec.program).await } else { None };
@@ -243,7 +250,7 @@ impl Proc {
             tokio::select! {
                 biased;
                 c = ctl.recv() => match c {
-                    Some(Ctl::Say(s)) => return Ok(In::Say(s)),
+                    Some(Ctl::Say(s)) => return Ok(In::Say(lang::english(&s).into())),
                     // A dropped controller means the engine is gone: stop as well.
                     Some(Ctl::Stop) | None => return Ok(In::Stop),
                 },

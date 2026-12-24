@@ -1,5 +1,7 @@
 <script>
   import Icon from './Icon.svelte'
+  import Tongue from './Tongue.svelte'
+  import { tr } from './lang.svelte.js'
   import { harness, size } from './lib.js'
   import { act, get, store } from './store.svelte.js'
 
@@ -43,25 +45,26 @@
   const share = (g) => (g.stage === 'done' ? 100 : g.stage === 'install' ? 96 : g.total ? (92 * g.done) / g.total : 4)
   const say = (p) => {
     const g = p.progress
-    if (!g) return p.state === 'missing' ? 'Chưa cài' : 'Đã có'
-    if (g.stage === 'wait') return 'Đang chờ đến lượt'
-    if (g.stage === 'download') return g.total ? `${size(g.done)} trong ${size(g.total)}` : 'Đang tải'
-    return { install: 'Đang cài', done: 'Xong', failed: g.error }[g.stage]
+    if (!g) return p.state === 'missing' ? tr`Not installed` : tr`Installed`
+    if (g.stage === 'wait') return tr`Waiting for its turn`
+    if (g.stage === 'download') return g.total ? `${size(g.done)} / ${size(g.total)}` : tr`Fetching`
+    return { install: tr`Installing`, done: tr`Done`, failed: g.error }[g.stage]
   }
   let at = $derived(broken ? 2 : step)
-  const STEPS = ['Chọn trợ lý', 'Cài đặt', 'Đăng nhập']
+  const STEPS = [tr`Choose assistants`, tr`Install`, tr`Sign in`]
 </script>
 
 <div class="setup"><div class="in">
+  <div class="tongue"><Tongue /></div>
   <header>
     <img src="/icon.svg" alt="" width="56" height="56" />
-    <h1>{step === 1 ? 'Chào mừng bạn đến với Rolica' : step === 2 ? 'Rolica đang chuẩn bị máy cho bạn' : broken ? 'Chưa cài xong' : store.setup.ready && !door ? 'Đội của bạn đã sẵn sàng' : 'Bước cuối: đăng nhập'}</h1>
+    <h1>{step === 1 ? tr`Welcome to Rolica` : step === 2 ? tr`Rolica is getting your computer ready` : broken ? tr`Not finished yet` : store.setup.ready && !door ? tr`Your team is ready` : tr`Last step: sign in`}</h1>
     <p>
-      {step === 1 ? 'Rolica là một đội trợ lý AI làm việc cho bạn. Đội dùng tài khoản AI mà bạn đã có. Bạn có những tài khoản nào dưới đây?'
-      : step === 2 ? 'Mọi thứ được tải thẳng từ nhà phát hành và kiểm tra trước khi dùng. Bạn có thể để cửa sổ này mở và làm việc khác.'
-      : broken ? 'Có thứ chưa tải về được. Những gì đã cài xong vẫn được giữ lại.'
-      : store.setup.ready && !door ? 'Bạn chỉ cần nói việc cần làm. Lúc nào cũng thêm được trợ lý khác trong trang Tài khoản AI.'
-      : 'Bấm Đăng nhập, một cửa sổ nhỏ sẽ mở ra và dẫn bạn tới trang của nhà cung cấp. Rolica không nhìn thấy mật khẩu của bạn.'}
+      {step === 1 ? tr`Rolica is a team of AI assistants that works for you. It uses AI accounts you already have. Which of these do you have?`
+      : step === 2 ? tr`Everything comes straight from its publisher and is checked before use. You can leave this window open and do something else.`
+      : broken ? tr`Something could not be fetched. What is already installed is kept.`
+      : store.setup.ready && !door ? tr`Just say what needs doing. You can always add more assistants on the page AI accounts.`
+      : tr`Press Sign in, and a small window opens and takes you to the provider's page. Rolica never sees your password.`}
     </p>
     <ol>{#each STEPS as s, i}<li class:on={at === i + 1} class:past={at > i + 1}><b>{#if at > i + 1}<Icon name="check" size={14} />{:else}{i + 1}{/if}</b>{s}</li>{/each}</ol>
   </header>
@@ -73,19 +76,19 @@
         {@const on = picked.includes(p.name)}
         <button class="card pick" class:on aria-pressed={on} onclick={() => toggle(p.name)}>
           <span class="mark" style:--c={h.color}>{h.mark}</span>
-          <span class="grow"><b>{h.name}</b><small>{p.name === 'opencode' ? 'Chưa có tài khoản nào? Thử miễn phí với cái này' : p.about}</small>
-            {#if store.harness[p.name]?.max_access === 'read'}<small>Chỉ đọc và kiểm tra, nên cần thêm một trợ lý khác để tạo tệp</small>{/if}
+          <span class="grow"><b>{h.name}</b><small>{p.name === 'opencode' ? tr`No account yet? Try this one for free` : p.about}</small>
+            {#if store.harness[p.name]?.max_access === 'read'}<small>{tr`Only reads and checks, so another assistant is needed to create files`}</small>{/if}
           </span>
           <i>{#if on}<Icon name="check" size={16} />{/if}</i>
         </button>
       {/each}
     </div>
-    <footer><button class="btn quiet" onclick={onlater}>Để sau</button><button class="btn main big" disabled={!picked.length} onclick={install}>{todo.length ? 'Cài tất cả giúp tôi' : 'Tiếp tục'}</button></footer>
+    <footer><button class="btn quiet" onclick={onlater}>{tr`Later`}</button><button class="btn main big" disabled={!picked.length} onclick={install}>{todo.length ? tr`Install everything for me` : tr`Continue`}</button></footer>
   {:else if step === 2}
     <div class="card list">
       {#each wanted as p (p.name)}
         <div class="bar" class:bad={p.progress?.stage === 'failed'}>
-          <span class="grow"><b>{p.title}</b><small>từ {p.from}</small></span>
+          <span class="grow"><b>{p.title}</b><small>{tr`from ${p.from}`}</small></span>
           <span class="num">{say(p)}</span>
           <i><u class:live={working(p)} style:width="{p.progress ? share(p.progress) : p.state === 'missing' ? 0 : 100}%"></u></i>
         </div>
@@ -94,8 +97,8 @@
   {:else}
     {#if failed.length}
       <div class="card list">
-        {#each causes as [why, all] (why)}<p class="err"><Icon name="warn" size={18} /><span><b>Chưa cài được {all.map((p) => p.title).join(', ')}.</b> {why}</span></p>{/each}
-        {#if !broken}<button class="btn" onclick={install}><Icon name="refresh" size={17} />Thử lại</button>{/if}
+        {#each causes as [why, all] (why)}<p class="err"><Icon name="warn" size={18} /><span><b>{tr`${all.map((p) => p.title).join(', ')} could not be installed.`}</b> {why}</span></p>{/each}
+        {#if !broken}<button class="btn" onclick={install}><Icon name="refresh" size={17} />{tr`Try again`}</button>{/if}
       </div>
     {/if}
     <div class="grid" class:one={mine.filter((p) => p.state !== 'missing').length === 1}>
@@ -104,17 +107,17 @@
         <div class="card pick">
           <span class="mark" style:--c={h.color}>{h.mark}</span>
           <span class="grow"><b>{h.name}</b>
-            <small>{p.state === 'ready' ? (p.sure || p.name === 'opencode' ? 'Sẵn sàng' : 'Đã cài') : p.state === 'checking' ? 'Đang kiểm tra có đúng bản chính chủ không' : p.state === 'blocked' ? p.detail : opened[p.name] ? 'Làm theo cửa sổ vừa mở, rồi quay lại đây' : `Dùng ${h.account}`}</small></span>
+            <small>{p.state === 'ready' ? (p.sure || p.name === 'opencode' ? tr`Ready` : tr`Installed`) : p.state === 'checking' ? tr`Checking whether it is genuine` : p.state === 'blocked' ? p.detail : opened[p.name] ? tr`Follow the window that has just opened, then come back here` : tr`Use ${h.account}`}</small></span>
           {#if p.state === 'ready'}<span class="ok"><Icon name="check" size={22} /></span>
-          {:else if p.state === 'login'}<button class="btn {opened[p.name] ? '' : 'main'}" onclick={() => login(p)}>{opened[p.name] ? 'Mở lại' : 'Đăng nhập'}</button>{/if}
+          {:else if p.state === 'login'}<button class="btn {opened[p.name] ? '' : 'main'}" onclick={() => login(p)}>{opened[p.name] ? tr`Open again` : tr`Sign in`}</button>{/if}
         </div>
       {/each}
     </div>
     <footer>
-      <button class="btn quiet" onclick={() => (started = false)}>Quay lại</button>
-      {#if broken}<button class="btn main big" onclick={install}><Icon name="refresh" size={18} />Thử lại</button>
-      {:else if store.setup.ready}<button class="btn main big" onclick={onlater}>Bắt đầu dùng Rolica</button>
-      {:else}<button class="btn big" onclick={check}><Icon name="refresh" size={18} />Tôi đã đăng nhập xong</button>{/if}
+      <button class="btn quiet" onclick={() => (started = false)}>{tr`Back`}</button>
+      {#if broken}<button class="btn main big" onclick={install}><Icon name="refresh" size={18} />{tr`Try again`}</button>
+      {:else if store.setup.ready}<button class="btn main big" onclick={onlater}>{tr`Start using Rolica`}</button>
+      {:else}<button class="btn big" onclick={check}><Icon name="refresh" size={18} />{tr`I have signed in`}</button>{/if}
     </footer>
   {/if}
 </div></div>
@@ -122,6 +125,7 @@
 <style>
   .setup { height: 100%; overflow-y: auto; }
   .in { max-width: 50rem; margin: 0 auto; min-height: 100%; padding: 3rem 1.5rem; display: grid; align-content: center; gap: 1.8rem; }
+  .tongue { justify-self: end; }
   header { display: grid; justify-items: center; text-align: center; gap: 0.8rem; }
   h1 { font-size: clamp(1.6rem, 3vw, 2.2rem); font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; }
   header p { max-width: 38rem; color: var(--soft); font-size: 1.05rem; }
@@ -157,5 +161,5 @@
   @keyframes shine { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
   .err { display: flex; gap: 0.7rem; color: var(--bad); padding: 0.7rem 0; overflow-wrap: anywhere; }
   .list .btn { justify-self: start; margin-bottom: 0.7rem; }
-  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  @container (max-width: 45rem) { .grid { grid-template-columns: 1fr; } }
 </style>

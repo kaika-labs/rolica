@@ -9,4 +9,5 @@ import './app.css'
 import { look } from './look.svelte.js'
 
 look.apply()
-mount(App, { target: document.getElementById('app') })
+// Without Rolica the page still says so, in English.
+look.load().catch(() => {}).then(() => mount(App, { target: document.getElementById('app') }))

@@ -1,4 +1,6 @@
 //! Rolica: one leader, many agents, any project.
+#[macro_use]
+mod lang;
 mod actions;
 mod api;
 mod checks;
@@ -9,6 +11,7 @@ mod db;
 mod engine;
 mod fake;
 mod fetch;
+mod fonts;
 mod gate;
 mod git;
 mod harness;
@@ -17,6 +20,7 @@ mod integrate;
 mod launch;
 mod leader;
 mod learn;
+mod logins;
 mod mcp;
 mod mission;
 mod model;
@@ -28,12 +32,15 @@ mod prompts;
 mod roles;
 mod sandbox;
 mod setup;
+mod shells;
 mod store;
 mod team;
 mod terminal;
+mod translate;
+mod vault;
 
 use anyhow::{Context, Result, bail};
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{FromArgMatches, Parser, Subcommand};
 use config::{Config, Paths};
 use serde_json::json;
 use std::{io::IsTerminal, path::PathBuf};
@@ -42,8 +49,8 @@ use std::{io::IsTerminal, path::PathBuf};
 #[command(
     name = "rolica",
     version,
-    about = "Đội AI làm việc trên máy của bạn",
-    after_help = "Mở giao diện: rolica\nCài mọi thứ cần thiết: rolica setup\nTrò chuyện ngay ở đây: rolica chat"
+    about = tr!("A team of AI agents working on your computer"),
+    after_help = tr!("Open the window: rolica\nInstall everything you need: rolica setup\nTalk right here: rolica chat")
 )]
 struct Cli {
     #[command(subcommand)]
@@ -52,27 +59,34 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Khởi động nền (nếu chưa chạy) và mở cửa sổ theo dõi
+    #[command(about = tr!("Start in the background, if it is not running, and open the window"))]
     Up {
-        /// Chỉ in liên kết đăng nhập, không mở trình duyệt
-        #[arg(long)]
+        #[arg(long, help = tr!("Only print the sign-in link, open no browser"))]
         no_open: bool,
     },
-    /// Đưa Rolica vào máy: lệnh `rolica` và biểu tượng trong danh sách ứng dụng
+    #[command(about = tr!("Put Rolica on this computer: the command `rolica` and an icon in the list of apps"))]
     Install,
-    /// Chạy máy chủ ở cửa sổ này
+    #[command(about = tr!("Run the server in this window"))]
     Serve,
-    /// Dừng máy chủ nền
+    #[command(about = tr!("Stop the server in the background"))]
     Stop,
-    /// Tình trạng máy chủ, nhiệm vụ và CLI
+    #[command(about = tr!("State of the server, the missions and the CLIs"))]
     Status,
-    /// Kiểm tra máy: Git, giới hạn an toàn, các CLI
+    #[command(about = tr!("Check this computer: Git, safety limits, CLIs, roles, store"))]
     Doctor,
-    /// Lấy lại dữ liệu từ bản sao lưu gần nhất (tệp hiện tại được giữ lại)
+    #[command(about = tr!("Bring the data back from the latest backup; the present file is kept"))]
     Restore,
-    /// Đăng nhập một CLI bằng lệnh gốc của nó, trong cùng môi trường mà agent chạy
-    Login { cli: String },
-    /// Cầu nối MCP để Claude Code của bạn làm leader
+    #[command(about = tr!("Sign in to a CLI with its own command, where its agents will find the login"))]
+    Login {
+        #[arg(help = tr!("Name of the CLI"))]
+        cli: String,
+    },
+    #[command(about = tr!("Print the completions for a shell: bash, zsh, fish, nushell, powershell or elvish"))]
+    Completions {
+        #[arg(help = tr!("Name of the shell"))]
+        shell: String,
+    },
+    #[command(about = tr!("MCP bridge, so that your own Claude Code can lead"))]
     Mcp,
     #[command(name = "__sandbox", hide = true)]
     Sandbox {
@@ -90,7 +104,18 @@ enum Cmd {
     Fake { script: PathBuf },
 }
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
+    let Err(e) = start() else { return std::process::ExitCode::SUCCESS };
+    if std::env::args().nth(1).as_deref() == Some("serve") {
+        // Its reader, `Client::ensure`, says it in the user's language.
+        eprintln!("Error: {e:#}");
+    } else {
+        eprintln!("{}", lang::local(&tr!("Error: {0}", format!("{e:#}"))));
+    }
+    std::process::ExitCode::FAILURE
+}
+
+fn start() -> Result<()> {
     // `rolica … | head` closes the pipe when it has seen enough. That is no crash.
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
@@ -99,7 +124,18 @@ fn main() -> Result<()> {
         }
         report(p)
     }));
-    let all = terminal::commands(Cli::command()).get_matches();
+    lang::set(&config::language());
+    if std::env::args().nth(1).as_deref() != Some("serve") {
+        lang::for_console();
+    }
+    let all = match terminal::whole_command().try_get_matches_from(terminal::spoken(std::env::args_os().collect())) {
+        Ok(m) => m,
+        Err(e) if !e.use_stderr() || e.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => e.exit(),
+        Err(e) => {
+            eprintln!("{}\n{}", terminal::wrong(&e), lang::local(tr!("To see what is possible, add --help.")));
+            std::process::exit(2);
+        }
+    };
     if let Some((noun, m)) = all.subcommand()
         && let Some(call) = terminal::Call::of(noun, m)
     {
@@ -120,7 +156,7 @@ fn main() -> Result<()> {
     }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("ROLICA_LOG").unwrap_or_else(|_| "rolica=info".into()))
-        .with_writer(std::io::stderr)
+        .with_writer(|| lang::Plain(std::io::stderr()))
         .with_ansi(std::io::stderr().is_terminal())
         .init();
     let paths = Paths::resolve()?;
@@ -128,14 +164,14 @@ fn main() -> Result<()> {
         Cmd::Up { no_open } => terminal::up(&paths, no_open).inspect_err(|e| {
             // Started from the application menu there is no terminal to show this in.
             if !std::io::stderr().is_terminal() {
-                os::notify("Rolica", &format!("{e:#}"));
+                os::notify("Rolica", &lang::local(&format!("{e:#}")));
             }
         }),
         Cmd::Serve => {
             os::few_heaps();
             serve(paths.clone()).map_err(|e| match db::is_damage(&e) {
-                true if paths.backup().exists() => e.context("tệp dữ liệu bị hỏng; chạy `rolica restore` để dùng bản sao lưu gần nhất"),
-                true => e.context(format!("tệp dữ liệu bị hỏng và chưa có bản sao lưu; đổi tên {} để bắt đầu lại từ đầu", paths.db().display())),
+                true if paths.backup().exists() => e.context(tr!("the data file is damaged; run `rolica restore` to use the latest backup")),
+                true => e.context(tr!("the data file is damaged and there is no backup yet; rename {0} to start afresh", paths.db().display())),
                 false => e,
             })
         }
@@ -145,10 +181,10 @@ fn main() -> Result<()> {
                 terminal::stop(&paths)?;
             }
             let to = setup::install_self(&paths)?;
-            println!("Đã đưa Rolica vào {}", to.display());
+            say!("Rolica is now in {0}", to.display());
             if os::which("rolica", &std::env::var("PATH").unwrap_or_default()).is_none() {
-                println!(
-                    "Mở Rolica từ danh sách ứng dụng. Để gõ được lệnh `rolica`, hãy mở lại cửa sổ dòng lệnh hoặc thêm {} vào PATH.",
+                say!(
+                    "Open Rolica from your list of apps. To use the command `rolica`, open a new terminal window or add {0} to PATH.",
                     to.parent().unwrap_or(&to).display()
                 );
             }
@@ -159,6 +195,7 @@ fn main() -> Result<()> {
         Cmd::Status => terminal::status(&paths),
         Cmd::Doctor => terminal::doctor(&paths),
         Cmd::Login { cli } => terminal::login(&paths, &cli),
+        Cmd::Completions { shell } => Ok(std::io::Write::write_all(&mut std::io::stdout(), &shells::completions(&shell)?)?),
         Cmd::Mcp => terminal::bridge(&paths),
         Cmd::Sandbox { .. } | Cmd::Probe { .. } | Cmd::Hook { .. } | Cmd::Fake { .. } | Cmd::FakeServer => unreachable!(),
     }
@@ -167,12 +204,12 @@ fn main() -> Result<()> {
 fn restore(paths: &Paths) -> Result<()> {
     let lock = std::fs::File::create(paths.data.join("lock"))?;
     if lock.try_lock().is_err() {
-        bail!("Rolica đang chạy; hãy chạy `rolica stop` trước");
+        bail!(tr!("Rolica is running; run `rolica stop` first"));
     }
     let from = paths.backup();
-    let made = from.metadata().and_then(|m| m.modified()).context("chưa có bản sao lưu nào")?;
-    db::check(&from).context("bản sao lưu cũng bị hỏng")?;
-    let aside = format!("rolica.db.cu-{}", std::time::UNIX_EPOCH.elapsed()?.as_secs());
+    let made = from.metadata().and_then(|m| m.modified()).context(tr!("there is no backup yet"))?;
+    db::check(&from).context(tr!("the backup is damaged too"))?;
+    let aside = format!("rolica.db.old-{}", std::time::UNIX_EPOCH.elapsed()?.as_secs());
     for end in ["", "-wal", "-shm"] {
         let old = paths.data.join(format!("rolica.db{end}"));
         if old.exists() {
@@ -181,8 +218,8 @@ fn restore(paths: &Paths) -> Result<()> {
     }
     std::fs::copy(&from, paths.db())?;
     let minutes = made.elapsed().unwrap_or_default().as_secs() / 60;
-    let age = if minutes < 120 { format!("{minutes} phút") } else { format!("{} giờ", minutes / 60) };
-    println!("Đã lấy lại dữ liệu sao lưu cách đây {age}. Tệp trước đó được giữ ở {}.", paths.data.join(aside).display());
+    let age = if minutes < 120 { tr!("{0} {0:minute|minutes}", minutes) } else { tr!("{0} {0:hour|hours}", minutes / 60) };
+    say!("The data is back as it was {0} ago. The file from before is kept in {1}.", age, paths.data.join(aside).display());
     Ok(())
 }
 
@@ -195,14 +232,15 @@ async fn knows(name: &str) -> bool {
 #[tokio::main]
 async fn serve(paths: Paths) -> Result<()> {
     let cfg = Config::load(&paths)?;
+    lang::set(&cfg.language);
     // The bound port is the lock: a second server cannot start on the same data.
     let lock = std::fs::File::create(paths.data.join("lock"))?;
     if lock.try_lock().is_err() {
-        bail!("Rolica đang chạy rồi");
+        bail!(tr!("Rolica is running already"));
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port))
         .await
-        .with_context(|| format!("cổng {} đang bận; đổi `port` trong config.toml", cfg.port))?;
+        .with_context(|| tr!("port {0} is taken; change `port` in config.toml", cfg.port))?;
     let port = listener.local_addr()?.port();
     let url = format!("http://127.0.0.1:{port}");
     let mut second = None;

@@ -2,6 +2,7 @@
   import { untrack } from 'svelte'
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
+  import { tr } from './lang.svelte.js'
   import { END, ENDH, H, W, along, layout } from './layout.js'
   import { TASK, missionState, plain, span } from './lib.js'
   import { look } from './look.svelte.js'
@@ -50,10 +51,11 @@
     if (!box.w) return { x: 0, y: 0, k: 1 }
     const pad = 28
     const h = Math.max(200, box.h - inset)
-    const w = store.view.task ? Math.max(300, box.w - Math.min(640, box.w)) : box.w
+    const w = store.view.task ? Math.max(300, box.w - Math.min(6.4 * look.size, box.w)) : box.w
     // While agents work their cards must be readable; a finished graph is better seen whole.
     const least = store.view.task || tasks.some((t) => ['running', 'integrating', 'blocked'].includes(t.status)) ? 0.72 : 0.5
-    const k = Math.min(1.08, Math.max(least, Math.min((w - 2 * pad) / graph.width, (h - 2 * pad) / graph.height)))
+    const large = look.size / 100
+    const k = Math.min(1.08 * large, Math.max(least * large, Math.min((w - 2 * pad) / graph.width, (h - 2 * pad) / graph.height)))
     const place = (size, view, f) => (size * k + 2 * pad <= view ? (view - size * k) / 2 : Math.min(pad, Math.max(view - size * k - pad, view / 2 - f * k)))
     return { k, x: place(graph.width, w, focus[0]), y: place(graph.height, h, focus[1]) }
   })
@@ -191,13 +193,13 @@
   }
   const run = (t) => store.runs(t.id).at(-1)
   function line(t, r) {
-    if (t.status === 'running') return r?.activity || 'bắt đầu'
+    if (t.status === 'running') return r?.activity || tr`start`
     if (t.waiting) return t.waiting
-    if (t.status === 'integrating') return 'ghép vào kết quả chung'
-    if (t.status === 'done') return plain(t.report?.summary) || 'Xong'
-    if (t.feedback.length) return 'làm lại theo góp ý'
+    if (t.status === 'integrating') return tr`merged into the common result`
+    if (t.status === 'done') return plain(t.report?.summary_local || t.report?.summary) || tr`Done`
+    if (t.feedback.length) return tr`done again after comments`
     const left = t.depends_on.filter((k) => !settled(tasks.find((x) => x.key === k)))
-    return mission.approved_version && left.length ? `chờ ${left.length} việc khác` : plain(t.brief)
+    return mission.approved_version && left.length ? tr`waits for ${left.length} other {0:task|tasks}` : plain(t.about || t.brief)
   }
   /** What a member has just said to another, shown for a moment over its card. */
   let says = $derived.by(() => {
@@ -220,7 +222,7 @@
 
     <div class="end" class:busy={leading} style:transform="translate({graph.start.x}px,{graph.start.y}px)">
       <Avatar role="leader" size={34} busy={!!leading} />
-      <span class="cut"><b>Trưởng nhóm</b><small class="cut">{leading ? leading.activity || 'đang nghĩ' : 'điều phối'}</small></span>
+      <span class="cut"><b>{tr`Leader`}</b><small class="cut">{leading ? leading.activity || tr`is thinking` : tr`coordinates`}</small></span>
     </div>
 
     {#each tasks as t (t.id)}
@@ -236,8 +238,8 @@
               <span class="title">{t.title}</span>
               <span class="line cut">{line(t, r)}</span>
               <span class="foot num">
-                <b style:color={TASK[t.status].color}>{t.gate && t.report?.verdict === 'pass' && t.status === 'done' ? 'Đạt' : TASK[t.status].text}</b>
-                {#if t.rounds}<span title="Số lần phải làm lại">lần {t.rounds + 1}</span>{/if}
+                <b style:color={TASK[t.status].color}>{t.gate && t.report?.verdict === 'pass' && t.status === 'done' ? tr`Passed` : TASK[t.status].text}</b>
+                {#if t.rounds}<span title={tr`Times it had to be done again`}>{tr`round ${t.rounds + 1}`}</span>{/if}
                 <span class="role cut">{store.role(t.role)?.title ?? t.role}</span>
                 {#if r}<span>{span((r.ended ? new Date(r.ended) : store.now) - new Date(r.started))}</span>{/if}
               </span>
@@ -250,12 +252,12 @@
 
     <button class="end" class:on={ms.yours && mission.status === 'in_review'} disabled={!mission.review} style:transform="translate({graph.end.x}px,{graph.end.y}px)" onclick={() => (store.view.review = mission.id)}>
       <span class="ico" style:color={ms.color}><Icon name={mission.status === 'merged' ? 'check' : 'you'} size={22} /></span>
-      <span class="cut"><b>{mission.status === 'merged' ? 'Đã nhận' : 'Bạn xem'}</b><small class="cut">kết quả</small></span>
+      <span class="cut"><b>{mission.status === 'merged' ? tr`Taken` : tr`You look`}</b><small class="cut">{tr`at the result`}</small></span>
     </button>
   </div>
   <canvas bind:this={canvas}></canvas>
   {#if user}
-    <button class="btn small refit" onclick={() => (user = null)}><Icon name="fit" size={16} />Vừa khung</button>
+    <button class="btn small refit" onclick={() => (user = null)}><Icon name="fit" size={16} />{tr`Fit to window`}</button>
   {/if}
 </div>
 

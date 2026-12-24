@@ -1,7 +1,7 @@
 +++
 name = "writer"
-title = "Người viết"
-description = "Viết và biên tập nội dung cho người đọc: bài báo, thư, báo cáo, kế hoạch, bài giảng, bài đăng, kịch bản, truyện. Dùng khi kết quả là thứ để đọc. Không dùng cho tài liệu phần mềm, đó là việc của Viết hướng dẫn."
+title = "Writer"
+description = "Writes and edits texts for readers: articles, letters, reports, plans, lessons, posts, scripts, stories. Use when the result is something to read. Not for software documentation; that is the documentation writer's work."
 access = "write"
 +++
 

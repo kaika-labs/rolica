@@ -56,7 +56,9 @@ pub fn exec(policy_file: &Path, cmd: &[String]) -> Result<()> {
 
 /// Whether `strength` found that this machine cannot hold agents back.
 static WEAK: AtomicBool = AtomicBool::new(false);
-pub const REFUSED: &str = "máy này không giữ được đội trong thư mục làm việc, nên Rolica chưa cho đội chạy. Nếu bạn vẫn muốn dùng, hãy bật “Cho đội làm việc cả khi máy không giới hạn được” trong Cài đặt, hoặc gõ: rolica settings set allow_unsandboxed true";
+pub const REFUSED: &str = tr!(
+    "this computer cannot keep the team inside its work folder, so Rolica does not let the team run yet. If you want to use it anyway, switch on “Let the team work even if this computer cannot confine it” in the settings, or type: rolica settings set allow_unsandboxed true"
+);
 
 /// Wrap a command so that it starts inside `policy`.
 pub fn command(policy: &Policy, policy_file: &Path, program: &str) -> Result<tokio::process::Command> {
@@ -112,8 +114,8 @@ pub fn probe(dir: &Path) {
 /// The same for people.
 pub fn describe(s: Strength) -> &'static str {
     match (s.writes, s.reads) {
-        (true, true) => "agent chỉ sửa được bản sao của mình và không đọc được mật khẩu, khoá riêng",
-        (true, false) => "agent chỉ sửa được bản sao của mình; việc đọc tệp riêng chỉ được chặn bởi quy tắc của từng CLI",
-        _ => "máy này không giữ được agent trong thư mục làm việc; đội chỉ chạy khi bạn đồng ý trong Cài đặt",
+        (true, true) => tr!("agents can only change their own copy and cannot read passwords or private keys"),
+        (true, false) => tr!("agents can only change their own copy; private files are only kept from them by the rules of each CLI"),
+        _ => tr!("this computer cannot keep agents inside their work folder; the team only runs if you agree in the settings"),
     }
 }

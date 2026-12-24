@@ -1,10 +1,11 @@
 <script>
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
-  import Md from './Md.svelte'
+  import Said from './Said.svelte'
   import Modal from './Modal.svelte'
   import Role from './Role.svelte'
   import Sure from './Sure.svelte'
+  import { tr } from './lang.svelte.js'
   import { ACCESS, count, harness, span } from './lib.js'
   import { act, get, store } from './store.svelte.js'
 
@@ -29,15 +30,15 @@
   }
   async function ask(e) {
     e.preventDefault()
-    const text = `Hãy tạo một vai trò mới cho đội: ${wish.trim()}. Chọn quyền, kỹ năng và kết nối phù hợp, rồi cho tôi biết vai trò đó làm được gì.`
+    const text = tr`Please create a new role for the team: ${wish.trim()}. Choose fitting rights, skills and connections, then tell me what the role can do.`
     if (await act('chat.send', { project: 'desk', text })) {
       wish = ''
       store.openProject('desk', '')
     }
   }
-  const rate = (s) => (s?.judged ? `${Math.round((100 * s.first_pass) / s.judged)}% đạt ngay lần đầu` : '')
+  const rate = (s) => (s?.judged ? tr`${Math.round((100 * s.first_pass) / s.judged)}% right the first time` : '')
   async function revert(r) {
-    if (await act('role.revert', { name: r.name, version: r.version })) store.toast(`Đã quay lại bản ${r.version}.`, false)
+    if (await act('role.revert', { name: r.name, version: r.version })) store.toast(tr`Back to version ${r.version}.`, false)
     picked = ''
   }
   async function remove() {
@@ -46,25 +47,25 @@
 </script>
 
 <div class="page"><div>
-  <h1>Đội ngũ</h1>
-  <p>Mỗi vai trò là một người có chuyên môn riêng. Trưởng nhóm chọn người cho từng việc, tạo người mới khi cần và giúp họ làm tốt hơn sau mỗi lần.</p>
+  <h1>{tr`Team`}</h1>
+  <p>{tr`Each role is somebody with a skill of their own. The leader picks people for each task, creates new ones when needed and helps them get better each time.`}</p>
   <form class="card wish" onsubmit={ask}>
     <Avatar role="leader" size={44} />
-    <input class="field" bind:value={wish} placeholder="Bạn cần thêm người làm gì? Ví dụ: người soạn giáo án tiểu học" aria-label="Người bạn cần" />
-    <button class="btn main" disabled={!wish.trim()}>Nhờ tạo</button>
-    <button type="button" class="btn" onclick={() => (editing = {})}>Tự viết</button>
+    <input class="field" bind:value={wish} placeholder={tr`Who else do you need? For example: somebody who plans lessons for primary school`} aria-label={tr`The person you need`} />
+    <button class="btn main" disabled={!wish.trim()}>{tr`Have it made`}</button>
+    <button type="button" class="btn" onclick={() => (editing = {})}>{tr`Write it yourself`}</button>
   </form>
   {#each errors as e}<p class="bad"><Icon name="warn" size={18} />{e}</p>{/each}
 
-  {#each [['Người do đội bạn tạo hoặc sửa', mine], ['Người có sẵn', given]] as [title, list]}
+  {#each [[tr`People your team made or changed`, mine], [tr`People who come with Rolica`, given]] as [title, list]}
     {#if list.length}
       <h2>{title}</h2>
       <div class="grid">
         {#each list as r (r.name)}
           <button class="card one" onclick={() => open(r)}>
             <Avatar role={r.name} size={46} />
-            <span class="grow"><b>{r.title}</b><small>{stats[r.name]?.done ? `${stats[r.name].done} việc${rate(stats[r.name]) ? `, ${rate(stats[r.name])}` : ''}` : r.gate ? 'Người kiểm tra' : ACCESS[r.access][0]}</small></span>
-            {#if r.version > 1}<small class="ver">bản {r.version}</small>{/if}
+            <span class="grow"><b>{r.title}</b><small>{stats[r.name]?.done ? tr`${stats[r.name].done} {0:task|tasks}${rate(stats[r.name]) ? `, ${rate(stats[r.name])}` : ''}` : r.gate ? tr`Checker` : ACCESS[r.access][0]}</small></span>
+            {#if r.version > 1}<small class="ver">{tr`version ${r.version}`}</small>{/if}
           </button>
         {/each}
       </div>
@@ -76,25 +77,25 @@
   {@const s = stats[role.name]}
   <Modal title={role.title} onclose={() => (picked = '')} width="46rem">
     <p class="soft">{role.description}</p>
-    {#if role.why}<p class="why"><Icon name="skill" size={18} />{role.version > 1 ? (role.by === 'leader' ? 'Trưởng nhóm sửa lần gần nhất' : 'Lần sửa gần nhất') : 'Lý do có vai trò này'}: {role.why}</p>{/if}
+    {#if role.why}<p class="why"><Icon name="skill" size={18} />{role.version > 1 ? (role.by === 'leader' ? tr`Last changed by the leader` : tr`Last change`) : tr`Why this role exists`}: {role.why}</p>{/if}
     <dl>
-      <dt>Quyền</dt><dd>{ACCESS[role.access][1]}{role.gate ? '. Có quyền yêu cầu làm lại' : ''}</dd>
-      <dt>Dùng AI</dt><dd>{role.harnesses.map((h) => harness(h).name).join(', rồi ') || 'Tự chọn theo lượt còn lại'}{Object.keys(role.models).length ? ` (${Object.entries(role.models).map(([k, v]) => `${harness(k).name}: ${v}`).join(', ')})` : ''}</dd>
-      {#if role.skills.length}<dt>Kỹ năng</dt><dd>{role.skills.join(', ')}</dd>{/if}
-      {#if role.mcps.length}<dt>Kết nối</dt><dd>{role.mcps.join(', ')}</dd>{/if}
-      {#if role.plugins.length}<dt>Gói mở rộng</dt><dd>{role.plugins.join(', ')}</dd>{/if}
-      {#if role.tools.length}<dt>Chỉ được dùng</dt><dd><code>{role.tools.join(', ')}</code></dd>{/if}
-      {#if role.deny.length}<dt>Không được dùng</dt><dd><code>{role.deny.join(', ')}</code></dd>{/if}
-      {#if role.paths.length}<dt>Chỉ sửa trong</dt><dd><code>{role.paths.join(', ')}</code></dd>{/if}
-      {#if s?.tasks}<dt>Đã làm</dt><dd>{s.done}/{s.tasks} việc{rate(s) ? `, ${rate(s)}` : ''}, {span(s.seconds * 1000)}{s.tokens ? `, ${count(s.tokens)} token` : ''}</dd>{/if}
+      <dt>{tr`Rights`}</dt><dd>{ACCESS[role.access][1]}{role.gate ? tr`. May ask for work to be done again` : ''}</dd>
+      <dt>{tr`Uses the AI`}</dt><dd>{role.harnesses.map((h) => harness(h).name).join(tr`, then `) || tr`Chosen by the turns that are left`}{Object.keys(role.models).length ? ` (${Object.entries(role.models).map(([k, v]) => `${harness(k).name}: ${v}`).join(', ')})` : ''}</dd>
+      {#if role.skills.length}<dt>{tr`Skills`}</dt><dd>{role.skills.join(', ')}</dd>{/if}
+      {#if role.mcps.length}<dt>{tr`Connections`}</dt><dd>{role.mcps.join(', ')}</dd>{/if}
+      {#if role.plugins.length}<dt>{tr`Extensions`}</dt><dd>{role.plugins.join(', ')}</dd>{/if}
+      {#if role.tools.length}<dt>{tr`May only use`}</dt><dd><code>{role.tools.join(', ')}</code></dd>{/if}
+      {#if role.deny.length}<dt>{tr`May not use`}</dt><dd><code>{role.deny.join(', ')}</code></dd>{/if}
+      {#if role.paths.length}<dt>{tr`May only change`}</dt><dd><code>{role.paths.join(', ')}</code></dd>{/if}
+      {#if s?.tasks}<dt>{tr`Work done`}</dt><dd>{tr`${s.done}/${s.tasks} tasks${rate(s) ? `, ${rate(s)}` : ''}, ${span(s.seconds * 1000)}${s.tokens ? `, ${count(s.tokens)} token` : ''}`}</dd>{/if}
     </dl>
-    <details><summary>Bản mô tả công việc đầy đủ</summary><Md text={role.body} /></details>
+    <details><summary>{tr`Full job description`}</summary><Said text={role.body} /></details>
     {#if past?.length}
-      <details><summary>{past.length} bản trước</summary>
-        {#each past as r (r.version)}<div class="row past"><span class="grow">Bản {r.version}{r.by === 'leader' ? ', do trưởng nhóm viết' : ''}{r.why ? `: ${r.why}` : ''}</span><button class="btn small" onclick={() => revert(r)}><Icon name="undo" size={16} />Dùng lại</button></div>{/each}
+      <details><summary>{tr`${past.length} earlier {0:version|versions}`}</summary>
+        {#each past as r (r.version)}<div class="row past"><span class="grow">{tr`Version ${r.version}${r.by === 'leader' ? tr`, written by the leader` : ''}${r.why ? `: ${r.why}` : ''}`}</span><button class="btn small" onclick={() => revert(r)}><Icon name="undo" size={16} />{tr`Use again`}</button></div>{/each}
       </details>
     {/if}
-    <div class="row wrap"><button class="btn main" onclick={() => ((editing = role), (picked = ''))}><Icon name="edit" size={17} />Sửa</button>{#if role.status !== 'builtin'}<Sure onsure={remove} ask="Bấm lần nữa để xoá"><Icon name="trash" size={17} />Xoá</Sure>{/if}</div>
+    <div class="row wrap"><button class="btn main" onclick={() => ((editing = role), (picked = ''))}><Icon name="edit" size={17} />{tr`Edit`}</button>{#if role.status !== 'builtin'}<Sure onsure={remove} ask={tr`Press again to delete`}><Icon name="trash" size={17} />{tr`Delete`}</Sure>{/if}</div>
   </Modal>
 {/if}
 {#if editing}<Role role={editing} onclose={() => (editing = null)} />{/if}
@@ -115,5 +116,5 @@
   summary { padding: 0.4rem 0; cursor: pointer; font-weight: 500; }
   details[open] summary { margin-bottom: 0.7rem; }
   .past { padding: 0.4rem 0; border-top: 1px solid var(--line); font-size: 0.94rem; }
-  @media (max-width: 720px) { .wish { flex-wrap: wrap; } dl { grid-template-columns: 1fr; gap: 0.1rem; } dd { margin-bottom: 0.6rem; } }
+  @container (max-width: 45rem) { .wish { flex-wrap: wrap; } dl { grid-template-columns: 1fr; gap: 0.1rem; } dd { margin-bottom: 0.6rem; } }
 </style>

@@ -1,4 +1,7 @@
+import { lang, tr } from './lang.svelte.js'
 import { missionState, open } from './lib.js'
+import { look } from './look.svelte.js'
+import { said } from './said.svelte.js'
 
 const KINDS = ['project', 'mission', 'task', 'run', 'message', 'question', 'proposal', 'harness', 'note']
 
@@ -63,10 +66,12 @@ class Store {
       return false
     }
     const s = await r.json()
+    if (!lang.all.length) await look.load().catch(() => {})
     this.#skew = new Date(s.now) - Date.now()
     for (const k of KINDS) this[k] = { ...this.#past[k], ...byId(s[k]) }
     this.older = s.older
-    this.roles = s.roles
+    // Roles are written in English; people see them in their own language.
+    this.roles = s.roles.map((r) => ({ ...r, ...r.shown }))
     this.meta = s
     this.live = {}
     if (!this.project[this.view.project] || this.project[this.view.project].archived) {
@@ -83,6 +88,15 @@ class Store {
       }, () => {})
     this.ready = true
     return true
+  }
+
+  async #settings() {
+    this.settings = (await get('settings.show')).settings
+    const had = lang.code
+    await look.load()
+    if (had === lang.code) return
+    said.forget()
+    await this.#sync()
   }
 
   async look() {
@@ -133,7 +147,7 @@ class Store {
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data)
       if (m.type === 'resync' || m.type === 'roles') return this.#sync().then((ok) => ok || ws.close())
-      if (m.type === 'settings') return get('settings.show').then((r) => (this.settings = r.settings), () => {})
+      if (m.type === 'settings') return this.#settings().catch(() => {})
       if (m.type === 'setup') {
         if (this.setup) this.setup = { ...this.setup, pieces: this.setup.pieces.map((p) => (p.name === m.name ? { ...p, progress: m.progress } : p)) }
         if (['done', 'failed'].includes(m.progress.stage)) this.look()
@@ -197,9 +211,9 @@ class Store {
     if (kind === 'mission') {
       if (!old && e.project === this.view.project && this.view.page === 'work' && !this.view.review) this.view.mission = e.id
       if (old && old.status !== e.status && ['awaiting_approval', 'in_review'].includes(e.status)) this.#ring(missionState(e).text, e.title)
-      if (!old && e.status === 'awaiting_approval') this.#ring('Kế hoạch mới chờ duyệt', e.title)
+      if (!old && e.status === 'awaiting_approval') this.#ring(tr`A new plan waits for approval`, e.title)
     }
-    if (kind === 'question' && !old) this.#ring('Trưởng nhóm hỏi bạn', e.question)
+    if (kind === 'question' && !old) this.#ring(tr`The leader asks you`, e.question)
   }
   #ring(title, body) {
     if (document.hidden && window.Notification?.permission === 'granted') {
@@ -297,7 +311,7 @@ const byId = (list) => Object.fromEntries((list ?? []).map((e) => [e.id ?? e.nam
 /** Do one of Rolica's actions; `rolica <noun> <verb>` in a terminal does the same. */
 export async function get(action, args = {}) {
   const r = await fetch(`/api/do/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) })
-  const v = await r.json().catch(() => ({ error: 'Rolica không trả lời' }))
+  const v = await r.json().catch(() => ({ error: tr`Rolica does not answer` }))
   if (!r.ok) throw new Error(v.error)
   return v
 }

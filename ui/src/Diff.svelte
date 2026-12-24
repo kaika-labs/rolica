@@ -1,4 +1,5 @@
 <script>
+  import { tr } from './lang.svelte.js'
   let { file, comments = null, onadd = null, onremove = null } = $props()
   let open = $state('')
   let text = $state('')
@@ -25,9 +26,9 @@
 </script>
 
 {#if file.binary}
-  <p class="dim pad">Tệp này không phải dạng chữ nên không so sánh từng dòng được.</p>
+  <p class="dim pad">{tr`This file is not text, so its lines cannot be compared.`}</p>
 {:else if !file.hunks.length}
-  <p class="dim pad">Không có thay đổi nội dung.</p>
+  <p class="dim pad">{tr`The content has not changed.`}</p>
 {:else}
   <div class="diff" class:can={onadd}>
     {#each hunks as h, i}
@@ -36,22 +37,22 @@
         {@const id = `${i}:${j}`}
         <div class="l" class:add={l.t === '+'} class:del={l.t === '-'}>
           {#if onadd}
-            <button class="n" onclick={() => (open = open === id ? '' : id)} aria-label="Góp ý dòng {lineOf(l)}">{lineOf(l)}</button>
+            <button class="n" onclick={() => (open = open === id ? '' : id)} aria-label={tr`Comment on line ${lineOf(l)}`}>{lineOf(l)}</button>
           {:else}<span class="n">{lineOf(l)}</span>{/if}
           <span class="m">{l.t}</span><code>{l.s.length > MAX ? `${l.s.slice(0, MAX)}…` : l.s}</code>
         </div>
         {#each (comments ?? []).filter((c) => c.file === file.path && c.line === lineOf(l) && c.side === (l.t === '-' ? 'old' : 'new')) as c}
-          <div class="c"><span>{c.text}</span><button class="btn quiet" onclick={() => onremove(c)}>Xoá</button></div>
+          <div class="c"><span>{c.text}</span><button class="btn quiet" onclick={() => onremove(c)}>{tr`Delete`}</button></div>
         {/each}
         {#if open === id}
           <form class="c" onsubmit={(e) => { e.preventDefault(); add(l) }}>
-            <input class="field" bind:value={text} {@attach focus} placeholder="Góp ý cho dòng này" onkeydown={(e) => e.key === 'Escape' && (e.stopPropagation(), (open = ''))} />
-            <button class="btn">Thêm</button>
+            <input class="field" bind:value={text} {@attach focus} placeholder={tr`Comment on this line`} onkeydown={(e) => e.key === 'Escape' && (e.stopPropagation(), (open = ''))} />
+            <button class="btn">{tr`Add`}</button>
           </form>
         {/if}
       {/each}
     {/each}
-    {#if total > limit}<button class="btn quiet" onclick={() => (limit += 5000)}>Hiện thêm {total - limit} dòng</button>{/if}
+    {#if total > limit}<button class="btn quiet" onclick={() => (limit += 5000)}>{tr`Show ${total - limit} more {0:line|lines}`}</button>{/if}
   </div>
 {/if}
 

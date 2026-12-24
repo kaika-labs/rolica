@@ -57,7 +57,7 @@ fn safe(url: &str) -> Result<&str> {
     let host = url.split('/').nth(2).unwrap_or("").split(':').next().unwrap_or("");
     ensure!(
         url.starts_with("https://") || url.starts_with("http://") && ["127.0.0.1", "localhost"].contains(&host),
-        "địa chỉ đăng nhập không an toàn: {url}"
+        tr!("the sign-in address is not safe: {0}", url)
     );
     Ok(url)
 }
@@ -83,8 +83,8 @@ pub fn forget(store: &Store, name: &str) -> Result<()> {
 
 /// Start a sign-in. Returns the page the user has to open.
 pub fn begin(store: &Store, name: &str, base: &str) -> Result<String> {
-    let def = store.mcps()?.remove(name).with_context(|| format!("không có MCP server {name}"))?;
-    ensure!(!def.url.is_empty(), "{name} chạy trên máy này nên không cần đăng nhập");
+    let def = store.mcps()?.remove(name).with_context(|| tr!("there is no MCP server {0}", name))?;
+    ensure!(!def.url.is_empty(), tr!("{0} runs on this computer, so it needs no sign-in", name));
     let (origin, path) = split(safe(&def.url)?);
     let r = agent()
         .post(&def.url)
@@ -107,8 +107,7 @@ pub fn begin(store: &Store, name: &str, base: &str) -> Result<String> {
     .iter()
     .find_map(|u| get(u))
     .unwrap_or_else(|| json!({"authorization_endpoint":format!("{io}/authorize"),"token_endpoint":format!("{io}/token"),"registration_endpoint":format!("{io}/register")}));
-    let url =
-        |k: &str| -> Result<String> { Ok(safe(server[k].as_str().with_context(|| format!("dịch vụ không cho biết {k}"))?)?.to_string()) };
+    let url = |k: &str| -> Result<String> { Ok(safe(server[k].as_str().with_context(|| tr!("the service does not tell its {0}", k))?)?.to_string()) };
     let back = format!("{base}/oauth/callback");
     let own = store.values(name);
     let scope = part("scope")
@@ -117,14 +116,17 @@ pub fn begin(store: &Store, name: &str, base: &str) -> Result<String> {
         Some(id) => (id.clone(), own.get("oauth_client_secret").cloned().unwrap_or_default()),
         None => {
             let to = url("registration_endpoint")
-                .context("dịch vụ này không nhận đăng ký tự động; hãy tạo ứng dụng OAuth ở đó và nhập oauth_client_id")?;
+                .context(tr!("this service takes no automatic registration; create an OAuth app there and enter oauth_client_id"))?;
             let mut r = agent().post(&to).send_json(json!({
                 "client_name":"Rolica","redirect_uris":[back],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],
                 "token_endpoint_auth_method":"none","scope":scope
             }))?;
             let v: Value = r.body_mut().read_json().unwrap_or_default();
-            ensure!(r.status().is_success(), "dịch vụ không nhận đăng ký: {}", v["error_description"].as_str().unwrap_or(r.status().as_str()));
-            (v["client_id"].as_str().context("dịch vụ không trả về client_id")?.into(), v["client_secret"].as_str().unwrap_or("").into())
+            ensure!(
+                r.status().is_success(),
+                tr!("the service refused the registration: {0}", v["error_description"].as_str().unwrap_or(r.status().as_str()))
+            );
+            (v["client_id"].as_str().context(tr!("the service returned no client_id"))?.into(), v["client_secret"].as_str().unwrap_or("").into())
         }
     };
     let (verifier, state) = (random_token(), random_token());
@@ -160,7 +162,7 @@ fn ask(login: &mut Login, fields: &[(&str, &str)]) -> Result<()> {
     let v: Value = r.body_mut().read_json().unwrap_or_default();
     login.access = v["access_token"]
         .as_str()
-        .with_context(|| format!("dịch vụ từ chối: {}", v["error_description"].as_str().or(v["error"].as_str()).unwrap_or(r.status().as_str())))?
+        .with_context(|| tr!("the service refused: {0}", v["error_description"].as_str().or(v["error"].as_str()).unwrap_or(r.status().as_str())))?
         .into();
     if let Some(t) = v["refresh_token"].as_str() {
         login.refresh = t.into();
@@ -175,7 +177,7 @@ fn keep(store: &Store, name: &str, l: &Login) -> Result<()> {
 
 /// The service sent the user back. Returns the server's name.
 pub fn finish(store: &Store, state: &str, code: &str) -> Result<String> {
-    let mut p = PENDING.lock().unwrap().remove(state).context("lần đăng nhập này đã hết hạn, hãy bắt đầu lại")?;
+    let mut p = PENDING.lock().unwrap().remove(state).context(tr!("this sign-in has expired, please begin again"))?;
     ask(&mut p.login, &[("grant_type", "authorization_code"), ("code", code), ("redirect_uri", &p.back), ("code_verifier", &p.verifier)])?;
     keep(store, &p.name, &p.login)?;
     Ok(p.name)
@@ -191,7 +193,7 @@ pub fn token(store: &Store, name: &str, renew: bool) -> Result<Option<String>> {
     if (old || renew) && !l.refresh.is_empty() {
         let refresh = l.refresh.clone();
         ask(&mut l, &[("grant_type", "refresh_token"), ("refresh_token", &refresh)])
-            .context("phiên đăng nhập của MCP server đã hết, hãy đăng nhập lại")?;
+            .context(tr!("the sign-in of the MCP server has ended, please sign in again"))?;
         keep(store, name, &l)?;
     }
     Ok(Some(l.access))

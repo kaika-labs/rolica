@@ -426,7 +426,7 @@ impl Engine {
                 Some("this tool is not available to your role".into())
             };
             if let Some(no) = no {
-                let _ = self.db.log(&kit.run, "notice", &format!("đã chặn {name} · {tool}: {no}"), Value::Null);
+                let _ = self.db.log(&kit.run, "notice", &tr!("refused {0} · {1}: {2}", name, tool, no), Value::Null);
                 return Some(
                     json!({"jsonrpc":"2.0","id":id,"result":{"isError":true,"content":[{"type":"text","text":format!("Not allowed: {no}")}]}}),
                 );
@@ -459,7 +459,7 @@ impl Engine {
 
     /// Start a server once, outside any run, and list its tools: for the user, before a role gets it.
     pub async fn try_server(self: &Arc<Self>, name: &str) -> Result<Vec<Value>> {
-        let def = self.roles.store.mcps()?.remove(name).with_context(|| format!("không có MCP server {name}"))?;
+        let def = self.roles.store.mcps()?.remove(name).with_context(|| tr!("there is no MCP server {0}", name))?;
         let id = crate::model::new_id("try");
         let dir = self.paths.runs().join(&id);
         let (tmp, cwd) = (dir.join("tmp"), dir.join("work"));
@@ -497,7 +497,8 @@ impl Engine {
             let r = s.ask(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})).await?;
             Ok(r["result"]["tools"].as_array().cloned().unwrap_or_default())
         };
-        let r = tokio::time::timeout(Duration::from_secs(180), work).await.unwrap_or_else(|_| bail!("server không trả lời sau 3 phút"));
+        let r =
+            tokio::time::timeout(Duration::from_secs(180), work).await.unwrap_or_else(|_| bail!(tr!("the server did not answer within 3 minutes")));
         drop(kit);
         crate::db::blocking(|| {
             os::kill_tagged(&id);

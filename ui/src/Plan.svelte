@@ -1,6 +1,7 @@
 <script>
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
+  import { tr } from './lang.svelte.js'
   import { act, store } from './store.svelte.js'
 
   /** The plan as the user decides on it: who does what, and what the team would be allowed to do. */
@@ -15,11 +16,11 @@
     const g = mission.grants
     const out = []
     const places = g.projects.filter((p) => p !== mission.project).map((p) => store.project[p]?.name).filter(Boolean)
-    if (places.length) out.push(['folder', `Làm cả trong ${places.join(', ')}`])
-    for (const r of g.reach) out.push([r.write ? 'edit' : 'eye', r.write ? `Thay đổi trực tiếp trong ${r.path}` : `Đọc ${r.path}`, r.write])
-    if (g.mcps.length) out.push(['link', `Dùng kết nối ${g.mcps.join(', ')}`])
-    if (g.plugins.length) out.push(['box', `Dùng gói ${g.plugins.join(', ')}`])
-    if (g.unchecked) out.push(['eye', 'Giao kết quả mà không có người soát lại', true])
+    if (places.length) out.push(['folder', tr`Works in ${places.join(', ')} as well`])
+    for (const r of g.reach) out.push([r.write ? 'edit' : 'eye', r.write ? tr`Changes things directly in ${r.path}` : tr`Reads ${r.path}`, r.write])
+    if (g.mcps.length) out.push(['link', tr`Uses the connection ${g.mcps.join(', ')}`])
+    if (g.plugins.length) out.push(['box', tr`Uses the extension ${g.plugins.join(', ')}`])
+    if (g.unchecked) out.push(['eye', tr`Hands over the result without anybody checking it`, true])
     return out
   })
   async function decide(action, args) {
@@ -30,9 +31,9 @@
 </script>
 
 <article class="card" class:open class:brief>
-  <button class="head" disabled={!mission} onclick={() => store.openMission(mission.id)}><small>{brief ? 'Kế hoạch này được không?' : open ? 'Kế hoạch chờ bạn duyệt' : `Kế hoạch${version > 1 ? `, bản ${version}` : ''}`}</small><b>{brief ? tasks.length > 1 ? `${tasks.length} việc, làm theo thứ tự trong sơ đồ` : 'Một việc' : title}</b></button>
-  {#if !mission}<p class="dim">Kế hoạch này không còn nữa.</p>
-  {:else if !now}<p class="dim">Đã có bản mới hơn.</p>
+  <button class="head" disabled={!mission} onclick={() => store.openMission(mission.id)}><small>{brief ? tr`Is this plan all right?` : open ? tr`A plan waits for your approval` : tr`Plan${version > 1 ? tr`, version ${version}` : ''}`}</small><b>{brief ? tasks.length > 1 ? tr`${tasks.length} {0:task|tasks}, in the order of the diagram` : tr`One task` : title}</b></button>
+  {#if !mission}<p class="dim">{tr`This plan is gone.`}</p>
+  {:else if !now}<p class="dim">{tr`There is a newer version.`}</p>
   {:else if open}
     {#if !brief}<ol>
       {#each tasks as t (t.id)}
@@ -41,13 +42,13 @@
         </button></li>
       {/each}
     </ol>{/if}
-    {#if allowed.length}<div class="allow"><b>Khi bạn đồng ý, đội được phép:</b>{#each allowed as [icon, text, big]}<p class:big><Icon name={icon} size={17} />{text}</p>{/each}</div>{/if}
+    {#if allowed.length}<div class="allow"><b>{tr`When you agree, the team may:`}</b>{#each allowed as [icon, text, big]}<p class:big><Icon name={icon} size={17} />{text}</p>{/each}</div>{/if}
     <div class="acts">
-      <button class="btn main" disabled={busy} onclick={() => decide('mission.approve')}><Icon name="check" size={18} />Đồng ý, bắt đầu</button>
-      <button class="btn" onclick={() => (store.view.revise = `${mission.id}:${mission.plan_version}`)}>Muốn đổi</button>
-      <button class="btn quiet" disabled={busy} onclick={() => decide('mission.reject', { text: '' })}>Bỏ</button>
+      <button class="btn main" disabled={busy} onclick={() => decide('mission.approve')}><Icon name="check" size={18} />{tr`Agree, start`}</button>
+      <button class="btn" onclick={() => (store.view.revise = `${mission.id}:${mission.plan_version}`)}>{tr`Change it`}</button>
+      <button class="btn quiet" disabled={busy} onclick={() => decide('mission.reject', { text: '' })}>{tr`Drop`}</button>
     </div>
-  {:else}<p class="dim">{tasks.length} việc · {mission.status === 'rejected' ? 'bạn đã bỏ' : 'bạn đã đồng ý'}</p>{/if}
+  {:else}<p class="dim">{tr`${tasks.length} {0:task|tasks} · ${mission.status === 'rejected' ? tr`you dropped it` : tr`you agreed`}`}</p>{/if}
 </article>
 
 <style>

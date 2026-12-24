@@ -161,6 +161,16 @@ impl Default for HarnessConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Of the page, the terminal and everything the leader tells the user. See `lang`.
+    pub language: String,
+    /// Size of all text on the page, in percent.
+    pub text_size: u16,
+    /// Of the page: one of its own (`standard`, `system`, `serif`, `mono`) or the name of an installed one.
+    pub font: String,
+    /// Show the agents' English texts in the user's language without being asked.
+    pub auto_translate: bool,
+    /// Who translates: a CLI, or a CLI and a model as in `agy:gemini-3-flash`. Empty picks a small model by itself.
+    pub translator: String,
     pub port: u16,
     /// Folder for new projects and for work without a project, relative to home or absolute.
     pub home_folder: String,
@@ -177,6 +187,8 @@ pub struct Config {
     pub notify: bool,
     /// Use a CLI only when it is exactly what its publisher released.
     pub official_only: bool,
+    /// Keep the key to the encrypted logins in a file, although this computer has a better place.
+    pub key_in_file: bool,
     /// Lists of plugins and skills that the store searches.
     pub marketplaces: Vec<String>,
     /// Improve roles after a mission that did not go smoothly.
@@ -205,6 +217,11 @@ fn strings(v: &[&str]) -> Vec<String> {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            language: crate::lang::DEFAULT.into(),
+            text_size: 100,
+            font: "standard".into(),
+            auto_translate: false,
+            translator: String::new(),
             port: 4747,
             home_folder: "Rolica".into(),
             max_agents: 4,
@@ -215,6 +232,7 @@ impl Default for Config {
             min_free_mb: 500,
             notify: true,
             official_only: true,
+            key_in_file: false,
             marketplaces: strings(&["anthropics/claude-plugins-official", "anthropics/skills"]),
             learn_roles: true,
             idle_timeout_minutes: 20,
@@ -333,7 +351,7 @@ fn default_harnesses() -> BTreeMap<String, HarnessConfig> {
         HarnessConfig {
             command: "agy".into(),
             args: strings(&["acp", "--process-per-session"]),
-            max_access: Access::Read,
+            max_access: Access::Write,
             state_dirs: strings(&[".gemini"]),
             install: "rolica setup install agy".into(),
             login: "rolica login agy".into(),
@@ -343,6 +361,17 @@ fn default_harnesses() -> BTreeMap<String, HarnessConfig> {
         },
     );
     m
+}
+
+/// The language alone, for texts that come before anything else. Creates no files.
+pub fn language() -> String {
+    let dir = match std::env::var_os("ROLICA_HOME") {
+        Some(r) => Some(PathBuf::from(r).join("config")),
+        None => dirs::config_dir().map(|d| d.join("rolica")),
+    };
+    let text = dir.and_then(|d| std::fs::read_to_string(d.join("config.toml")).ok()).unwrap_or_default();
+    let t: toml::Table = toml::from_str(&text).unwrap_or_default();
+    t.get("language").and_then(|l| l.as_str()).unwrap_or(crate::lang::DEFAULT).into()
 }
 
 impl Config {
@@ -368,6 +397,11 @@ impl Config {
         let cfg: Config = base.try_into()?;
         anyhow::ensure!(cfg.max_agents >= 1, "max_agents must be at least 1");
         anyhow::ensure!(cfg.max_attempts >= 1, "max_attempts must be at least 1");
+        anyhow::ensure!(
+            crate::lang::known(&cfg.language),
+            tr!("language must be one of {0}", crate::lang::LANGUAGES.map(|l| format!("{} ({})", l.0, l.1)).join(", "))
+        );
+        anyhow::ensure!((70..=250).contains(&cfg.text_size), tr!("text_size must be between 70 and 250"));
         Ok(cfg)
     }
 }
@@ -439,10 +473,9 @@ const TEMPLATE: &str = r#"# Rolica settings. Every line is optional; the values 
 # model = "sonnet"
 # max_parallel = 4
 #
-# Antigravity only reads and reviews by default. "write" lets it take over
-# developer tasks when Claude runs out of quota.
+# Every CLI may do any kind of work. "read" keeps one to reading and checking.
 # [harness.agy]
-# max_access = "read"
+# max_access = "write"
 "#;
 
 #[cfg(test)]
@@ -450,9 +483,10 @@ mod tests {
     use super::*;
     #[test]
     fn partial_override_keeps_defaults() {
-        let c = Config::parse("max_agents = 2\n[harness.agy]\nmax_access = \"write\"\n").unwrap();
+        let c = Config::parse("max_agents = 2\n[harness.agy]\nmax_access = \"read\"\n").unwrap();
         assert_eq!(c.max_agents, 2);
-        assert_eq!(c.harness["agy"].max_access, Access::Write);
+        assert_eq!(c.harness["agy"].max_access, Access::Read);
+        assert_eq!(Config::parse("").unwrap().harness["agy"].max_access, Access::Write);
         assert_eq!(c.harness["agy"].command, "agy");
         assert_eq!(c.harness["claude"].model, "sonnet");
     }

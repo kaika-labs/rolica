@@ -30,6 +30,12 @@ jobs:
       - run: npm ci --no-audit --no-fund && npm run build
         working-directory: ui
       - uses: Swatinem/rust-cache@v2
+      # As many shells as there are to be had: one test starts each of them.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q zsh fish ksh mksh tcsh elvish xonsh || sudo apt-get install -y -q zsh fish ksh mksh tcsh
+          npm install -g nushell || true
       # Every step runs although an earlier one failed, so that one run shows everything.
       - run: cargo test --locked --bins
       # Whole missions with scripted agents, on every system.
@@ -49,3 +55,21 @@ jobs:
       # Safari finds this machine by other means than Chrome does.
       - if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: sudo safaridriver --enable && node tests/safari.mjs target/debug/rolica
+
+  # The very program that a release holds, on the distributions people use, old and new.
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --no-audit --no-fund && npm run build
+        working-directory: ui
+      - uses: Swatinem/rust-cache@v2
+      - run: sh tests/zig.sh
+      - run: cargo zigbuild --locked --target x86_64-unknown-linux-musl --bin rolica --test everywhere
+      - run: sh tests/distros.sh x86_64-unknown-linux-musl

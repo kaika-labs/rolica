@@ -1,20 +1,45 @@
-/** How the window looks. This belongs to the screen it is on, not to Rolica's settings. */
+import { lang } from './lang.svelte.js'
+
+/** Font families besides those that are installed. */
+const FONTS = {
+  standard: "'Be Vietnam Pro'",
+  system: 'system-ui',
+  serif: "'Noto Serif', 'Source Serif 4', Georgia, 'Times New Roman', serif",
+  mono: "'JetBrains Mono Variable', ui-monospace, monospace",
+}
+
+/** How the window looks. Theme and drawing belong to the screen it is on; language, size and font are settings of Rolica. */
 class Look {
   theme = $state(localStorage.getItem('theme') ?? 'auto')
-  size = $state(localStorage.getItem('size') ?? 'm')
   /** How a mission is drawn: map | steps */
   shape = $state(localStorage.getItem('shape') ?? 'map')
+  /** Percent. */
+  size = $state(100)
+  font = $state('standard')
 
   set(k, v) {
     this[k] = v
     localStorage.setItem(k, v)
     this.apply()
   }
+  /** Take language, size and font from Rolica. */
+  async load() {
+    const w = await lang.load()
+    if (w) this.show(w.text_size, w.font)
+  }
+  /** Also before it is saved, to see it while choosing. */
+  show(size, font) {
+    this.size = size
+    this.font = font
+    this.apply()
+  }
   apply() {
     const r = document.documentElement
     if (this.theme === 'auto') delete r.dataset.theme
     else r.dataset.theme = this.theme
-    r.dataset.size = this.size
+    r.style.fontSize = `${(16 * this.size) / 100}px`
+    r.style.setProperty('--font', family(this.font))
   }
 }
+export const family = (f) => FONTS[f] ?? `'${f.replace(/['\\]/g, '')}'`
 export const look = new Look()

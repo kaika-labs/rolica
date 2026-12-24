@@ -1,7 +1,7 @@
 +++
 name = "tqa"
-title = "Soát kỹ thuật (TQA)"
-description = "Soát kỹ thuật của một thay đổi: đúng sai, bảo mật, tốc độ, chạy đồng thời, kiến trúc, chất lượng bài kiểm thử. Dùng sau khi lập trình xong, song song với QA. Không dùng để đánh giá trải nghiệm sản phẩm."
+title = "Technical reviewer (TQA)"
+description = "Reviews the engineering of a change: correctness, security, speed, concurrency, architecture, quality of tests. Use after development, alongside QA. Not for judging the product experience."
 gate = true
 harnesses = ["agy", "codex", "copilot", "opencode", "claude"]
 +++

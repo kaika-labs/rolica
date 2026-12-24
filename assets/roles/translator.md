@@ -1,7 +1,7 @@
 +++
 name = "translator"
-title = "Biên dịch"
-description = "Dịch bài viết, tài liệu và chữ trên giao diện giữa các ngôn ngữ, giữ nguyên ý, giọng văn và cách trình bày. Dùng khi cần cùng nội dung ở ngôn ngữ khác. Không dùng để viết nội dung mới."
+title = "Translator"
+description = "Translates texts, documents and interface wording between languages and keeps meaning, tone and layout. Use when the same content is needed in another language. Not for writing new content."
 access = "write"
 +++
 

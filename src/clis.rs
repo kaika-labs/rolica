@@ -5,6 +5,7 @@ use crate::{
     db::blocking,
     engine::Engine,
     harness::clip,
+    logins,
     model::*,
     official, os,
 };
@@ -40,8 +41,9 @@ struct Measured {
 }
 
 /// Agents cannot open the system's password store, so a login kept only there does not count.
-const SIGN_IN: &str =
-    "Cần đăng nhập. Nếu bạn đã đăng nhập ở cửa sổ khác, hãy đăng nhập thêm một lần tại đây, vì đội không được mở kho mật khẩu của máy.";
+const SIGN_IN: &str = tr!(
+    "Please sign in. If you already did so in another window, sign in once more here, because the team may not open this computer's password store."
+);
 
 impl Engine {
     /// Where programs are looked for. An agent CLI that `setup` installed comes before any other of
@@ -134,6 +136,18 @@ impl Engine {
                 (s.status, s.detail, s.until) = (p.status, p.detail, p.until);
             }
         }
+        if s.installed {
+            s.kept = match blocking(|| self.logins.state(name)) {
+                Ok(true) => "rolica",
+                Ok(false) if logins::plain_file(&self.paths.home, name) => "file",
+                Ok(false) => "system",
+                Err(e) => {
+                    (s.status, s.detail, s.until) = ("login".into(), format!("{e:#}"), Some(now() + SignedDuration::from_mins(2)));
+                    "rolica"
+                }
+            }
+            .into();
+        }
         if signed_in == Some(false) {
             (s.status, s.detail, s.until) = ("login".into(), SIGN_IN.into(), Some(now() + SignedDuration::from_mins(15)));
         }
@@ -176,14 +190,16 @@ impl Engine {
                     Ok(true) => ("official", String::new()),
                     Ok(false) => (
                         "altered",
-                        format!(
-                            "Chương trình ở {} không giống bản {version} mà nhà phát hành công bố, nên Rolica không dùng. Cài lại bằng `rolica setup install {name}`.",
-                            path.display()
+                        tr!(
+                            "The program at {0} differs from version {1} as its publisher released it, so Rolica does not use it. Install it again with `rolica setup install {2}`.",
+                            path.display(),
+                            version,
+                            name
                         ),
                     ),
                     Err(e) => {
                         tracing::warn!("whether {name} is genuine: {e:#}");
-                        ("unchecked", format!("Chưa kiểm tra được bản này có chính chủ không: {}", clip(&format!("{e:#}"), 300)))
+                        ("unchecked", tr!("Could not check whether this copy is genuine: {0}", clip(&format!("{e:#}"), 300)))
                     }
                 };
                 let _ = me.note_origin(&name, &path, origin, &detail);
@@ -194,7 +210,7 @@ impl Engine {
                 me.poke();
             });
         }
-        ("checking".into(), "Đang kiểm tra đây có phải bản chính chủ không".into())
+        ("checking".into(), tr!("Checking whether this copy is genuine").into())
     }
 
     pub fn note_origin(&self, name: &str, path: &std::path::Path, origin: &str, detail: &str) -> Result<()> {

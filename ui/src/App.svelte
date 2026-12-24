@@ -9,6 +9,7 @@
   import Setup from './Setup.svelte'
   import Team from './Team.svelte'
   import Work from './Work.svelte'
+  import { lang, tr } from './lang.svelte.js'
   import { harness, left, missionState, windowName } from './lib.js'
   import { get, store } from './store.svelte.js'
 
@@ -18,9 +19,9 @@
   let later = $state(false)
   let waiting = $derived(store.yours().length)
   let clis = $derived(Object.values(store.harness).filter((h) => h.installed && h.status !== 'disabled'))
-  /** The setup stays until the user leaves it, also when one of several assistants is ready. */
+  /** The setup stays until the user leaves it, also when one of several assistants is ready. Right after a start they are still being checked. */
   $effect(() => {
-    if (store.setup && !store.setup.ready && !later) store.first = true
+    if (store.setup && !store.setup.ready && !later && !store.setup.pieces.some((p) => p.kind === 'cli' && p.state === 'checking')) store.first = true
   })
 
   $effect(() => {
@@ -39,31 +40,32 @@
   const worst = (h) => ((all) => (all.length ? Math.min(...all.map(left)) : null))(h.windows.filter((w) => !/_(hour|day)_/.test(w.name)))
   const about = (h) => {
     const n = harness(h.name).name
-    if (h.status === 'login') return `${n}: cần đăng nhập`
-    if (h.status === 'limited') return `${n}: tạm hết lượt`
-    return `${n}: ${h.windows.map((w) => `${windowName(w.name)} còn ${left(w)}%`).join(', ') || 'sẵn sàng'}`
+    if (h.status === 'login') return tr`${n}: please sign in`
+    if (h.status === 'limited') return tr`${n}: no turns left for now`
+    return `${n}: ${h.windows.map((w) => tr`${windowName(w.name)}: ${left(w)}% left`).join(', ') || tr`ready`}`
   }
-  const PAGES = [['team', 'Đội ngũ', 'team'], ['kit', 'Kho công cụ', 'box'], ['accounts', 'Tài khoản AI', 'key'], ['settings', 'Cài đặt', 'system']]
+  let PAGES = $derived([['team', tr`Team`, 'team'], ['kit', tr`Toolbox`, 'box'], ['accounts', tr`AI accounts`, 'key'], ['settings', tr`Settings`, 'system']])
 </script>
 
+{#key lang.code}
 {#if store.denied}
-  <div class="shut"><img src="/icon.svg" alt="" width="64" /><h1>Mở Rolica từ biểu tượng của nó</h1><p>Cửa sổ này chưa được phép vào. Hãy đóng nó, rồi bấm biểu tượng Rolica trong danh sách ứng dụng, hoặc gõ <code>rolica</code> trong cửa sổ dòng lệnh.</p></div>
+  <div class="shut"><img src="/icon.svg" alt="" width="64" /><h1>{tr`Open Rolica from its icon`}</h1><p>{tr`This window is not allowed in yet. Close it, then press the Rolica icon in your list of apps, or type this in a terminal window:`} <code>rolica</code></p></div>
 {:else if store.ready && store.first}
   <Setup onlater={() => ((later = true), (store.first = false))} />
 {:else if store.ready}
   <div class="app">
-    <nav class="rail" aria-label="Điều hướng">
+    <nav class="rail" aria-label={tr`Navigation`}>
       <div class="brand"><img src="/icon.svg" alt="" width="30" height="30" /><b>Rolica</b></div>
-      <button class="to" class:on={v.page === 'home'} aria-current={v.page === 'home' ? 'page' : undefined} onclick={() => store.go('home')} title="Trang chủ">
-        <Icon name="home" size={20} /><span class="cut grow">Trang chủ</span>{#if waiting}<span class="badge num" title="Đang chờ bạn">{waiting}</span>{/if}
+      <button class="to" class:on={v.page === 'home'} aria-current={v.page === 'home' ? 'page' : undefined} onclick={() => store.go('home')} title={tr`Home`}>
+        <Icon name="home" size={20} /><span class="cut grow">{tr`Home`}</span>{#if waiting}<span class="badge num" title={tr`Waiting for you`}>{waiting}</span>{/if}
       </button>
       <div class="list">
-        <h2>Nơi làm việc</h2>
+        <h2>{tr`Places of work`}</h2>
         {#each store.projects as p (p.id)}
           {@const n = store.yours(p.id).length}
           {@const here = v.page === 'work' && p.id === v.project}
-          <button class="to" class:on={here && !v.mission} class:here onclick={() => store.openProject(p.id)} title={p.kind === 'desk' ? 'Việc không thuộc dự án nào' : p.path}>
-            <Icon name={p.kind === 'desk' ? 'chat' : 'folder'} size={19} /><span class="cut grow">{p.kind === 'desk' ? 'Việc chung' : p.name}</span>{#if n}<span class="badge num">{n}</span>{/if}
+          <button class="to" class:on={here && !v.mission} class:here onclick={() => store.openProject(p.id)} title={p.kind === 'desk' ? tr`Work without a project` : p.path}>
+            <Icon name={p.kind === 'desk' ? 'chat' : 'folder'} size={19} /><span class="cut grow">{p.kind === 'desk' ? tr`General work` : p.name}</span>{#if n}<span class="badge num">{n}</span>{/if}
           </button>
           {#if here}
             {#each store.missions(p.id) as m (m.id)}
@@ -72,17 +74,17 @@
                 <i style:--p="{progress(m) * 360}deg" style:--c={s.color}></i><span class="cut">{m.title}</span>
               </button>
             {/each}
-            {#if store.older[p.id]}<button class="mis dim" disabled={loading} onclick={older}><Icon name="more" size={14} /><span class="cut">Cũ hơn</span></button>{/if}
+            {#if store.older[p.id]}<button class="mis dim" disabled={loading} onclick={older}><Icon name="more" size={14} /><span class="cut">{tr`Older`}</span></button>{/if}
           {/if}
         {/each}
-        <button class="to add" onclick={() => (adding = true)} title="Thêm dự án"><Icon name="plus" size={19} /><span class="cut">Thêm dự án</span></button>
+        <button class="to add" onclick={() => (adding = true)} title={tr`Add a project`}><Icon name="plus" size={19} /><span class="cut">{tr`Add a project`}</span></button>
       </div>
       <div class="pages">
         {#each PAGES as [k, name, icon]}
           <button class="to" class:on={v.page === k} aria-current={v.page === k ? 'page' : undefined} onclick={() => store.go(k)} title={name}><Icon name={icon} size={20} /><span class="cut">{name}</span></button>
         {/each}
         {#if clis.length}
-          <button class="quota" onclick={() => store.go('accounts')} aria-label="Lượt dùng còn lại: {clis.map(about).join('; ')}">
+          <button class="quota" onclick={() => store.go('accounts')} aria-label={tr`Turns left: ${clis.map(about).join('; ')}`}>
             {#each clis as h (h.name)}
               {@const n = worst(h)}
               <span class:out={['limited', 'login', 'blocked'].includes(h.status)} style:--c={harness(h.name).color} title={about(h)}>
@@ -109,11 +111,12 @@
 {/if}
 
 {#if !store.online && !store.denied}
-  <div class="lost" class:first={!store.ready} role="status">{store.ready ? 'Mất kết nối với Rolica, đang nối lại…' : 'Đang kết nối với Rolica…'}</div>
+  <div class="lost" class:first={!store.ready} role="status">{store.ready ? tr`Lost the connection to Rolica, connecting again…` : tr`Connecting to Rolica…`}</div>
 {/if}
 <div class="toasts" role="status">
   {#each store.toasts as t (t.id)}<button class:bad={t.bad} onclick={() => (store.toasts = store.toasts.filter((x) => x.id !== t.id))}><Icon name={t.bad ? 'warn' : 'check'} size={18} />{t.text}</button>{/each}
 </div>
+{/key}
 
 <style>
   .app { height: 100%; display: grid; grid-template-columns: 15.5rem minmax(0, 1fr); }
@@ -149,7 +152,7 @@
   .toasts { position: fixed; left: 50%; bottom: 1.6rem; transform: translateX(-50%); display: grid; gap: 0.5rem; z-index: 70; width: min(36rem, 92vw); justify-items: center; }
   .toasts button { display: flex; gap: 0.7rem; align-items: center; background: var(--panel); border: 1px solid var(--line2); border-radius: 0.8rem; padding: 0.7rem 1.1rem; box-shadow: 0 0.8rem 2.2rem var(--shade); animation: rise 0.3s var(--ease); overflow-wrap: anywhere; color: var(--ok); }
   .toasts button.bad { border-color: var(--bad); color: var(--bad); }
-  @media (max-width: 860px) {
+  @container (max-width: 53.75rem) {
     .app { grid-template-columns: 3.9rem minmax(0, 1fr); }
     .rail { padding-inline: 0.45rem; }
     .brand b, .to .cut, .mis, h2, .quota { display: none; }

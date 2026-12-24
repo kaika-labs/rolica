@@ -64,7 +64,7 @@ async fn run(mut c: Command, input: Option<&[u8]>) -> Result<Out> {
     })
 }
 
-pub const NO_REPO: &str = "không thấy kho Git của dự án";
+pub const NO_REPO: &str = tr!("the project's Git repository is gone");
 
 /// Settings that keep a repository from running programs behind our back.
 const SAFE: &[&str] = &[
@@ -109,9 +109,9 @@ impl Repo {
 
     /// The user may have moved or unmounted the project's folder.
     pub fn present(&self) -> Result<()> {
-        anyhow::ensure!(self.root.join(".git").exists(), "{NO_REPO} ở {}", self.root.display());
+        anyhow::ensure!(self.root.join(".git").exists(), tr!("{0} in {1}", NO_REPO, self.root.display()));
         if let Some(f) = &self.folder {
-            anyhow::ensure!(f.is_dir(), "{NO_REPO} ở {}", f.display());
+            anyhow::ensure!(f.is_dir(), tr!("{0} in {1}", NO_REPO, f.display()));
         }
         Ok(())
     }
@@ -258,7 +258,7 @@ impl Repo {
         }
         let mut a = self.author().await?;
         a.extend(["commit", "-q", "--allow-empty", "-F", "-"]);
-        let o = self.wt_out(wt, &a, Some(message.as_bytes())).await?;
+        let o = self.wt_out(wt, &a, Some(crate::lang::english(message).as_bytes())).await?;
         if !o.ok {
             bail!("git commit failed: {}", one_of(&o));
         }
@@ -475,7 +475,7 @@ impl Repo {
         let mut c = self.cmd(&["cat-file", "blob", &format!("{rev}:{path}")]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
         let o = tokio::time::timeout(Duration::from_secs(60), c.output()).await??;
-        anyhow::ensure!(o.status.success(), "không có tệp {path}");
+        anyhow::ensure!(o.status.success(), tr!("there is no file {0}", path));
         Ok(o.stdout)
     }
 
@@ -501,7 +501,7 @@ impl Repo {
     pub async fn land(&self, base: &str, rev: &str, message: &str) -> Result<String> {
         let before = self.base(base).await?;
         if !self.is_ancestor(&before, rev).await? {
-            bail!("nhánh {base} đã đổi từ lúc bạn review");
+            bail!(tr!("the branch {0} has changed since you looked at the result", base));
         }
         let tree = self.git(&["rev-parse", "--verify", "--end-of-options", &format!("{rev}^{{tree}}")]).await?;
         let commit = {
@@ -519,16 +519,16 @@ impl Repo {
         } else if self.current_branch().await?.as_deref() == Some(base) {
             let o = self.try_git(&["merge", "--ff-only", "-q", &commit]).await?;
             if !o.ok {
-                bail!(
-                    "thư mục dự án có thay đổi chưa commit trùng với phần sắp merge; hãy commit hoặc cất chúng đi rồi merge lại. Git báo: {}",
+                bail!(tr!(
+                    "the project folder has uncommitted changes in the files of this result; commit them or put them aside, then take it again. Git says: {0}",
                     one_of(&o)
-                );
+                ));
             }
         } else {
             self.git(&["update-ref", "-m", "rolica: merge", &format!("refs/heads/{base}"), &commit, &before]).await?;
         }
         if self.head(&format!("refs/heads/{base}")).await? != commit {
-            bail!("dự án vừa chuyển sang nhánh khác đúng lúc merge; hãy kiểm tra nhánh đang mở rồi merge lại");
+            bail!(tr!("the project switched to another branch just now; check which branch is open, then take the result again"));
         }
         Ok(commit)
     }
@@ -575,10 +575,11 @@ fn survey(root: &Path, dir: &Path, s: &mut Survey) -> Result<()> {
             s.files += 1;
             s.bytes += if meta.is_file() { meta.len() } else { 0 };
             if s.files > MOST_FILES || s.bytes > MOST_BYTES {
-                bail!(
-                    "thư mục này quá lớn để cả đội cùng làm (hơn {MOST_FILES} tệp hoặc {} GB); hãy chọn một thư mục nhỏ hơn bên trong",
+                bail!(tr!(
+                    "this folder is too large for a team to work in (more than {0} files or {1} GB); choose a smaller folder inside it",
+                    MOST_FILES,
                     MOST_BYTES >> 30
-                );
+                ));
             }
         }
     }
@@ -601,7 +602,7 @@ impl Repo {
     /// Prepare Rolica's own repository for a folder.
     pub async fn open_folder(&self) -> Result<()> {
         let folder = self.folder.as_ref().context("not a folder")?;
-        anyhow::ensure!(folder.is_dir(), "không thấy thư mục {}", folder.display());
+        anyhow::ensure!(folder.is_dir(), tr!("there is no folder {0}", folder.display()));
         if !self.root.join(".git/HEAD").exists() {
             std::fs::create_dir_all(&self.root)?;
             let o = run(self.cmd(&["init", "-q", "-b", FOLDER_BRANCH]), None).await?;
@@ -682,11 +683,11 @@ impl Repo {
         // Git would overwrite what it was told to leave out.
         let there: Vec<&str> = added.split('\0').filter(|f| !f.is_empty() && folder.join(f).symlink_metadata().is_ok()).take(5).collect();
         if !there.is_empty() {
-            bail!("trong thư mục đã có sẵn: {}. Hãy đổi tên hoặc cất chúng đi rồi thử lại", there.join(", "));
+            bail!(tr!("the folder already has: {0}. Rename them or put them aside, then try again", there.join(", ")));
         }
         let o = self.folder_git(folder, &["read-tree", "-m", "-u", from, to]).await?;
         if !o.ok {
-            bail!("có tệp trong thư mục vừa được sửa hoặc đang mở ở chương trình khác; hãy đóng chúng rồi thử lại. Git báo: {}", one_of(&o));
+            bail!(tr!("a file in the folder was just changed or is open in another program; close it and try again. Git says: {0}", one_of(&o)));
         }
         Ok(())
     }
@@ -755,19 +756,19 @@ pub async fn discover(path: &Path) -> Result<(PathBuf, String)> {
     c.env_remove("GIT_CEILING_DIRECTORIES");
     let o = run(c, None).await?;
     if !o.ok {
-        bail!("{} không phải kho Git; hãy chạy `git init` và tạo commit đầu tiên", path.display());
+        bail!(tr!("{0} is not a Git repository; run `git init` and make a first commit", path.display()));
     }
     let root = PathBuf::from(o.stdout.trim());
     let r = Repo::new(&root);
     let git_dir = r.git(&["rev-parse", "--path-format=absolute", "--git-dir"]).await?;
     if git_dir != r.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).await? {
-        bail!("{} là một worktree phụ; hãy thêm thư mục chính của dự án", root.display());
+        bail!(tr!("{0} is a secondary worktree; add the project's main folder instead", root.display()));
     }
     let Some(branch) = r.current_branch().await? else {
-        bail!("{} đang không ở nhánh nào; hãy chuyển sang nhánh sẽ nhận code", root.display());
+        bail!(tr!("{0} is on no branch; switch to the branch that should receive the work", root.display()));
     };
     if r.head("HEAD").await.is_err() {
-        bail!("{} chưa có commit nào; hãy tạo commit đầu tiên", root.display());
+        bail!(tr!("{0} has no commit yet; make a first one", root.display()));
     }
     Ok((root, branch))
 }

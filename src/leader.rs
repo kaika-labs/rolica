@@ -4,6 +4,7 @@ use crate::{
     context,
     engine::{Engine, Live, Scope, slug},
     harness::{self, End, clip},
+    lang,
     launch::Ask,
     model::*,
     plain, setup,
@@ -28,8 +29,9 @@ Do not wait or poll inside a turn: end it, and you are called again when somethi
 impl Engine {
     pub fn leader_system(&self, p: &Project, notes: &[context::Note], chat: bool) -> Result<String> {
         let role = self.roles.get("leader")?;
+        let theirs = lang::english_name(&lang::current());
         Ok(format!(
-            "# Your role: {} of project {}\n\n{}{}\n\n# Project context\n{}",
+            "# Your role: {} of project {}\n\n{}\n\n# Languages\nRolica is set to {theirs}: everything the user reads, your messages, questions and summaries, is in {theirs}. Everything the team reads is in English.\n{}\n\n# Project context\n{}",
             role.title,
             p.name,
             role.body,
@@ -74,7 +76,7 @@ impl Engine {
             let quiet =
                 p.leader_seen.is_none_or(|t| now().duration_since(t) > SignedDuration::from_mins(self.cfg.external_leader_timeout_minutes as i64));
             if quiet {
-                self.release_lead(&p.id, "Trưởng nhóm bên ngoài không phản hồi, trưởng nhóm của Rolica nhận lại việc.")?;
+                self.release_lead(&p.id, tr!("The outside leader has gone quiet, so Rolica's own leader takes over."))?;
             }
             return Ok(());
         }
@@ -96,7 +98,7 @@ impl Engine {
             .pick_harness(p, order, self.cfg.leader_harnesses.first().map(String::as_str), Access::Read, &avoid, &|h| self.role_model(&role, h))
         {
             Ok(h) => h,
-            Err(why) => return note(&format!("Trưởng nhóm chưa chạy được: {why}")),
+            Err(idle) => return note(&tr!("The leader could not start: {0}", idle.why)),
         };
         note("")?;
         let session = p.leader_session.clone().filter(|s| s.harness == harness).map(|s| s.session).unwrap_or_default();
@@ -116,7 +118,7 @@ impl Engine {
             pid_start: 0,
             started: now(),
             ended: None,
-            activity: "đọc tin mới".into(),
+            activity: tr!("reading the news").into(),
             usage: Usage::default(),
             error: String::new(),
             final_text: String::new(),
@@ -272,10 +274,10 @@ impl Engine {
                         kept = true;
                     }
                 }
-                let mut text = "Bạn đã dừng lượt của leader.".to_string();
+                let mut text = tr!("You stopped the leader's turn.").to_string();
                 if kept {
                     self.leader_retry.lock().unwrap().insert(p.id.clone(), (0, Instant::now() + Duration::from_secs(600)));
-                    text.push_str(" Trưởng nhóm sẽ đọc lại tin của đội khi bạn nhắn, hoặc sau 10 phút.");
+                    text.push_str(tr!(" The leader will read the team's news when you write, or in 10 minutes."));
                 }
                 self.say(&p.id, "", "system", "notice", &text, Value::Null)?;
             }
@@ -286,10 +288,7 @@ impl Engine {
                     "",
                     "system",
                     "notice",
-                    &format!(
-                        "{} hết lượt hoặc cần đăng nhập lại, nên trưởng nhóm chuyển sang trợ lý khác. Nếu chưa có trợ lý nào, việc được giữ lại và tự chạy tiếp khi có lượt.",
-                        setup::title(&run.harness)
-                    ),
+                    &tr!("{0} has no turns left or needs you to sign in again, so the leader moves to another assistant. If there is none, the work is kept and goes on by itself when there is.", setup::title(&run.harness)),
                     Value::Null,
                 )?;
             }
@@ -297,7 +296,7 @@ impl Engine {
                 self.redeliver(&run.id)?;
                 // A leader runs nothing that takes long, so silence is the CLI's own trouble.
                 if e.contains(harness::SILENT) {
-                    self.mark_harness(&run.harness, "limited", "không phản hồi", None)?;
+                    self.mark_harness(&run.harness, "limited", tr!("no answer"), None)?;
                 }
                 let n = {
                     let mut g = self.leader_retry.lock().unwrap();
@@ -309,7 +308,7 @@ impl Engine {
                 // A session that cannot be resumed is the likeliest cause, so start afresh.
                 self.db.update::<Project>(&p.id, |p| {
                     p.leader_session = None;
-                    p.leader_note = format!("Trưởng nhóm sẽ tự thử lại, vì {}.", plain::run(e));
+                    p.leader_note = tr!("The leader will try again by itself, because {0}.", plain::run(e));
                 })?;
                 if n == 3 {
                     self.say(
@@ -317,7 +316,11 @@ impl Engine {
                         "",
                         "system",
                         "notice",
-                        &format!("Trưởng nhóm đã thử 3 lần chưa được, vì {}. Rolica vẫn sẽ thử tiếp.\n\nChi tiết: {}", plain::run(e), clip(e, 600)),
+                        &tr!(
+                            "The leader tried 3 times without success, because {0}. Rolica keeps trying.\n\nDetails: {1}",
+                            plain::run(e),
+                            clip(e, 600)
+                        ),
                         Value::Null,
                     )?;
                 }

@@ -33,6 +33,24 @@ fn tools(s: &Start) -> String {
     out.join(",")
 }
 
+/// Command line for one answer without tools.
+pub fn bare(model: &str, dir: &Path, system: &str) -> Result<Vec<String>> {
+    crate::os::write_private(&dir.join("mcp.json"), mcp_json(&[]).to_string().as_bytes())?;
+    crate::os::write_private(&dir.join("system.md"), system.as_bytes())?;
+    let mut a: Vec<String> =
+        ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--setting-sources", "project"]
+            .map(String::from)
+            .into();
+    a.extend(["--permission-mode", "dontAsk", "--tools", ""].map(String::from));
+    for (flag, file) in [("--mcp-config", "mcp.json"), ("--system-prompt-file", "system.md")] {
+        a.extend([flag.into(), dir.join(file).to_string_lossy().into_owned()]);
+    }
+    if !model.is_empty() {
+        a.extend(["--model".into(), model.into()]);
+    }
+    Ok(a)
+}
+
 /// Command line for a run.
 pub fn args(s: &Start) -> Vec<String> {
     let tools = tools(s);
@@ -118,7 +136,7 @@ pub(super) async fn drive(
                 }
                 for s in m["mcp_servers"].as_array().into_iter().flatten() {
                     if s["status"] == "failed" {
-                        let _ = ev.send(Event::Notice(format!("kết nối {} không khởi động được", s["name"])));
+                        let _ = ev.send(Event::Notice(tr!("the connection {0} did not start", s["name"])));
                     }
                 }
             }

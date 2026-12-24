@@ -112,20 +112,20 @@ impl Role {
     pub fn widens(&self, old: &Role) -> Vec<String> {
         let mut out = vec![];
         if self.access > old.access {
-            out.push(format!("quyền \"{}\" thay vì \"{}\"", crate::actions::access_name(self.access), crate::actions::access_name(old.access)));
+            out.push(tr!("\"{0}\" instead of \"{1}\"", crate::actions::access_name(self.access), crate::actions::access_name(old.access)));
         }
         for (what, new, had) in [("MCP server", &self.mcps, &old.mcps), ("plugin", &self.plugins, &old.plugins)] {
             out.extend(new.iter().filter(|n| !had.contains(n)).map(|n| format!("{what} {n}")));
         }
-        out.extend(old.deny.iter().filter(|d| !self.deny.contains(d)).map(|d| format!("bỏ lệnh cấm {d}")));
+        out.extend(old.deny.iter().filter(|d| !self.deny.contains(d)).map(|d| tr!("no longer forbids {0}", d)));
         if !old.tools.is_empty() {
             if self.tools.is_empty() {
-                out.push("mọi công cụ".into());
+                out.push(tr!("all tools").into());
             }
-            out.extend(self.tools.iter().filter(|t| !old.tools.contains(t)).map(|t| format!("công cụ {t}")));
+            out.extend(self.tools.iter().filter(|t| !old.tools.contains(t)).map(|t| tr!("the tool {0}", t)));
         }
         if !old.paths.is_empty() && (self.paths.is_empty() || self.paths.iter().any(|p| !old.paths.contains(p))) {
-            out.push("sửa được nhiều nơi hơn".into());
+            out.push(tr!("may change more places").into());
         }
         out
     }
@@ -141,8 +141,8 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn new(paths: &Paths) -> Self {
-        Library { paths: paths.clone(), store: Store::new(paths) }
+    pub fn new(paths: &Paths, vault: std::sync::Arc<crate::vault::Vault>) -> Self {
+        Library { paths: paths.clone(), store: Store::new(paths, vault) }
     }
     fn file(&self, name: &str) -> PathBuf {
         self.paths.roles().join(format!("{name}.md"))
@@ -220,16 +220,19 @@ impl Library {
 
     /// Bring back an earlier version, as a new one.
     pub fn revert(&self, name: &str, version: u32) -> Result<Role> {
-        let old =
-            self.history(name).into_iter().find(|r| r.version == version).with_context(|| format!("không có bản {version} của vai trò {name}"))?;
-        self.save(Role { by: "user".into(), why: format!("Quay lại bản {version}"), ..old })
+        let old = self
+            .history(name)
+            .into_iter()
+            .find(|r| r.version == version)
+            .with_context(|| tr!("there is no version {0} of the role {1}", version, name))?;
+        self.save(Role { by: "user".into(), why: tr!("Back to version {0}", version), ..old })
     }
 
     /// Remove the user's role. A built-in one of that name comes back as it was.
     pub fn remove(&self, name: &str) -> Result<()> {
-        ensure!(valid_name(name), "tên vai trò không hợp lệ");
+        ensure!(valid_name(name), tr!("this is not a valid role name"));
         let r = self.get(name)?;
-        ensure!(self.file(name).exists(), "vai trò có sẵn không xoá được");
+        ensure!(self.file(name).exists(), tr!("a built-in role cannot be deleted"));
         let dir = self.paths.roles().join(".history");
         std::fs::create_dir_all(&dir)?;
         Ok(std::fs::rename(self.file(name), dir.join(format!("{name}@v{}.md", r.version)))?)
@@ -243,7 +246,10 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let paths = Paths { home: t.path().into(), config: t.path().join("c"), data: t.path().join("d") };
         std::fs::create_dir_all(paths.roles()).unwrap();
-        (t, Library::new(&paths))
+        {
+            let vault = std::sync::Arc::new(crate::vault::Vault::new(&paths, true));
+            (t, Library::new(&paths, vault))
+        }
     }
     #[test]
     fn as_an_editor_on_windows_saves_it() {
@@ -298,7 +304,7 @@ mod tests {
         let old = Role { deny: vec!["web".into()], tools: vec!["shell(git *)".into()], ..l.get("qa").unwrap() };
         assert!(old.widens(&old).is_empty());
         let less = Role { access: Access::Read, tools: vec![], deny: vec!["web".into(), "shell".into()], ..old.clone() };
-        assert_eq!(less.widens(&old), ["mọi công cụ"]);
+        assert_eq!(less.widens(&old), [tr!("all tools")]);
         let more = Role { access: Access::Write, mcps: vec!["x".into()], deny: vec![], ..old.clone() };
         assert_eq!(more.widens(&old).len(), 3);
     }

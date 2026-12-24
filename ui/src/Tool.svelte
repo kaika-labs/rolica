@@ -1,9 +1,10 @@
 <script>
   import Icon from './Icon.svelte'
-  import Md from './Md.svelte'
+  import Said from './Said.svelte'
   import Modal from './Modal.svelte'
   import Needs from './Needs.svelte'
   import Sure from './Sure.svelte'
+  import { tr } from './lang.svelte.js'
   import { KIND, clock } from './lib.js'
   import { act, get, store } from './store.svelte.js'
 
@@ -25,7 +26,7 @@
     e.preventDefault()
     if (await act('store.set', { name: i.name, values: Object.entries(values).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`) })) {
       values = {}
-      store.toast('Đã lưu.', false)
+      store.toast(tr`Saved.`, false)
       onchange()
     }
   }
@@ -48,7 +49,7 @@
     if (tools) args.tools = all ? [] : only
     if (write.trim()) args.write = write.split('\n').map((x) => x.trim()).filter(Boolean)
     if (await act('store.tune', args)) {
-      store.toast('Đã lưu giới hạn.', false)
+      store.toast(tr`The limits are saved.`, false)
       onchange()
     }
   }
@@ -63,7 +64,7 @@
     const r = await act('store.update', { name: i.name, what: i.what })
     if (!r) return
     if (r[0]?.error) store.toast(r[0].error)
-    else store.toast(r[0]?.updated ? 'Đã cập nhật.' : 'Đang ở bản mới nhất.', false)
+    else store.toast(r[0]?.updated ? tr`Updated.` : tr`It is up to date.`, false)
     onchange()
   }
   async function remove() {
@@ -84,43 +85,43 @@
 </script>
 
 <Modal title={i.title || i.name} {onclose} width="44rem">
-  <p class="soft">{i.about}</p>
-  <p class="hint">{KIND[i.what][0]} ({KIND[i.what][1]}){i.origin?.source && !i.origin.source.startsWith('{') ? ` từ ${i.origin.source}` : ''}{i.origin?.at ? `, cài ${clock(i.origin.at)}` : ''}{i.origin?.by === 'leader' ? ', do trưởng nhóm viết' : ''}</p>
+  <Said text={i.about}>{#snippet show([t])}<p class="soft">{t}</p>{/snippet}</Said>
+  <p class="hint">{KIND[i.what][0]} ({KIND[i.what][1]}){i.origin?.source && !i.origin.source.startsWith('{') ? tr` from ${i.origin.source}` : ''}{i.origin?.at ? tr`, installed ${clock(i.origin.at)}` : ''}{i.origin?.by === 'leader' ? tr`, written by the leader` : ''}</p>
   <div class="who"><Icon name="team" size={18} />
-    {#each used as n (n)}<span class="chip">{store.role(n)?.title ?? n}<button aria-label="Thôi trao cho {store.role(n)?.title ?? n}" title="Thôi trao" onclick={() => give(n, false)}><Icon name="close" size={13} /></button></span>{:else}<span class="soft">Chưa ai được trao.</span>{/each}
-    <select class="field" value="" aria-label="Trao cho" onchange={(e) => (give(e.target.value, true), (e.target.value = ''))}><option value="">Trao cho…</option>{#each store.roles.filter((r) => !used.includes(r.name) && r.name !== 'leader') as r}<option value={r.name}>{r.title}</option>{/each}</select>
+    {#each used as n (n)}<span class="chip">{store.role(n)?.title ?? n}<button aria-label={tr`Take away from ${store.role(n)?.title ?? n}`} title={tr`Take away`} onclick={() => give(n, false)}><Icon name="close" size={13} /></button></span>{:else}<span class="soft">{tr`Nobody has it yet.`}</span>{/each}
+    <select class="field" value="" aria-label={tr`Give to`} onchange={(e) => (give(e.target.value, true), (e.target.value = ''))}><option value="">{tr`Give to…`}</option>{#each store.roles.filter((r) => !used.includes(r.name) && r.name !== 'leader') as r}<option value={r.name}>{r.title}</option>{/each}</select>
   </div>
-  {#if i.holds.length}<p class="small soft">Gồm: {i.holds.join(', ')}</p>{/if}
+  {#if i.holds.length}<p class="small soft">{tr`Contains: ${i.holds.join(', ')}`}</p>{/if}
 
   {#if i.needs.length}
-    <form class="stack box" onsubmit={save}><b>{i.missing.length ? 'Cần khoá để dùng được' : 'Khoá và cài đặt'}</b><Needs needs={i.needs} had={i.needs.map((n) => n.name).filter((n) => !i.missing.includes(n))} bind:values /><button class="btn {i.missing.length ? 'main' : ''}">Lưu</button></form>
+    <form class="stack box" onsubmit={save}><b>{i.missing.length ? tr`Needs a key before it can be used` : tr`Keys and settings`}</b><Needs needs={i.needs} had={i.needs.map((n) => n.name).filter((n) => !i.missing.includes(n))} bind:values /><button class="btn {i.missing.length ? 'main' : ''}">{tr`Save`}</button></form>
   {/if}
   {#if i.what === 'mcp'}
     <div class="row wrap">
-      <button class="btn" disabled={trying || i.missing.length} onclick={test}><Icon name="play" size={16} />{trying ? 'Đang thử…' : 'Dùng thử'}</button>
-      {#if signed}<button class="btn" onclick={logout}>Đăng xuất</button><span class="ok"><Icon name="check" size={17} />Đã đăng nhập</span>
-      {:else if web && !i.needs.length}<button class="btn" onclick={login}><Icon name="key" size={17} />Đăng nhập</button>{/if}
+      <button class="btn" disabled={trying || i.missing.length} onclick={test}><Icon name="play" size={16} />{trying ? tr`Trying…` : tr`Try it`}</button>
+      {#if signed}<button class="btn" onclick={logout}>{tr`Sign out`}</button><span class="ok"><Icon name="check" size={17} />{tr`Signed in`}</span>
+      {:else if web && !i.needs.length}<button class="btn" onclick={login}><Icon name="key" size={17} />{tr`Sign in`}</button>{/if}
     </div>
     {#if tools}
-      <div class="box stack"><p><b>Hoạt động tốt.</b> Nó làm được {tools.length} việc. Bỏ chọn những việc bạn không muốn đội dùng.</p>
+      <div class="box stack"><p><b>{tr`Works well.`}</b> {tr`It can do ${tools.length} {0:thing|things}. Untick what the team should not use.`}</p>
         <div class="tools">{#each tools as t (t.name)}<label><input type="checkbox" checked={only.includes(t.name)} onchange={() => (only = only.includes(t.name) ? only.filter((x) => x !== t.name) : [...only, t.name])} /><span><code>{t.name}</code><small>{t.about}</small></span></label>{/each}</div>
       </div>
-    {:else if i.tools.length}<p class="small soft">Chỉ cho dùng: <code>{i.tools.join(', ')}</code></p>{/if}
-    <details><summary>Nâng cao</summary><div class="stack more">
+    {:else if i.tools.length}<p class="small soft">{tr`Only allow:`} <code>{i.tools.join(', ')}</code></p>{/if}
+    <details><summary>{tr`Advanced`}</summary><div class="stack more">
       {#each i.runs as r}<code class="run">{r}</code>{/each}
-      <label class="f">Thư mục nó được phép sửa<small>Mỗi dòng một thư mục. Bình thường nó không sửa được gì ngoài chỗ làm việc.</small><textarea class="field mono" rows="2" bind:value={write}></textarea></label>
+      <label class="f">{tr`Folders it may change`}<small>{tr`One folder per line. Normally it cannot change anything outside the place of work.`}</small><textarea class="field mono" rows="2" bind:value={write}></textarea></label>
     </div></details>
-    {#if tools || write.trim()}<button class="btn main left" onclick={tune}>Lưu giới hạn</button>{/if}
+    {#if tools || write.trim()}<button class="btn main left" onclick={tune}>{tr`Save limits`}</button>{/if}
   {:else if skill && !edit}
-    <details open={i.origin?.by !== ''}><summary>Nội dung</summary><Md text={skill.body} /></details>
+    <details open={i.origin?.by !== ''}><summary>{tr`Content`}</summary><Said text={skill.body} /></details>
   {/if}
   {#if edit}
-    <form class="stack" onsubmit={keep}><label class="f">Dùng khi nào?<input class="field" bind:value={edit.about} /></label><label class="f">Cách làm<textarea class="field mono" rows="14" bind:value={edit.body}></textarea></label><div class="row"><button class="btn main">Lưu</button><button type="button" class="btn quiet" onclick={() => (edit = null)}>Thôi</button></div></form>
+    <form class="stack" onsubmit={keep}><label class="f">{tr`When to use it?`}<input class="field" bind:value={edit.about} /></label><label class="f">{tr`How to do it`}<textarea class="field mono" rows="14" bind:value={edit.body}></textarea></label><div class="row"><button class="btn main">{tr`Save`}</button><button type="button" class="btn quiet" onclick={() => (edit = null)}>{tr`Never mind`}</button></div></form>
   {/if}
   <div class="row wrap end">
-    {#if skill?.own && !edit}<button class="btn" onclick={() => (edit = { name: i.name, about: skill.about ?? '', body: skill.body })}><Icon name="edit" size={17} />Sửa</button>{/if}
-    {#if i.origin?.at && !i.origin.source.startsWith('viết')}<button class="btn quiet" onclick={update}><Icon name="refresh" size={17} />Cập nhật</button>{/if}
-    <Sure onsure={remove} ask="Bấm lần nữa để gỡ"><Icon name="trash" size={17} />Gỡ khỏi kho</Sure>
+    {#if skill?.own && !edit}<button class="btn" onclick={() => (edit = { name: i.name, about: skill.about ?? '', body: skill.body })}><Icon name="edit" size={17} />{tr`Edit`}</button>{/if}
+    {#if i.origin?.at && i.origin.source !== tr`written in Rolica`}<button class="btn quiet" onclick={update}><Icon name="refresh" size={17} />{tr`Update`}</button>{/if}
+    <Sure onsure={remove} ask={tr`Press again to remove`}><Icon name="trash" size={17} />{tr`Remove from the toolbox`}</Sure>
   </div>
 </Modal>
 

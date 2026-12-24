@@ -1,4 +1,5 @@
 use super::{NAME, TAG, quiet};
+use crate::lang;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::File,
@@ -59,6 +60,41 @@ pub fn own_group(c: &mut tokio::process::Command) {
 pub fn no_window(_: &mut tokio::process::Command) {}
 pub fn no_window_std(_: &mut Command) {}
 /// Whether macOS has the package that holds Git.
+/// A folder that exists only in memory and that nobody else can open.
+#[cfg(target_os = "linux")]
+pub fn memory_dir() -> Option<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    // SAFETY: only asks who runs this.
+    let me = unsafe { libc::geteuid() };
+    let at = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute());
+    let places = [at.map(|p| p.join("rolica")), Some(format!("/run/user/{me}/rolica").into()), Some(format!("/dev/shm/rolica-{me}").into())];
+    places.into_iter().flatten().find(|p| {
+        let _ = std::fs::DirBuilder::new().mode(0o700).create(p);
+        // Somebody else may have made one by that name.
+        std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && m.uid() == me && m.mode() & 0o077 == 0) && in_memory(p)
+    })
+}
+#[cfg(target_os = "linux")]
+fn in_memory(p: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(p) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return false };
+    // SAFETY: the path ends with a zero and the answer is only read after success.
+    unsafe {
+        let mut s: libc::statfs = std::mem::zeroed();
+        libc::statfs(p.as_ptr(), &mut s) == 0 && s.f_type as i64 == 0x0102_1994
+    }
+}
+#[cfg(not(target_os = "linux"))]
+pub fn memory_dir() -> Option<PathBuf> {
+    None
+}
+
+/// Allowed to do everything, as in a container.
+pub fn is_admin() -> bool {
+    // SAFETY: only asks who runs this.
+    unsafe { libc::geteuid() == 0 }
+}
+
 pub fn has_developer_tools() -> bool {
     Command::new("xcode-select").arg("-p").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
@@ -146,36 +182,66 @@ pub fn few_heaps() {
     }
 }
 
+/// Folders where programs are often installed, in case the shell does not tell.
+const USUAL: [&str; 14] = [
+    "~/.local/bin",
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/snap/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+    "~/.nix-profile/bin",
+    "/run/current-system/sw/bin",
+    "~/.local/share/mise/shims",
+    "~/.asdf/shims",
+    "~/.volta/bin",
+    "~/.bun/bin",
+    "~/.npm-global/bin",
+];
+
 /// A desktop launcher starts programs without the PATH that the user's shell
-/// sets up, and then the CLIs cannot be found. Ask the shell once.
-pub fn login_path() -> String {
+/// sets up, and then the CLIs cannot be found. Ask the shell once, whichever it is.
+pub fn login_path(home: &Path) -> String {
     let have = std::env::var("PATH").unwrap_or_default();
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let shell = std::env::var("SHELL").ok().filter(|s| runnable(Path::new(s)).is_some()).unwrap_or_else(|| "/bin/sh".into());
     let mut dirs: Vec<String> = have.split(':').filter(|d| !d.is_empty()).map(String::from).collect();
-    let child = Command::new(shell)
-        .args(["-lic", "printf '\\n__PATH__%s\\n' \"$PATH\""])
+    let child = Command::new(&shell)
+        .args(crate::shells::login_args(&shell))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn();
+    let mut found = String::new();
     if let Ok(mut c) = child {
-        for _ in 0..40 {
-            if !matches!(c.try_wait(), Ok(None)) {
-                break;
+        // Something that the shell leaves in the background may keep the pipe open, so nobody waits for its end.
+        let (tell, told) = std::sync::mpsc::channel();
+        let out = c.stdout.take();
+        std::thread::spawn(move || {
+            for l in std::io::BufRead::split(std::io::BufReader::new(out.unwrap()), b'\n').map_while(Result::ok) {
+                if let Some(p) = String::from_utf8_lossy(&l).strip_prefix("PATH=") {
+                    let _ = tell.send(p.to_string());
+                }
             }
-            std::thread::sleep(Duration::from_millis(100));
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(4);
+        while std::time::Instant::now() < end {
+            match told.recv_timeout(Duration::from_millis(100)) {
+                // What greets the user may print one too; the last one counts.
+                Ok(p) => found = p,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(_) if !found.is_empty() || !matches!(c.try_wait(), Ok(None)) => break,
+                Err(_) => {}
+            }
         }
         let _ = c.kill();
-        let mut text = String::new();
-        if let Some(mut o) = c.stdout.take() {
-            let _ = std::io::Read::read_to_string(&mut o, &mut text);
-        }
         let _ = c.wait();
-        let found = text.lines().find_map(|l| l.strip_prefix("__PATH__")).unwrap_or("").to_string();
-        for d in found.split(':').filter(|d| !d.is_empty()) {
-            if !dirs.iter().any(|x| x == d) {
-                dirs.push(d.into());
-            }
+    }
+    let usual = USUAL.iter().map(|d| super::expand(d, home)).filter(|d| d.is_dir()).map(|d| d.to_string_lossy().into_owned());
+    for d in found.split(':').filter(|d| !d.is_empty()).map(String::from).chain(usual) {
+        if !dirs.contains(&d) {
+            dirs.push(d);
         }
     }
     dirs.join(":")
@@ -214,43 +280,77 @@ pub fn open_path(p: &Path) -> Result<()> {
     Ok(quiet(if NAME == "macOS" { "open" } else { "xdg-open" }, &[&p.to_string_lossy()])?)
 }
 
+/// Terminal programs and what stands before the command to run in them, those of the desktops first.
+const TERMINALS: [(&str, &[&str]); 29] = [
+    // Knows which one the user prefers.
+    ("xdg-terminal-exec", &[]),
+    ("gnome-terminal", &["--"]),
+    ("ptyxis", &["--"]),
+    ("kgx", &["--"]),
+    ("konsole", &["-e"]),
+    ("xfce4-terminal", &["-x"]),
+    ("mate-terminal", &["-x"]),
+    ("cosmic-term", &["-e"]),
+    ("io.elementary.terminal", &["-x"]),
+    ("deepin-terminal", &["-x"]),
+    ("qterminal", &["-e"]),
+    ("lxterminal", &["-e"]),
+    ("terminology", &["-e"]),
+    ("tilix", &["-e"]),
+    ("terminator", &["-x"]),
+    ("ghostty", &["-e"]),
+    ("alacritty", &["-e"]),
+    ("kitty", &[]),
+    ("wezterm", &["start", "--"]),
+    ("foot", &[]),
+    ("rio", &["-e"]),
+    ("contour", &[]),
+    ("sakura", &["-x"]),
+    ("cool-retro-term", &["-e"]),
+    ("x-terminal-emulator", &["-e"]),
+    ("urxvt", &["-e"]),
+    ("rxvt", &["-e"]),
+    ("st", &["-e"]),
+    ("xterm", &["-e"]),
+];
+
 /// Run a command in a terminal window that the user can see and type in.
-pub fn open_terminal(exe: &Path, args: &[&str], title: &str) -> Result<()> {
+pub fn open_terminal(exe: &Path, args: &[&str], title: &str, dir: &Path) -> Result<()> {
     let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let line = std::iter::once(q(&exe.to_string_lossy())).chain(args.iter().map(|a| q(a))).collect::<Vec<_>>().join(" ");
-    let script = format!("printf '\\033]0;{title}\\007'; {line}; printf '\\nCó thể đóng cửa sổ này. Nhấn Enter để đóng.'; read _");
+    let bye = lang::local(tr!("You can close this window. Press Enter to close it."));
+    let script = format!("printf '\\033]0;%s\\007' {}\n{line}\nprintf '\\n%s' {}\nread -r _\n", q(title), q(&bye));
+    // A file of its own, since terminals take their command apart in different ways. It removes itself.
+    let file = dir.join(format!("window-{}.command", std::process::id()));
+    std::fs::write(&file, format!("#!/bin/sh\nrm -f {}\n{script}", q(&file.to_string_lossy())))?;
+    make_executable(&file)?;
+    let file = file.to_string_lossy();
     if NAME == "macOS" {
-        let esc = script.replace('\\', "\\\\").replace('"', "\\\"");
-        return Ok(quiet(
-            "osascript",
-            &["-e", &format!("tell application \"Terminal\" to do script \"{esc}\""), "-e", "tell application \"Terminal\" to activate"],
-        )?);
+        // Opens in the terminal that the user has for such files, and needs no right to control another program.
+        return Ok(quiet("open", &[&file])?);
     }
     // Without a screen, as over SSH, a window would be promised that never comes.
-    ensure!(["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some()), "máy này không có màn hình để mở cửa sổ");
+    ensure!(["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some()), tr!("this computer has no screen to open a window on"));
     let path = std::env::var("PATH").unwrap_or_default();
-    // Each has its own way to be told what to run.
-    for (term, before) in [
-        ("gnome-terminal", &["--"][..]),
-        ("ptyxis", &["--"]),
-        ("kgx", &["--"]),
-        ("konsole", &["-e"]),
-        ("xfce4-terminal", &["-x"]),
-        ("mate-terminal", &["-x"]),
-        ("tilix", &["-e"]),
-        ("alacritty", &["-e"]),
-        ("kitty", &[]),
-        ("wezterm", &["start", "--"]),
-        ("foot", &[]),
-        ("x-terminal-emulator", &["-e"]),
-        ("xterm", &["-e"]),
-    ] {
-        if super::which(term, &path).is_some() {
-            let args: Vec<&str> = before.iter().copied().chain(["sh", "-c", &script]).collect();
-            return Ok(quiet(term, &args)?);
+    let own = std::env::var("TERMINAL").unwrap_or_default();
+    let own = TERMINALS.iter().find(|(t, _)| !own.is_empty() && Path::new(&own).file_name().is_some_and(|n| n == *t));
+    for (term, before) in own.into_iter().chain(&TERMINALS) {
+        if super::which(term, &path).is_none() {
+            continue;
+        }
+        let mut c = Command::new(term);
+        c.args(*before).args(["sh", &file]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        detach(&mut c);
+        // One that gives up at once, such as a leftover without its desktop, is not the last chance.
+        if let Ok(mut c) = c.spawn() {
+            std::thread::sleep(Duration::from_millis(700));
+            if c.try_wait().is_ok_and(|s| s.is_none_or(|s| s.success())) {
+                std::thread::spawn(move || c.wait());
+                return Ok(());
+            }
         }
     }
-    bail!("không tìm thấy cửa sổ dòng lệnh nào trên máy")
+    bail!(tr!("no terminal window program was found on this computer"))
 }
 
 /// Put the binary and a launcher where the desktop finds them. Returns where the binary is.
@@ -265,6 +365,8 @@ pub fn install_app(home: &Path, exe: &Path, icon: &str, about: &str) -> Result<P
         make_executable(&tmp)?;
         std::fs::rename(&tmp, &to)?;
     }
+    let path = std::env::var("PATH").unwrap_or_default();
+    crate::shells::set_up(home, &bin, &|s| super::which(s, &path).is_some());
     if NAME == "macOS" {
         let app = home.join("Applications/Rolica.app/Contents");
         std::fs::create_dir_all(app.join("MacOS"))?;

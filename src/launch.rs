@@ -1,10 +1,13 @@
 //! What an agent gets to start with: its CLI's arguments, tools, environment and limits.
 use crate::{
     config::{Access, Protocol},
+    db::blocking,
     engine::Engine,
     gate::Kit,
     harness::{self, Mcp, Spec},
     hooks::Guard,
+    lang,
+    logins::Seat,
     model::*,
     os::{self, TAG},
     roles::Role,
@@ -46,6 +49,23 @@ fn is_secret_env(k: &str) -> bool {
 /// Tells npm, inside OpenCode, to fetch nothing.
 const NO_FETCH: &str = "npm_config_offline";
 
+/// A CLI's command, and its login for as long as that is needed.
+pub struct Confined {
+    pub command: tokio::process::Command,
+    pub seat: Option<Seat>,
+}
+impl std::ops::Deref for Confined {
+    type Target = tokio::process::Command;
+    fn deref(&self) -> &Self::Target {
+        &self.command
+    }
+}
+impl std::ops::DerefMut for Confined {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.command
+    }
+}
+
 impl Engine {
     /// The common environment plus what the user set for this CLI.
     pub fn env_for(&self, harness: &str, tmp: &Path, run: &str) -> Vec<(String, String)> {
@@ -69,8 +89,32 @@ impl Engine {
         !own.join("node_modules/@opencode-ai/plugin").exists() && !plugins("opencode.json") && !plugins("opencode.jsonc")
     }
 
+    /// Let a CLI into the folders with its login, and with what else it keeps between runs.
+    pub fn admit(&self, pol: &mut Policy, name: &str, seat: Option<&Seat>) -> Result<()> {
+        for d in self.cfg.harness.get(name).into_iter().flat_map(|h| &h.state_dirs) {
+            let at = self.at_home(d);
+            pol.hidden.retain(|h| *h != at);
+            if seat.is_some_and(|s| s.replaces(d)) {
+                pol.hidden.push(at);
+            } else {
+                std::fs::create_dir_all(&at)?;
+                pol.write.push(at);
+            }
+        }
+        for d in seat.into_iter().flat_map(Seat::folders) {
+            pol.reveal.push(d.clone());
+            pol.write.push(d);
+        }
+        Ok(())
+    }
+
     /// A CLI's own command under the limits its agents have, without a project.
-    pub fn confined(&self, name: &str, args: &[String]) -> Result<tokio::process::Command> {
+    pub fn confined(&self, name: &str, args: &[String]) -> Result<Confined> {
+        self.confined_as(name, args, false)
+    }
+    /// `new`: with a login of Rolica's own even when there is none yet, to sign in.
+    pub fn confined_as(&self, name: &str, args: &[String], new: bool) -> Result<Confined> {
+        let seat = blocking(|| self.logins.enter(name, new))?;
         let h = &self.cfg.harness[name];
         let dir = self.paths.data.join("login").join(name);
         std::fs::create_dir_all(&dir)?;
@@ -86,10 +130,7 @@ impl Engine {
         let mut pol = self.base_policy(&tag);
         pol.reveal.push(dir.clone());
         pol.write = vec![dir.clone()];
-        for d in &h.state_dirs {
-            std::fs::create_dir_all(self.at_home(d))?;
-            pol.write.push(self.at_home(d));
-        }
+        self.admit(&mut pol, name, seat.as_ref())?;
         let mut c = sandbox::command(&pol, &dir.join(format!("{tag}.json")), &h.command)?;
         c.args(args).current_dir(&dir).env_clear().envs(self.env_for(name, &dir, &tag).into_iter().filter(|(k, _)| k != "TERM"));
         if name == "opencode" {
@@ -100,7 +141,13 @@ impl Engine {
         if let Some(t) = std::env::var_os("TERM") {
             c.env("TERM", t);
         }
-        Ok(c)
+        if let Some(s) = &seat {
+            c.envs(s.env());
+            if let Some(d) = s.home() {
+                c.env("HOME", d).env("USERPROFILE", d);
+            }
+        }
+        Ok(Confined { command: c, seat })
     }
 
     /// Everything a CLI needs to run as this role: environment, tools, limits.
@@ -175,7 +222,7 @@ impl Engine {
         mcp.extend(servers.keys().map(|n| Mcp { name: n.clone(), url: format!("{}/gate/{n}", self.base_url), headers: bearer() }));
         policy.reveal.push(store.bundles());
 
-        let system = system(&skills);
+        let system = lang::english(&system(&skills)).into_owned();
         let mut args = cfg.args.clone();
         let watched = !role.tools.is_empty()
             || !role.deny.is_empty()
@@ -278,17 +325,13 @@ impl Engine {
             c["skills"] = json!({"paths":shelves});
             env.push(("OPENCODE_CONFIG_CONTENT".into(), c.to_string()));
         }
-        for (name, h) in &self.cfg.harness {
-            for d in &h.state_dirs {
-                let d = self.at_home(d);
-                if name == &run.harness {
-                    std::fs::create_dir_all(&d)?;
-                    policy.write.push(d);
-                } else if !cfg.state_dirs.iter().any(|o| self.at_home(o) == d) {
-                    policy.hidden.push(d);
-                }
-            }
+        let seat = self.logins.enter(&run.harness, false)?;
+        if let Some(s) = &seat {
+            args.extend(s.args());
+            env.extend(s.env());
         }
+        policy.hidden.extend(self.cfg.harness.values().flat_map(|h| h.state_dirs.iter().map(|d| self.at_home(d))));
+        self.admit(&mut policy, &run.harness, seat.as_ref())?;
         if claude {
             policy.write.push(self.paths.home.join(".claude.json"));
         }
@@ -297,6 +340,10 @@ impl Engine {
         let logins: Vec<PathBuf> = cfg.state_dirs.iter().map(|d| self.at_home(d)).collect();
         theirs.write.retain(|w| !logins.contains(w) && !w.ends_with(".claude.json"));
         theirs.hidden.extend(logins);
+        for d in seat.iter().flat_map(Seat::folders) {
+            theirs.write.retain(|w| *w != d);
+            theirs.reveal.retain(|w| *w != d);
+        }
         let kit = Arc::new(Kit {
             run: run.id.clone(),
             project: run.project.clone(),
@@ -341,6 +388,7 @@ impl Engine {
             hooks: own_hooks,
             resume: (!run.session.is_empty()).then(|| run.session.clone()),
             policy,
+            seat,
             run_dir: dir,
             idle: Duration::from_secs(self.cfg.idle_timeout_minutes * 60),
             total: Duration::from_secs(self.cfg.run_timeout_minutes * 60),
@@ -356,7 +404,7 @@ impl Engine {
     fn base_policy(&self, tag: &str) -> Policy {
         let mut pol = Policy { required: !self.cfg.allow_unsandboxed, tag: tag.into(), ..Default::default() };
         pol.hidden = self.cfg.hidden_paths.iter().map(|h| self.at_home(h)).collect();
-        pol.hidden.extend([self.paths.data.clone(), self.paths.config.clone()]);
+        pol.hidden.extend([self.paths.data.clone(), self.paths.config.clone(), self.logins.root().into()]);
         pol.reveal = vec![self.paths.tools()];
         pol
     }
@@ -404,6 +452,11 @@ impl Engine {
             env.insert("CLAUDE_CODE_USE_POWERSHELL_TOOL".into(), "1".into());
         }
         env.insert("PATH".into(), self.path());
+        if cfg!(unix) {
+            // The CLIs write their commands for these shells, whatever the user likes to type in.
+            let sh = ["bash", "zsh", "sh"].iter().find_map(|s| os::which(s, &env["PATH"]));
+            env.insert("SHELL".into(), sh.unwrap_or_else(|| "/bin/sh".into()).to_string_lossy().into_owned());
+        }
         let t = tmp.to_string_lossy().into_owned();
         for k in ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"] {
             env.insert(k.into(), t.clone());
@@ -494,6 +547,19 @@ impl Engine {
             ".copilot/mcp-config.json",
         ] {
             walk(&self.at_home(f), 0, &mut out);
+        }
+        // The same files next to the logins that Rolica keeps.
+        let own = self.paths.data.join("logins");
+        for f in [
+            "codex/config.toml",
+            "codex/AGENTS.md",
+            "copilot/mcp-config.json",
+            "agy/.gemini/settings.json",
+            "agy/.gemini/GEMINI.md",
+            "agy/.gemini/config",
+            "agy/.gemini/antigravity-cli/settings.json",
+        ] {
+            walk(&own.join(f), 0, &mut out);
         }
         out
     }

@@ -1,8 +1,9 @@
 <script>
   import Icon from './Icon.svelte'
-  import Md from './Md.svelte'
+  import Said from './Said.svelte'
   import Modal from './Modal.svelte'
   import Sure from './Sure.svelte'
+  import { tr } from './lang.svelte.js'
   import { act, get, store } from './store.svelte.js'
 
   /** A project: what the team remembers of it, and its settings. */
@@ -25,7 +26,7 @@
   const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean)
   async function save(e) {
     e.preventDefault()
-    if (await act('project.edit', { project: project.id, name, checks: lines(checks), setup: lines(setup), links: lines(links) })) store.toast('Đã lưu.', false)
+    if (await act('project.edit', { project: project.id, name, checks: lines(checks), setup: lines(setup), links: lines(links) })) store.toast(tr`Saved.`, false)
   }
   async function hide() {
     if (await act('project.edit', { project: project.id, archived: true })) {
@@ -36,27 +37,27 @@
   }
 </script>
 
-<Modal title={desk ? 'Đội ghi nhớ gì từ việc chung' : project.name} {onclose} width="44rem">
+<Modal title={desk ? tr`What the team remembers from general work` : project.name} {onclose} width="44rem">
   {#if !desk}
-    <p class="hint">{project.path}{project.kind === 'git' ? `, nhánh ${project.base_branch}` : ''}</p>
+    <p class="hint">{project.path}{project.kind === 'git' ? tr`, branch ${project.base_branch}` : ''}</p>
     <form class="stack" onsubmit={save}>
-      <label class="f">Tên<input class="field" bind:value={name} /></label>
+      <label class="f">{tr`Name`}<input class="field" bind:value={name} /></label>
       <details open={project.kind === 'git' && !!(checks || setup)}>
-        <summary>Dành cho dự án lập trình</summary>
+        <summary>{tr`For software projects`}</summary>
         <div class="stack">
-          <label class="f">Lệnh kiểm tra<small>Mỗi dòng một lệnh. Phải đạt thì công việc mới được ghép vào. Trưởng nhóm tự tìm nếu bạn để trống.</small><textarea class="field mono" rows="3" bind:value={checks}></textarea></label>
-          <label class="f">Lệnh chuẩn bị<small>Chạy một lần trong mỗi bản làm việc mới, ví dụ npm ci</small><textarea class="field mono" rows="2" bind:value={setup}></textarea></label>
-          <label class="f">Thư mục dùng chung<small>Thư mục ngoài Git mà đội được đọc, ví dụ node_modules</small><textarea class="field mono" rows="2" bind:value={links}></textarea></label>
+          <label class="f">{tr`Checks`}<small>{tr`One command per line. Work is only merged when they pass. If you leave this empty, the leader finds them.`}</small><textarea class="field mono" rows="3" bind:value={checks}></textarea></label>
+          <label class="f">{tr`Preparation`}<small>{tr`Runs once in each new working copy, for example npm ci`}</small><textarea class="field mono" rows="2" bind:value={setup}></textarea></label>
+          <label class="f">{tr`Shared folders`}<small>{tr`Folders outside Git that the team may read, for example node_modules`}</small><textarea class="field mono" rows="2" bind:value={links}></textarea></label>
         </div>
       </details>
-      <div class="row"><button class="btn main">Lưu</button><Sure onsure={hide} ask="Bấm lần nữa để ẩn khỏi danh sách">Ẩn dự án này</Sure><span class="hint">Tệp của bạn vẫn còn nguyên.</span></div>
+      <div class="row"><button class="btn main">{tr`Save`}</button><Sure onsure={hide} ask={tr`Press again to hide it from the list`}>{tr`Hide this project`}</Sure><span class="hint">{tr`Your files stay as they are.`}</span></div>
     </form>
-    <h3>Đội ghi nhớ gì về dự án này</h3>
+    <h3>{tr`What the team remembers about this project`}</h3>
   {/if}
-  {#if notes === null}<p class="dim">Đang mở…</p>
-  {:else if !notes.length}<p class="soft">Chưa có gì. Sau mỗi nhiệm vụ, điều đội rút ra sẽ được kiểm chứng rồi ghi lại, để lần sau làm nhanh và đúng hơn.</p>{/if}
+  {#if notes === null}<p class="dim">{tr`Opening…`}</p>
+  {:else if !notes.length}<p class="soft">{tr`Nothing yet. After each mission, what the team learned is checked and noted here, so that the next one goes faster and better.`}</p>{/if}
   {#each notes ?? [] as n (n.file)}
-    <details class="card"><summary><Icon name="context-keeper" size={18} /><b class="grow">{n.title}</b>{#if n.stale.length}<small>có thể đã cũ</small>{/if}</summary><Md text={n.body} /></details>
+    <details class="card"><summary><Icon name="context-keeper" size={18} /><b class="grow">{n.title}</b>{#if n.stale.length}<small>{tr`may be out of date`}</small>{/if}</summary><Said text={n.body} /></details>
   {/each}
 </Modal>
 

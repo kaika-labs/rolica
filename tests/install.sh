@@ -23,16 +23,16 @@ case "$exe" in
         ;;
     *)
         cpu="$(uname -m | sed 's/arm64/aarch64/')"
-        sys="$([ "$(uname -s)" = Darwin ] && echo apple-darwin || echo unknown-linux-gnu)"
+        sys="$([ "$(uname -s)" = Darwin ] && echo apple-darwin || echo unknown-linux-musl)"
         tar czf "rolica-$cpu-$sys.tar.gz" rolica
         rm rolica
-        shasum -a 256 rolica-* >SHA256SUMS
+        { command -v shasum >/dev/null && shasum -a 256 rolica-* || sha256sum rolica-*; } >SHA256SUMS
         export HOME="$dir/home" DISPLAY= WAYLAND_DISPLAY=
         ROLICA_FROM="file://$dir/pkg" sh "$top/install.sh"
         rolica="$HOME/.local/bin/rolica"
         ;;
 esac
-"$rolica" status | grep -q "Rolica .* tại http"
+"$rolica" status | grep -q "Rolica .* http"
 "$rolica" setup status
 "$rolica" stop
 echo "the installer works"

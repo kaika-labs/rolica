@@ -25,17 +25,22 @@
   --add: light-dark(rgb(29 124 69 / 0.1), rgb(123 207 150 / 0.13));
   --del: light-dark(rgb(191 51 36 / 0.09), rgb(255 138 120 / 0.13));
   --shade: light-dark(rgb(20 45 38 / 0.09), rgb(0 0 0 / 0.34));
-  --sans: 'Be Vietnam Pro', system-ui, sans-serif;
+  --sans: var(--font, 'Be Vietnam Pro'), 'Be Vietnam Pro', var(--more, system-ui), system-ui, sans-serif;
   --mono: 'JetBrains Mono Variable', ui-monospace, monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   font-size: 16px;
 }
+/* The fonts that come with the page have no letters for these. */
+:root:lang(zh) { --more: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC'; }
+:root:lang(ja) { --more: 'Hiragino Sans', 'Yu Gothic UI', 'Noto Sans JP', 'Noto Sans CJK JP'; }
+:root:lang(ko) { --more: 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Noto Sans CJK KR'; }
+:root:lang(hi) { --more: 'Kohinoor Devanagari', 'Nirmala UI', 'Noto Sans Devanagari'; }
 :root[data-theme='light'] { color-scheme: light; }
 :root[data-theme='dark'] { color-scheme: dark; }
-:root[data-size='s'] { font-size: 14.5px; }
-:root[data-size='l'] { font-size: 18.5px; }
 * { box-sizing: border-box; }
 html, body, #app { height: 100%; margin: 0; }
+/* What fits depends on the size of the text as much as on that of the window. */
+#app { container-type: inline-size; }
 body { background: var(--bg); color: var(--text); font: 1rem/1.55 var(--sans); -webkit-font-smoothing: antialiased; overflow: hidden; }
 button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; }
 button { background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; }
@@ -116,7 +121,7 @@ label.f .field { font-weight: 400; }
 dialog { color: inherit; background: var(--panel); border: 1px solid var(--line2); border-radius: 1.1rem; padding: 0; box-shadow: 0 1.5rem 4rem var(--shade), 0 0 0 100vmax light-dark(rgb(16 32 28 / 0.32), rgb(0 0 0 / 0.55)); animation: rise 0.25s var(--ease); max-height: min(88vh, 60rem); }
 dialog::backdrop { background: none; }
 @keyframes rise { from { opacity: 0; transform: translateY(0.8rem); } }
-@media (max-width: 860px) { .page > div { padding: 1.4rem 1rem 3rem; } }
+@container (max-width: 53.75rem) { .page > div { padding: 1.4rem 1rem 3rem; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

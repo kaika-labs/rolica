@@ -7,6 +7,7 @@ use crate::{
     engine::Engine,
     gate::Kit,
     harness::clip,
+    lang,
     model::Project,
     os,
     sandbox::{self},
@@ -25,33 +26,33 @@ use tokio::io::AsyncWriteExt;
 
 /// Rolica's own tools, in the user's words.
 const OWN: &[(&str, &str)] = &[
-    ("submit_report", "Nộp báo cáo"),
-    ("tell_team", "Nhắn cho đội"),
-    ("ask_teammate", "Hỏi đồng đội"),
-    ("team_status", "Xem đội làm đến đâu"),
-    ("project_overview", "Xem tình hình chung"),
-    ("list_roles", "Xem đội có những ai"),
-    ("get_role", "Xem một vai trò"),
-    ("create_role", "Viết vai trò"),
-    ("list_store", "Xem kho công cụ"),
-    ("search_store", "Tìm trong kho công cụ"),
-    ("propose_install", "Đề nghị cài thêm công cụ"),
-    ("create_skill", "Viết kỹ năng"),
-    ("list_projects", "Xem các dự án"),
-    ("open_project", "Mở một dự án"),
-    ("propose_plan", "Gửi kế hoạch"),
-    ("mission_status", "Xem nhiệm vụ đến đâu"),
-    ("read_task", "Đọc kết quả một việc"),
-    ("read_diff", "Xem mọi thay đổi"),
-    ("add_tasks", "Thêm việc"),
-    ("retry_task", "Giao làm lại một việc"),
-    ("cancel_task", "Bỏ một việc"),
-    ("message_task", "Nhắn cho người đang làm"),
-    ("submit_for_review", "Gửi kết quả cho bạn"),
-    ("ask_user", "Hỏi bạn"),
-    ("configure_project", "Cài đặt dự án"),
-    ("read_context", "Đọc ghi nhớ của đội"),
-    ("propose_preference", "Đề nghị một quy tắc chung"),
+    ("submit_report", tr!("Handing in the report")),
+    ("tell_team", tr!("Writing to the team")),
+    ("ask_teammate", tr!("Asking a teammate")),
+    ("team_status", tr!("Seeing how far the team is")),
+    ("project_overview", tr!("Looking at the overall state")),
+    ("list_roles", tr!("Seeing who is in the team")),
+    ("get_role", tr!("Looking at a role")),
+    ("create_role", tr!("Writing a role")),
+    ("list_store", tr!("Looking at the store")),
+    ("search_store", tr!("Searching the store")),
+    ("propose_install", tr!("Suggesting something to install")),
+    ("create_skill", tr!("Writing a skill")),
+    ("list_projects", tr!("Looking at the projects")),
+    ("open_project", tr!("Opening a project")),
+    ("propose_plan", tr!("Sending the plan")),
+    ("mission_status", tr!("Seeing how the mission is going")),
+    ("read_task", tr!("Reading the result of a task")),
+    ("read_diff", tr!("Looking at all changes")),
+    ("add_tasks", tr!("Adding tasks")),
+    ("retry_task", tr!("Sending a task back")),
+    ("cancel_task", tr!("Dropping a task")),
+    ("message_task", tr!("Writing to somebody at work")),
+    ("submit_for_review", tr!("Sending you the result")),
+    ("ask_user", tr!("Asking you")),
+    ("configure_project", tr!("Setting up the project")),
+    ("read_context", tr!("Reading the team's notes")),
+    ("propose_preference", tr!("Suggesting a rule for all")),
 ];
 
 /// One use of a tool, whatever the CLI calls it.
@@ -145,35 +146,40 @@ impl Use {
         let on = self.on.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
         let near = |p: &str| {
             let p = ['/', std::path::MAIN_SEPARATOR].iter().fold(p.to_string(), |p, sep| p.replace(&format!("{}{sep}", cwd.display()), ""));
-            if p == cwd.to_string_lossy() { "thư mục làm việc".to_string() } else { p }
+            if p == cwd.to_string_lossy() { tr!("the work folder").to_string() } else { p }
         };
         let seek = self.input["pattern"].as_str().or(self.input["query"].as_str());
         // Copilot calls Rolica's own tools a way of reading or searching.
         let own = on.strip_prefix("rolica-").and_then(|on| OWN.iter().find(|(n, _)| *n == on));
         let text = match self.tool.as_str() {
             _ if own.is_some() => own.map(|(_, say)| say.to_string()).unwrap_or_default(),
-            "shell" => format!("Chạy lệnh: {}", near(on)),
-            "edit" if on.is_empty() => "Sửa tệp".into(),
+            "shell" => tr!("Running: {0}", near(on)),
+            "edit" if on.is_empty() => tr!("Changing files").into(),
             "edit" => {
                 let new = self.input["content"].is_string() || self.input["file_text"].is_string();
                 let more = self.on.lines().count() - 1;
-                format!("{} {}{}", if new { "Viết" } else { "Sửa" }, near(on), if more > 0 { format!(" và {more} tệp khác") } else { String::new() })
+                format!(
+                    "{} {}{}",
+                    if new { tr!("Writing") } else { tr!("Changing") },
+                    near(on),
+                    if more > 0 { tr!(" and {0} more {0:file|files}", more) } else { String::new() }
+                )
             }
             "read" => match seek {
-                Some(p) => format!("Tìm “{p}”"),
-                None if on.is_empty() => "Đọc tệp".into(),
-                None => format!("Đọc {}", near(on)),
+                Some(p) => tr!("Looking for “{0}”", p),
+                None if on.is_empty() => tr!("Reading a file").into(),
+                None => tr!("Reading {0}", near(on)),
             },
-            "web" if on.starts_with("http") => format!("Mở trang {}", on.split('/').nth(2).unwrap_or(on)),
-            "web" => format!("Tìm trên mạng: {on}"),
-            "skill" => format!("Xem kỹ năng {on}"),
-            "think" => "Suy nghĩ".into(),
-            "todowrite" | "update_plan" => "Sắp xếp các bước".into(),
-            "toolsearch" => "Tìm công cụ phù hợp".into(),
+            "web" if on.starts_with("http") => tr!("Opening {0}", on.split('/').nth(2).unwrap_or(on)),
+            "web" => tr!("Searching the web: {0}", on),
+            "skill" => tr!("Looking at the skill {0}", on),
+            "think" => tr!("Thinking").into(),
+            "todowrite" | "update_plan" => tr!("Ordering the steps").into(),
+            "toolsearch" => tr!("Looking for a fitting tool").into(),
             t => {
                 let own = OWN.iter().find(|(n, _)| t.ends_with(n) || on.contains(n)).map(|(_, say)| say.to_string());
                 own.unwrap_or_else(|| match t.strip_prefix("mcp:").and_then(|r| r.split_once('/')) {
-                    Some((server, tool)) => format!("Dùng {server}: {}", tool.replace(['_', '-'], " ")),
+                    Some((server, tool)) => tr!("Using {0}: {1}", server, tool.replace(['_', '-'], " ")),
                     None if on.is_empty() => t.to_string(),
                     None => near(on),
                 })
@@ -482,20 +488,20 @@ pub struct Hook {
 
 /// Moments a hook can wait for: name, explanation, whether the hook may refuse.
 pub const EVENTS: &[(&str, &str, bool)] = &[
-    ("mission.proposed", "trưởng nhóm vừa gửi kế hoạch chờ bạn duyệt", false),
-    ("mission.approved", "bạn vừa duyệt một kế hoạch", false),
-    ("mission.review", "đội làm xong, chờ bạn xem kết quả", false),
-    ("merge.before", "trước khi đưa kết quả vào dự án", true),
-    ("mission.merged", "kết quả đã được đưa vào dự án", false),
-    ("mission.undone", "bạn vừa hoàn tác một kết quả", false),
-    ("mission.cancelled", "một nhiệm vụ bị huỷ", false),
-    ("task.before", "trước khi giao một việc cho agent", true),
-    ("task.done", "một việc xong", false),
-    ("task.blocked", "một việc bị kẹt", false),
-    ("tool.before", "trước mỗi lần agent dùng công cụ", true),
-    ("tool.after", "sau mỗi lần agent dùng công cụ", false),
-    ("question", "trưởng nhóm hỏi bạn một câu", false),
-    ("quota", "một CLI hết hạn mức", false),
+    ("mission.proposed", tr!("the leader has sent a plan for you to approve"), false),
+    ("mission.approved", tr!("you have approved a plan"), false),
+    ("mission.review", tr!("the team is done and waits for you to look"), false),
+    ("merge.before", tr!("before a result goes into the project"), true),
+    ("mission.merged", tr!("a result has gone into the project"), false),
+    ("mission.undone", tr!("you have undone a result"), false),
+    ("mission.cancelled", tr!("a mission was cancelled"), false),
+    ("task.before", tr!("before a task goes to an agent"), true),
+    ("task.done", tr!("a task is done"), false),
+    ("task.blocked", tr!("a task is stuck"), false),
+    ("tool.before", tr!("before each use of a tool"), true),
+    ("tool.after", tr!("after each use of a tool"), false),
+    ("question", tr!("the leader asks you something"), false),
+    ("quota", tr!("a CLI has used up its quota"), false),
 ];
 
 #[derive(Default, Serialize, Deserialize)]
@@ -507,16 +513,19 @@ struct File {
 impl Hook {
     pub fn check(&self) -> Result<()> {
         let e = EVENTS.iter().find(|e| e.0 == self.on);
-        ensure!(e.is_some(), "không có sự kiện \"{}\"; có: {}", self.on, EVENTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", "));
+        ensure!(e.is_some(), tr!("there is no event \"{0}\"; there are: {1}", self.on, EVENTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", ")));
         let n = [&self.run, &self.url, &self.text].iter().filter(|s| !s.trim().is_empty()).count();
-        ensure!(n == 1, "mỗi hook cần đúng một trong ba: run, url hoặc text");
+        ensure!(n == 1, tr!("each hook needs exactly one of three: run, url or text"));
         ensure!(
             self.url.is_empty() || self.url.starts_with("https://") || self.url.starts_with("http://"),
-            "url của hook phải bắt đầu bằng http:// hoặc https://"
+            tr!("the url of a hook must begin with http:// or https://")
         );
-        ensure!(self.text.is_empty() || matches!(self.on.as_str(), "task.before" | "tool.after"), "text chỉ dùng được với task.before và tool.after");
+        ensure!(
+            self.text.is_empty() || matches!(self.on.as_str(), "task.before" | "tool.after"),
+            tr!("text only works with task.before and tool.after")
+        );
         if !self.tool.is_empty() {
-            ensure!(self.on.starts_with("tool."), "tool chỉ dùng được với tool.before và tool.after");
+            ensure!(self.on.starts_with("tool."), tr!("tool only works with tool.before and tool.after"));
             valid_rule(&self.tool)?;
         }
         Ok(())
@@ -638,7 +647,7 @@ impl Engine {
         let mut all = self.hooks()?;
         let n = all.len();
         all.retain(|h| h.name != name);
-        ensure!(all.len() < n, "không có hook tên {name}");
+        ensure!(all.len() < n, tr!("there is no hook called {0}", name));
         self.write_hooks(all)
     }
     fn write_hooks(&self, hook: Vec<Hook>) -> Result<()> {
@@ -702,7 +711,7 @@ impl Engine {
                         "",
                         "system",
                         "notice",
-                        &format!("Hook \"{}\" không chạy được: {}", h.name, clip(&format!("{e:#}"), 300)),
+                        &tr!("The hook \"{0}\" did not run: {1}", h.name, clip(&format!("{e:#}"), 300)),
                         Value::Null,
                     );
                 }
@@ -743,7 +752,7 @@ impl Engine {
         let p = self.project(crate::model::DESK).ok();
         let data = json!({
             "event":h.on,"test":true,"project":p.as_ref().map(|p| json!({"id":p.id,"name":p.name,"path":p.path})),"role":h.role,"cli":h.cli,
-            "id":"mis_test","title":"Chạy thử hook","tool":"shell","on":"echo test","input":{"command":"echo test"},
+            "id":"mis_test","title":tr!("A test of the hook"),"tool":"shell","on":"echo test","input":{"command":"echo test"},
         });
         self.call(h, p.as_ref(), &data).await
     }
@@ -767,16 +776,16 @@ impl Engine {
     /// A note on the desktop when the user is needed and is not looking at Rolica.
     fn pop_up(&self, event: &str, project: &str, data: &Value) {
         let text = match event {
-            "mission.proposed" => "Kế hoạch đã sẵn sàng, mời bạn xem và duyệt",
-            "mission.review" => "Đội đã làm xong, mời bạn xem kết quả",
-            "question" => "Trưởng nhóm có câu hỏi cho bạn",
+            "mission.proposed" => tr!("The plan is ready for you to look at and approve"),
+            "mission.review" => tr!("The team is done, please look at the result"),
+            "question" => tr!("The leader has a question for you"),
             _ => return,
         };
         if self.watched() {
             return;
         }
         let name = self.project(project).map(|p| p.name).unwrap_or_default();
-        os::notify(&format!("Rolica · {name}"), &format!("{text}: {}", data["title"].as_str().unwrap_or("")));
+        os::notify(&lang::local(&format!("Rolica · {name}")), &lang::local(&format!("{text}: {}", data["title"].as_str().unwrap_or(""))));
     }
 
     /// Before a tool is used: the role's rules, the user's hooks, then the hooks of its plugins.
@@ -853,6 +862,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::local;
     fn sh(c: &str) -> Use {
         Use::named("Bash", &json!({"command":c}))
     }
@@ -863,7 +873,7 @@ mod tests {
     #[test]
     fn words_for_the_user() {
         let at = Path::new("/w/t1");
-        let say = |name: &str, input: Value| Use::named(name, &input).plain(at);
+        let say = |name: &str, input: Value| local(&Use::named(name, &input).plain(at));
         assert_eq!(say("Read", json!({"file_path":"/w/t1/src/a.rs"})), "Đọc src/a.rs");
         assert_eq!(say("Grep", json!({"pattern":"fn main","path":"/w/t1"})), "Tìm “fn main”");
         assert_eq!(say("Write", json!({"file_path":"/w/t1/b.md","content":"x"})), "Viết b.md");
@@ -871,7 +881,7 @@ mod tests {
         assert_eq!(say("WebFetch", json!({"url":"https://example.com/a?b"})), "Mở trang example.com");
         assert_eq!(say("mcp__rolica__tell_team", json!({})), "Nhắn cho đội");
         assert_eq!(say("mcp__github__get_issue", json!({})), "Dùng github: get issue");
-        let acp = |v: Value| Use::asked(&v).plain(at);
+        let acp = |v: Value| local(&Use::asked(&v).plain(at));
         assert_eq!(acp(json!({"kind":"read","title":"Read file","locations":[{"path":"/w/t1/x.csv"}]})), "Đọc x.csv");
         assert_eq!(acp(json!({"kind":"other","title":"rolica_submit_report"})), "Nộp báo cáo");
         assert_eq!(acp(json!({"kind":"other","title":"Something else"})), "Something else");
@@ -953,12 +963,15 @@ mod tests {
             let u = Use::named("apply_patch", &p);
             assert_eq!(u.on, "ok.txt\nsecret/a");
             assert!(refusal(&[], &no, &u).is_some());
-            assert_eq!(u.plain(Path::new("/work")), "Sửa ok.txt và 1 tệp khác");
+            assert_eq!(local(&u.plain(Path::new("/work"))), "Sửa ok.txt và 1 tệp khác");
         }
         let u = Use::asked(&json!({"kind":"edit","title":"apply_patch","rawInput":patch}));
         assert!(refusal(&[], &no, &u).is_some() && refusal(&v(&["edit(*.txt)"]), &[], &u).is_some());
         assert!(refusal(&v(&["edit(*.txt)", "edit(secret/*)"]), &[], &u).is_none(), "each file by its own rule");
-        assert_eq!(Use::asked(&json!({"kind":"read","title":"rolica-list_roles","rawInput":{}})).plain(Path::new("/w")), "Xem đội có những ai");
+        assert_eq!(
+            local(&Use::asked(&json!({"kind":"read","title":"rolica-list_roles","rawInput":{}})).plain(Path::new("/w"))),
+            "Xem đội có những ai"
+        );
 
         assert!(refusal(&[], &no, &Use::named("write_stdin", &json!({"chars":"git push\n"}))).is_some());
 

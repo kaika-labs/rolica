@@ -124,6 +124,12 @@ pub fn no_window(c: &mut tokio::process::Command) {
 pub fn no_window_std(c: &mut Command) {
     c.creation_flags(CREATE_NO_WINDOW);
 }
+pub fn memory_dir() -> Option<PathBuf> {
+    None
+}
+pub fn is_admin() -> bool {
+    false
+}
 pub fn has_developer_tools() -> bool {
     true
 }
@@ -151,7 +157,7 @@ pub fn few_heaps() {}
 
 /// Programs started from the desktop have the user's whole PATH here. Installers change it
 /// for new programs only, so the current value is read as well.
-pub fn login_path() -> String {
+pub fn login_path(_: &Path) -> String {
     let have = std::env::var("PATH").unwrap_or_default();
     let ask = "[Environment]::GetEnvironmentVariable('Path','User') + ';' + [Environment]::GetEnvironmentVariable('Path','Machine')";
     let o = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", ask]).creation_flags(CREATE_NO_WINDOW).output();
@@ -191,12 +197,12 @@ pub fn open_path(p: &Path) -> Result<()> {
     Ok(quiet("explorer", &[&p.to_string_lossy()])?)
 }
 
-pub fn open_terminal(exe: &Path, args: &[&str], title: &str) -> Result<()> {
+pub fn open_terminal(exe: &Path, args: &[&str], title: &str, _: &Path) -> Result<()> {
     const CREATE_NEW_CONSOLE: u32 = 0x10;
     let mut c = Command::new("cmd");
     // `raw_arg`, because cmd does not follow the usual quoting of arguments.
     let line = args.iter().fold(format!("\"{}\"", exe.display()), |s, a| format!("{s} \"{a}\""));
-    c.raw_arg(format!("/d /s /k \"title {title} & {line} & echo. & echo Co the dong cua so nay.\"")).creation_flags(CREATE_NEW_CONSOLE);
+    c.raw_arg(format!("/d /s /k \"title {title} & {line} & echo.\"")).creation_flags(CREATE_NEW_CONSOLE);
     c.spawn()?;
     Ok(())
 }

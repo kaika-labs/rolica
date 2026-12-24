@@ -171,7 +171,8 @@ fn whereabouts(p: &TaskPrompt) -> String {
 
 /// The folder on the desk that a mission's results go to.
 pub fn folder_of(m: &Mission) -> String {
-    let s: String = m.title.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).take(60).collect();
+    let s: String =
+        crate::lang::theirs(&m.title).chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).take(60).collect();
     let s = s.trim_matches([' ', '.']).to_string();
     if s.is_empty() { m.id.clone() } else { s }
 }

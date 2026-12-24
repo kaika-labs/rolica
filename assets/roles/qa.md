@@ -1,7 +1,7 @@
 +++
 name = "qa"
-title = "Dùng thử (QA)"
-description = "Dùng thử phần mềm đã làm xong như một người dùng, theo đúng yêu cầu và cả những tình huống bất ngờ. Dùng sau khi lập trình xong. Không dùng để soát cách viết mã hay kiến trúc."
+title = "Tester (QA)"
+description = "Tries finished software as a user would, by its requirements and in unexpected situations. Use after development. Not for reviewing code style or architecture."
 access = "verify"
 gate = true
 +++

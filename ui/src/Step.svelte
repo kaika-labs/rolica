@@ -4,6 +4,8 @@
   import Diff from './Diff.svelte'
   import Icon from './Icon.svelte'
   import Md from './Md.svelte'
+  import Said from './Said.svelte'
+  import { tr } from './lang.svelte.js'
   import { ACCESS, RUN, TASK, clock, count, harness, parseDiff, span } from './lib.js'
   import { act, get, store } from './store.svelte.js'
 
@@ -56,7 +58,7 @@
     }
     return out
   })
-  const TABS = [['log', 'Đang làm gì'], ['report', 'Báo cáo'], ['diff', 'Thay đổi'], ['brief', 'Yêu cầu']]
+  const TABS = [['log', tr`What it is doing`], ['report', tr`Report`], ['diff', tr`Changes`], ['brief', tr`Request`]]
   let mission = $derived(task && store.mission[task.mission])
   /** Who does it can be changed until somebody has begun. */
   let movable = $derived(task && ['pending', 'blocked'].includes(task.status) && mission && !['merged', 'rejected', 'cancelled'].includes(mission.status))
@@ -68,7 +70,7 @@
   async function retry() {
     if (await act('task.retry', { id: task.id, text: help })) help = ''
   }
-  const SEV = { high: ['Nặng', 'var(--bad)'], medium: ['Vừa', 'var(--you)'], low: ['Nhẹ', 'var(--dim)'] }
+  const SEV = { high: [tr`Serious`, 'var(--bad)'], medium: [tr`Medium`, 'var(--you)'], low: [tr`Minor`, 'var(--dim)'] }
   const pretty = (s) => {
     try {
       return JSON.stringify(JSON.parse(s), null, 2).replaceAll('\\n', '\n')
@@ -79,24 +81,24 @@
 </script>
 
 {#if task}
-  <aside aria-label="Chi tiết công việc">
+  <aside aria-label={tr`Details of the task`}>
     <header>
       <Avatar role={task.role} size={44} busy={task.status === 'running'} cli={run?.harness ?? task.cli} />
       <div class="grow"><b>{task.title}</b><small><span style:color={TASK[task.status].color}>{TASK[task.status].text}</span> · {store.role(task.role)?.title ?? task.role} · <span title={ACCESS[task.access][1]}>{ACCESS[task.access][0].toLowerCase()}</span></small></div>
-      {#if run?.status === 'running'}<button class="btn small" onclick={() => act('run.stop', { id: run.id })} title="Dừng người này; việc sẽ được giao lại"><Icon name="stop" size={15} />Dừng</button>{/if}
-      <button class="btn quiet square" onclick={() => (store.view.task = '')} aria-label="Đóng"><Icon name="close" size={19} /></button>
+      {#if run?.status === 'running'}<button class="btn small" onclick={() => act('run.stop', { id: run.id })} title={tr`Stop this person; the work is handed out again`}><Icon name="stop" size={15} />{tr`Stop`}</button>{/if}
+      <button class="btn quiet square" onclick={() => (store.view.task = '')} aria-label={tr`Close`}><Icon name="close" size={19} /></button>
     </header>
     {#if task.status === 'blocked'}
       <form class="stuck" onsubmit={(e) => { e.preventDefault(); retry() }}>
-        <p><b>Việc này bị vướng.</b> {task.waiting} Trưởng nhóm đang tìm cách xử lý; bạn cũng có thể chỉ thêm rồi cho làm lại.</p>
-        <div class="row"><input class="field" bind:value={help} placeholder="Chỉ dẫn thêm (không bắt buộc)" /><button class="btn main">Làm lại</button></div>
+        <p><b>{tr`This task is stuck.`}</b> {tr`${task.waiting} The leader is looking for a way; you can also add some guidance and have it done again.`}</p>
+        <div class="row"><input class="field" bind:value={help} placeholder={tr`More guidance (optional)`} /><button class="btn main">{tr`Do it again`}</button></div>
       </form>
     {/if}
     {#if movable}
       <div class="who">
-        <label>Người làm<select class="field" value={task.role} onchange={(e) => assign({ role: e.target.value })}>{#each fits as r (r.name)}<option value={r.name}>{r.title}</option>{/each}{#if !fits.some((r) => r.name === task.role)}<option value={task.role}>{task.role}</option>{/if}</select></label>
-        <label>Dùng AI<select class="field" value={task.cli} onchange={(e) => assign({ cli: e.target.value, model: '' })}><option value="">Tự chọn</option>{#each clis as h (h.name)}<option value={h.name}>{harness(h.name).name}</option>{/each}</select></label>
-        {#if models.length}<label>Mô hình AI<select class="field" value={task.model} onchange={(e) => assign({ model: e.target.value })}><option value="">Tự chọn</option>{#each models as m}<option>{m}</option>{/each}</select></label>{/if}
+        <label>{tr`Who does it`}<select class="field" value={task.role} onchange={(e) => assign({ role: e.target.value })}>{#each fits as r (r.name)}<option value={r.name}>{r.title}</option>{/each}{#if !fits.some((r) => r.name === task.role)}<option value={task.role}>{task.role}</option>{/if}</select></label>
+        <label>{tr`Uses the AI`}<select class="field" value={task.cli} onchange={(e) => assign({ cli: e.target.value, model: '' })}><option value="">{tr`Automatic`}</option>{#each clis as h (h.name)}<option value={h.name}>{harness(h.name).name}</option>{/each}</select></label>
+        {#if models.length}<label>{tr`AI model`}<select class="field" value={task.model} onchange={(e) => assign({ model: e.target.value })}><option value="">{tr`Automatic`}</option>{#each models as m}<option>{m}</option>{/each}</select></label>{/if}
       </div>
     {/if}
     {#if runs.length}
@@ -116,12 +118,12 @@
 
     <div class="pane" bind:this={pane} onscroll={() => (stick = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 60)}>
       {#if tab === 'log'}
-        {#if !run}<p class="dim">Chưa ai bắt đầu việc này. {task.status === 'blocked' ? '' : task.waiting}</p>{/if}
-        {#if store.log.more}<button class="btn small quiet" onclick={() => store.olderLog()}>Phần trước đó</button>{/if}
+        {#if !run}<p class="dim">{tr`Nobody has started this yet. ${task.status === 'blocked' ? '' : task.waiting}`}</p>{/if}
+        {#if store.log.more}<button class="btn small quiet" onclick={() => store.olderLog()}>{tr`Earlier part`}</button>{/if}
         {#each entries as e (e.seq)}
-          {#if e.kind === 'text'}<div class="say"><Md text={e.text} /></div>
-          {:else if e.kind === 'thinking'}<details class="th"><summary>Suy nghĩ</summary><p>{e.text}</p></details>
-          {:else if e.kind === 'prompt'}<details class="th"><summary>Yêu cầu đã gửi</summary><pre>{e.text}</pre></details>
+          {#if e.kind === 'text'}<div class="say"><Said text={e.text} /></div>
+          {:else if e.kind === 'thinking'}<details class="th"><summary>{tr`Thinking`}</summary><Said text={e.text}>{#snippet show([t])}<p>{t}</p>{/snippet}</Said></details>
+          {:else if e.kind === 'prompt'}<details class="th"><summary>{tr`Request that was sent`}</summary><Said text={e.text}>{#snippet show([t])}<pre>{t}</pre>{/snippet}</Said></details>
           {:else if e.kind === 'tool'}
             <div class="tool">
               <button onclick={() => (open[e.seq] = !open[e.seq])}>
@@ -141,38 +143,39 @@
       {:else if tab === 'report'}
         {#if task.report}
           {@const r = task.report}
-          {#if r.verdict}<p class="verdict" style:color={r.verdict === 'pass' ? 'var(--ok)' : 'var(--bad)'}>{r.verdict === 'pass' ? 'Đạt' : 'Yêu cầu sửa'}</p>{/if}
-          <Md text={r.summary} />
+          {#if r.verdict}<p class="verdict" style:color={r.verdict === 'pass' ? 'var(--ok)' : 'var(--bad)'}>{r.verdict === 'pass' ? tr`Passed` : tr`Changes requested`}</p>{/if}
+          <Said text={r.summary} />
           {#if r.findings.length}
-            <h3>Điều cần sửa</h3>
+            <h3>{tr`What should change`}</h3>
             {#each r.findings as f}
               <div class="find">
                 <span style:color={SEV[f.severity]?.[1]}>{SEV[f.severity]?.[0] ?? f.severity}</span>
-                <div><b>{f.title}</b>{#if f.file}<code>{f.file}{f.line ? `:${f.line}` : ''}</code>{/if}<Md text={f.detail} /></div>
+                <Said text={[f.title, f.detail]}>{#snippet show([title, detail])}<b>{title}</b>{#if f.file}<code>{f.file}{f.line ? `:${f.line}` : ''}</code>{/if}<Md text={detail} />{/snippet}</Said>
               </div>
             {/each}
           {/if}
-          {#if r.evidence.length}<h3>Bằng chứng</h3><ul>{#each r.evidence as e}<li>{e}</li>{/each}</ul>{/if}
-          {#if r.learnings.length}<h3>Điều rút ra</h3><ul>{#each r.learnings as l}<li>{l.note}</li>{/each}</ul>{/if}
-        {:else}<p class="dim">Chưa có báo cáo.</p>{/if}
+          {#if r.evidence.length}<h3>{tr`Evidence`}</h3><Said text={r.evidence}>{#snippet show(all)}<ul>{#each all as e}<li>{e}</li>{/each}</ul>{/snippet}</Said>{/if}
+          {#if r.learnings.length}<h3>{tr`What was learned`}</h3><Said text={r.learnings.map((l) => l.note)}>{#snippet show(all)}<ul>{#each all as l}<li>{l}</li>{/each}</ul>{/snippet}</Said>{/if}
+        {:else}<p class="dim">{tr`No report yet.`}</p>{/if}
       {:else if tab === 'diff'}
-        {#if files === null}<p class="dim">Đang tải…</p>{:else if !files.length}<p class="dim">Chưa có thay đổi.</p>{/if}
+        {#if files === null}<p class="dim">{tr`Loading…`}</p>{:else if !files.length}<p class="dim">{tr`No changes yet.`}</p>{/if}
         {#each files ?? [] as f (f.path)}
           <section class="file"><h4><code class="cut">{f.path}</code><span class="num"><b class="a">+{f.add}</b> <b class="d">−{f.del}</b></span></h4><Diff file={f} /></section>
         {/each}
       {:else}
-        <Md text={task.brief} />
-        {#if task.acceptance.length}<h3>Tiêu chí</h3><ul>{#each task.acceptance as a}<li>{a}</li>{/each}</ul>{/if}
-        {#if task.feedback.length}<h3>Góp ý cần xử lý</h3>{#each task.feedback as f}<Md text={f} />{/each}{/if}
-        {#if task.files.length}<h3>Phạm vi</h3><p><code>{task.files.join(', ')}</code></p>{/if}
+        {#if task.about}<p>{task.about}</p>{/if}
+        <Said text={task.brief} />
+        {#if task.acceptance.length}<h3>{tr`Criteria`}</h3><Said text={task.acceptance}>{#snippet show(all)}<ul>{#each all as a}<li>{a}</li>{/each}</ul>{/snippet}</Said>{/if}
+        {#if task.feedback.length}<h3>{tr`Comments to deal with`}</h3>{#each task.feedback as f}<Said text={f} />{/each}{/if}
+        {#if task.files.length}<h3>{tr`Scope`}</h3><p><code>{task.files.join(', ')}</code></p>{/if}
       {/if}
     </div>
     {#if run && tab === 'log'}
       <footer class="num">
         <span>{RUN[run.status].text}</span>
         <span>{span((run.ended ? new Date(run.ended) : store.now) - new Date(run.started))}</span>
-        <span>{run.usage.tool_calls} thao tác</span>
-        {#if run.usage.input_tokens + run.usage.output_tokens}<span title="Token là đơn vị các hãng AI dùng để tính lượng chữ: {count(run.usage.input_tokens)} đọc vào, {count(run.usage.output_tokens)} viết ra, {count(run.usage.cached_tokens)} dùng lại">{count(run.usage.input_tokens + run.usage.output_tokens)} token</span>{/if}
+        <span>{tr`${run.usage.tool_calls} {0:step|steps}`}</span>
+        {#if run.usage.input_tokens + run.usage.output_tokens}<span title={tr`A token is the unit in which AI makers count text: ${count(run.usage.input_tokens)} read, ${count(run.usage.output_tokens)} written, ${count(run.usage.cached_tokens)} used again`}>{count(run.usage.input_tokens + run.usage.output_tokens)} token</span>{/if}
         <span>{harness(run.harness).name}{run.used_model || run.model ? `, ${run.used_model || run.model}` : ''}</span>
       </footer>
     {/if}

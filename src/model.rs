@@ -257,6 +257,9 @@ pub struct Task {
     #[serde(default)]
     pub model: String,
     pub brief: String,
+    /// The brief in one sentence in the user's language; empty when that is English.
+    #[serde(default)]
+    pub about: String,
     #[serde(default)]
     pub depends_on: Vec<String>,
     #[serde(default)]
@@ -342,6 +345,9 @@ pub enum Verdict {
 pub struct Report {
     pub status: ReportStatus,
     pub summary: String,
+    /// The result in one sentence in the user's language; empty when that is English.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary_local: String,
     #[serde(default)]
     pub verdict: Option<Verdict>,
     #[serde(default)]
@@ -552,6 +558,9 @@ pub struct HarnessState {
     pub login: String,
     #[serde(default)]
     pub max_access: Access,
+    /// Who has its login: rolica (encrypted), file (the CLI itself, unencrypted), system (some other way).
+    #[serde(default)]
+    pub kept: String,
     /// Kept back by the user for tasks that name it.
     #[serde(default)]
     pub on_request: bool,

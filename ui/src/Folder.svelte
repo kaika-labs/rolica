@@ -1,6 +1,7 @@
 <script>
   import Icon from './Icon.svelte'
   import Modal from './Modal.svelte'
+  import { tr } from './lang.svelte.js'
   import { act, get, store } from './store.svelte.js'
 
   let { onclose } = $props()
@@ -42,31 +43,31 @@
   const focus = (n) => n.focus()
 </script>
 
-<Modal title="Thêm dự án" {onclose} width="38rem">
+<Modal title={tr`Add a project`} {onclose} width="38rem">
   <div class="tabs" role="tablist">
-    <button role="tab" aria-selected={mode === 'new'} class:on={mode === 'new'} onclick={() => (mode = 'new')}><Icon name="plus" size={18} />Tạo mới</button>
-    <button role="tab" aria-selected={mode === 'old'} class:on={mode === 'old'} onclick={() => (mode = 'old')}><Icon name="folder" size={18} />Chọn thư mục có sẵn</button>
+    <button role="tab" aria-selected={mode === 'new'} class:on={mode === 'new'} onclick={() => (mode = 'new')}><Icon name="plus" size={18} />{tr`Create new`}</button>
+    <button role="tab" aria-selected={mode === 'old'} class:on={mode === 'old'} onclick={() => (mode = 'old')}><Icon name="folder" size={18} />{tr`Choose a folder you have`}</button>
   </div>
   {#if mode === 'new'}
     <form class="stack" onsubmit={make}>
-      <label class="f">Dự án tên là gì?<input class="field" bind:value={name} {@attach focus} placeholder="Ví dụ: Đám cưới, Báo cáo quý 1, Trang web cửa hàng" autocomplete="off" /></label>
-      <p class="hint">Rolica tạo một thư mục cùng tên trong <b>{store.meta.new_home.replace(store.meta.home, 'Thư mục cá nhân')}</b> và để mọi kết quả ở đó.</p>
-      <label class="switch"><input type="checkbox" bind:checked={git} /><span>Đây là dự án lập trình<br /><small class="hint">Quản lý bằng Git. Không rõ thì cứ để tắt.</small></span></label>
-      <button class="btn main big" disabled={busy || !name.trim()}>Tạo dự án</button>
+      <label class="f">{tr`What is the project called?`}<input class="field" bind:value={name} {@attach focus} placeholder={tr`For example: Wedding, First quarter report, Shop website`} autocomplete="off" /></label>
+      <p class="hint">{tr`Rolica makes a folder of that name and puts all results there:`} <b>{store.meta.new_home.replace(store.meta.home, tr`Personal folder`)}</b></p>
+      <label class="switch"><input type="checkbox" bind:checked={git} /><span>{tr`This is a software project`}<br /><small class="hint">{tr`Managed with Git. If you are not sure, leave it off.`}</small></span></label>
+      <button class="btn main big" disabled={busy || !name.trim()}>{tr`Create project`}</button>
     </form>
   {:else if at}
     <div class="where">
-      <button class="btn small quiet" disabled={!at.parent} onclick={() => look(at.parent)}><Icon name="up" size={16} />Lên trên</button>
+      <button class="btn small quiet" disabled={!at.parent} onclick={() => look(at.parent)}><Icon name="up" size={16} />{tr`Up`}</button>
       <code class="cut grow" title={at.path}>{at.path}</code>
     </div>
     <div class="list">
       {#each at.folders as d}<button onclick={() => look(join(d))}><Icon name="folder" size={19} /><span class="cut">{d}</span><Icon name="chevron" size={15} /></button>
-      {:else}<p class="dim">Không có thư mục nào bên trong.</p>{/each}
+      {:else}<p class="dim">{tr`There are no folders inside.`}</p>{/each}
     </div>
     {#if error}<p style:color="var(--bad)">{error}</p>{/if}
-    <p class="hint">Đội làm việc trên bản sao. Thư mục của bạn chỉ thay đổi khi bạn nhận kết quả.{at.git ? ' Thư mục này đang dùng Git.' : ''}</p>
-    <button class="btn main big" disabled={busy} onclick={add}>Dùng thư mục “{at.path.split(at.sep).filter(Boolean).at(-1) ?? at.path}”</button>
-  {:else}<p class="dim">{error || 'Đang mở…'}</p>{/if}
+    <p class="hint">{tr`The team works on a copy. Your folder only changes when you take a result.${at.git ? tr` This folder uses Git.` : ''}`}</p>
+    <button class="btn main big" disabled={busy} onclick={add}>{tr`Use the folder “${at.path.split(at.sep).filter(Boolean).at(-1) ?? at.path}”`}</button>
+  {:else}<p class="dim">{error || tr`Opening…`}</p>{/if}
 </Modal>
 
 <style>

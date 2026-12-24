@@ -12,6 +12,16 @@ use std::{
 /// The script is `[{"match": REGEX, "times": N, "steps": [...]}]`. The first rule
 /// that matches the prompt and is not used up decides what this turn does.
 pub fn run(script: &Path) -> Result<()> {
+    // Its own way to sign in, and to say whether somebody has.
+    let login = || std::env::var_os("CODEX_HOME").map(|d| Path::new(&d).join("auth.json")).context("CODEX_HOME");
+    match script.to_str() {
+        Some("login") => return Ok(std::fs::write(login()?, "{\"tokens\":\"my-secret-1\"}")?),
+        Some("status") => {
+            std::fs::metadata(login()?).context("not signed in")?;
+            return Ok(());
+        }
+        _ => {}
+    }
     let rules: Vec<Value> = serde_json::from_slice(&std::fs::read(script).context("script")?)?;
     let mut mcp = Value::Null;
     let mut heard = String::new();
@@ -157,6 +167,13 @@ fn step(s: &Value, n: usize, heard: &str, mcp: &Value, lines: &mut Lines) -> Res
                     break;
                 }
             }
+        }
+        // Renew the login, as real ones do in the middle of their work.
+        "renew" => {
+            let f = Path::new(&std::env::var_os("CODEX_HOME").context("CODEX_HOME")?).join("auth.json");
+            let had = std::fs::read_to_string(&f)?;
+            say(&format!("came with login {}", had.trim_end_matches("\"}").chars().last().unwrap_or('?')))?;
+            std::fs::write(f, format!("{{\"tokens\":\"my-secret-{text}\"}}"))?;
         }
         "error" => return Ok(Err(text.into())),
         "crash" => std::process::exit(3),

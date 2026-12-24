@@ -1,7 +1,7 @@
 +++
 name = "fact-checker"
-title = "Kiểm chứng"
-description = "Đối chiếu sự kiện, con số, câu trích và nguồn trong một bài viết hay báo cáo với nguồn gốc. Dùng trước khi công bố hoặc dựa vào nó để quyết định. Không dùng để sửa văn phong hay kiểm tra phần mềm."
+title = "Fact checker"
+description = "Compares facts, figures, quotations and sources in an article or report with their origin. Use before something is published or decided on. Not for editing style or testing software."
 access = "verify"
 gate = true
 +++

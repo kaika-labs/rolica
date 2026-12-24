@@ -156,7 +156,7 @@ pub(super) async fn drive(
         if let Some(e) = m.get("error").filter(|e| !e.is_null()) {
             let msg = e["message"].as_str().unwrap_or("error");
             if m["id"] == json!(1) && spec.resume.is_some() && !params["threadId"].is_null() {
-                let _ = ev.send(Event::Notice(format!("không nối lại được phiên trước, bắt đầu phiên mới: {msg}")));
+                let _ = ev.send(Event::Notice(tr!("could not pick up the earlier session, so a new one began: {0}", msg)));
                 params["threadId"] = Value::Null;
                 let mut fresh = params.clone();
                 fresh.as_object_mut().unwrap().remove("threadId");
@@ -201,7 +201,7 @@ pub(super) async fn drive(
                 }
                 p.send(&json!({"id":m["id"],"result":{"decision":if refused.is_some() { "decline" } else { "accept" }}})).await?;
                 if let Some((what, why)) = refused {
-                    let _ = ev.send(Event::Notice(format!("đã chặn {what}: {why}")));
+                    let _ = ev.send(Event::Notice(tr!("refused {0}: {1}", what, why)));
                     queue.push(format!("Rolica refused `{what}`: {why}. Do the work another way, or report what you could not do."));
                 }
                 continue;
