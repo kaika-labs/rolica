@@ -88,7 +88,7 @@
 
 <style>
   .lead { color: var(--soft); max-width: 46rem; margin: 0.4rem 0 1.5rem; }
-  section { padding: 1.1rem 1.3rem; margin-bottom: 0.8rem; display: grid; gap: 0.9rem; }
+  section { padding: 1.1rem 1.3rem; margin-bottom: 0.8rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; }
   section.gone { background: none; }
   .top { display: flex; align-items: center; gap: 1rem; }
   section.top { display: flex; }
@@ -102,10 +102,10 @@
   .you { color: var(--you-text); }
   .say { background: var(--you-soft); padding: 0.7rem 0.95rem; border-radius: 0.7rem; font-size: 0.95rem; }
   .kept { display: flex; align-items: center; gap: 0.6rem; margin: 0; font-size: 0.93rem; color: var(--soft); flex-wrap: wrap; }
-  .kept .grow { flex-basis: 14rem; }
+  .kept .grow { flex-basis: min(14rem, 100%); }
   .kept :global(svg) { color: var(--ok); }
   .kept.open :global(svg) { color: var(--you); }
-  .wins { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.9rem 1.6rem; }
+  .wins { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: 0.9rem 1.6rem; }
   .bar { display: block; height: 0.6rem; border-radius: 0.4rem; background: var(--lift); overflow: hidden; margin: 0.35rem 0 0.25rem; }
   .bar u { display: block; height: 100%; border-radius: inherit; transition: width 0.7s var(--ease); }
   summary { padding: 0.4rem 0; cursor: pointer; color: var(--soft); font-size: 0.93rem; }
@@ -116,5 +116,5 @@
   .list .top:first-child { border-top: 0; }
   .spin { width: 1.5rem; height: 1.5rem; border-radius: 50%; border: 3px solid var(--run-soft); border-top-color: var(--run); animation: turn 0.9s linear infinite; }
   @keyframes turn { to { transform: rotate(1turn); } }
-  @container (max-width: 40rem) { .name { flex-wrap: wrap; } .name h1 { flex-basis: 12rem; } .opts { grid-template-columns: 1fr; } .opts > * { grid-column: 1 !important; } }
+  @container (max-width: 40rem) { .top { flex-wrap: wrap; } .top .grow { flex-basis: 9rem; } .name { flex-wrap: wrap; } .name h1 { flex-basis: 12rem; } .opts { grid-template-columns: 1fr; } .opts > * { grid-column: 1 !important; } }
 </style>

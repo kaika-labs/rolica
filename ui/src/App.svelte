@@ -49,13 +49,13 @@
 
 {#key lang.code}
 {#if store.denied}
-  <div class="shut"><img src="/icon.svg" alt="" width="64" /><h1>{tr`Open Rolica from its icon`}</h1><p>{tr`This window is not allowed in yet. Close it, then press the Rolica icon in your list of apps, or type this in a terminal window:`} <code>rolica</code></p></div>
+  <div class="shut"><img src="/icon.svg" alt="" /><h1>{tr`Open Rolica from its icon`}</h1><p>{tr`This window is not allowed in yet. Close it, then press the Rolica icon in your list of apps, or type this in a terminal window:`} <code>rolica</code></p></div>
 {:else if store.ready && store.first}
   <Setup onlater={() => ((later = true), (store.first = false))} />
 {:else if store.ready}
   <div class="app">
     <nav class="rail" aria-label={tr`Navigation`}>
-      <div class="brand"><img src="/icon.svg" alt="" width="30" height="30" /><b>Rolica</b></div>
+      <div class="brand"><img src="/icon.svg" alt="" /><b>Rolica</b></div>
       <button class="to" class:on={v.page === 'home'} aria-current={v.page === 'home' ? 'page' : undefined} onclick={() => store.go('home')} title={tr`Home`}>
         <Icon name="home" size={20} /><span class="cut grow">{tr`Home`}</span>{#if waiting}<span class="badge num" title={tr`Waiting for you`}>{waiting}</span>{/if}
       </button>
@@ -120,10 +120,12 @@
 
 <style>
   .app { height: 100%; display: grid; grid-template-columns: 15.5rem minmax(0, 1fr); }
-  .rail { display: flex; flex-direction: column; min-height: 0; padding: 0.7rem 0.65rem 0.6rem; background: var(--panel); border-right: 1px solid var(--line); }
+  .rail { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 0.7rem 0.65rem 0.6rem; background: var(--panel); border-right: 1px solid var(--line); }
   .brand { display: flex; align-items: center; gap: 0.65rem; padding: 0.3rem 0.55rem 0.9rem; }
+  .brand img { width: 1.9rem; height: 1.9rem; }
   .brand b { font-size: 1.2rem; font-weight: 700; letter-spacing: -0.03em; }
-  .list { flex: 1; overflow-y: auto; min-height: 0; margin: 0.4rem 0; }
+  .list { flex: 1; overflow-y: auto; min-height: 6.2rem; margin: 0.4rem 0; }
+  .rail > :not(.list) { flex: none; }
   h2 { font-size: 0.82rem; font-weight: 600; color: var(--dim); padding: 0.75rem 0.7rem 0.3rem; }
   .to, .mis { display: flex; align-items: center; gap: 0.7rem; width: 100%; min-height: 2.45rem; padding: 0 0.7rem; border-radius: 0.65rem; color: var(--soft); font-weight: 500; font-size: 0.96rem; transition: background 0.12s; }
   .to:hover, .mis:hover { background: var(--raise); }
@@ -145,15 +147,19 @@
   .view { height: 100%; animation: come 0.28s var(--ease); }
   @keyframes come { from { opacity: 0; transform: translateY(0.4rem); } }
   .shut { height: 100%; display: grid; place-content: center; justify-items: center; gap: 0.9rem; text-align: center; padding: 2rem; }
+  .shut img { width: 4rem; height: 4rem; }
   .shut h1 { font-size: 1.5rem; font-weight: 700; }
   .shut p { max-width: 30rem; color: var(--soft); }
   .lost { position: fixed; top: 0; left: 50%; transform: translateX(-50%); background: var(--bad); color: light-dark(#fff, #2b0c07); font-weight: 600; padding: 0.4rem 1.2rem; border-radius: 0 0 0.7rem 0.7rem; z-index: 60; }
   .lost.first { background: var(--lift); color: var(--text); animation: come 0.2s 1.5s backwards; }
   .toasts { position: fixed; left: 50%; bottom: 1.6rem; transform: translateX(-50%); display: grid; gap: 0.5rem; z-index: 70; width: min(36rem, 92vw); justify-items: center; }
+  /* Never over the buttons that lead elsewhere. */
+  .app ~ .toasts { left: calc(50% + 7.75rem); width: min(36rem, 100vw - 17.5rem); }
   .toasts button { display: flex; gap: 0.7rem; align-items: center; background: var(--panel); border: 1px solid var(--line2); border-radius: 0.8rem; padding: 0.7rem 1.1rem; box-shadow: 0 0.8rem 2.2rem var(--shade); animation: rise 0.3s var(--ease); overflow-wrap: anywhere; color: var(--ok); }
   .toasts button.bad { border-color: var(--bad); color: var(--bad); }
   @container (max-width: 53.75rem) {
     .app { grid-template-columns: 3.9rem minmax(0, 1fr); }
+    .app ~ .toasts { left: calc(50% + 1.95rem); width: min(36rem, 100vw - 4.9rem); }
     .rail { padding-inline: 0.45rem; }
     .brand b, .to .cut, .mis, h2, .quota { display: none; }
     .to { justify-content: center; padding: 0; position: relative; min-height: 2.9rem; }

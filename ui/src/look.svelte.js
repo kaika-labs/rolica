@@ -37,8 +37,16 @@ class Look {
     const r = document.documentElement
     if (this.theme === 'auto') delete r.dataset.theme
     else r.dataset.theme = this.theme
-    r.style.fontSize = `${(16 * this.size) / 100}px`
+    // In a narrow window no larger than leaves room for some words beside each other.
+    r.style.fontSize = `min(${(16 * this.size) / 100}px, max(16px, 100vw / 18))`
     r.style.setProperty('--font', family(this.font))
+    // Chrome keeps to what fitted with the former text until the window changes, unless it has to look again.
+    const app = document.getElementById('app')
+    if (app) {
+      app.style.containerType = 'normal'
+      void app.offsetWidth
+      app.style.containerType = ''
+    }
   }
 }
 export const family = (f) => FONTS[f] ?? `'${f.replace(/['\\]/g, '')}'`

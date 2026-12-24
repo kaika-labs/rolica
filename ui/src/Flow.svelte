@@ -265,7 +265,7 @@
   .flow { position: relative; overflow: hidden; height: 100%; touch-action: none; cursor: grab; background: radial-gradient(circle at 1px 1px, var(--line) 1px, transparent 1.6px) 0 0 / 26px 26px; }
   .flow:active { cursor: grabbing; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-  .stage { position: absolute; transform-origin: 0 0; will-change: transform; font-size: 15px; }
+  .stage { position: absolute; transform-origin: 0 0; will-change: transform; font-size: 15px; --unit: 16px; }
   .stage.glide { transition: transform 0.6s var(--ease); }
   svg { position: absolute; overflow: visible; }
   path { fill: none; stroke: color-mix(in srgb, var(--dim) 55%, transparent); stroke-width: 1.8; transition: stroke 0.5s; }

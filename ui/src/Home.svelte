@@ -185,7 +185,7 @@
   .where select { background: none; border: 0; outline: none; cursor: pointer; font-weight: 500; max-width: 17rem; min-width: 0; text-overflow: ellipsis; }
   option { background: var(--panel); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .ideas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.55rem; margin-top: 1rem; }
+  .ideas { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 0.55rem; margin-top: 1rem; }
   .ideas button { display: flex; align-items: center; gap: 0.75rem; padding: 0.55rem 0.7rem; border-radius: 0.85rem; font-weight: 500; font-size: 0.94rem; line-height: 1.35; color: var(--soft); transition: background 0.15s, color 0.15s; }
   .ideas button:hover { background: var(--panel); color: var(--text); }
   .your, .job, .done .card { display: flex; align-items: center; gap: 1rem; padding: 0.9rem 1.1rem; width: 100%; transition: border-color 0.15s, transform 0.2s var(--ease); }
@@ -203,6 +203,6 @@
   .done { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; min-width: 0; }
   .done .card { min-width: 0; color: var(--ok); gap: 0.8rem; }
   .done b { color: var(--text); }
-  @container (max-width: 53.75rem) { .ideas { grid-template-columns: 1fr 1fr; } .done { grid-template-columns: 1fr; } .meter { display: none; } .bar .where select { max-width: 8.5rem; } .your { flex-wrap: wrap; } }
-  @container (max-width: 30rem) { .bar { flex-wrap: wrap; } .where { flex: 1 1 100%; } .bar .where select { max-width: none; flex: 1; } .bar :global(.btn) { flex: 1; } .cast { display: none; } .ideas { grid-template-columns: 1fr; } }
+  @container (max-width: 53.75rem) { .done { grid-template-columns: 1fr; } .meter { display: none; } .bar .where select { max-width: 8.5rem; } .your { flex-wrap: wrap; } }
+  @container (max-width: 30rem) { .bar { flex-wrap: wrap; } .where { flex: 1 1 100%; } .bar .where select { max-width: none; flex: 1; } .bar :global(.btn) { flex: 1; } .cast { display: none; } }
 </style>

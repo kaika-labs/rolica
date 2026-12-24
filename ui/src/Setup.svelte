@@ -57,7 +57,7 @@
 <div class="setup"><div class="in">
   <div class="tongue"><Tongue /></div>
   <header>
-    <img src="/icon.svg" alt="" width="56" height="56" />
+    <img src="/icon.svg" alt="" />
     <h1>{step === 1 ? tr`Welcome to Rolica` : step === 2 ? tr`Rolica is getting your computer ready` : broken ? tr`Not finished yet` : store.setup.ready && !door ? tr`Your team is ready` : tr`Last step: sign in`}</h1>
     <p>
       {step === 1 ? tr`Rolica is a team of AI assistants that works for you. It uses AI accounts you already have. Which of these do you have?`
@@ -128,6 +128,7 @@
   .tongue { justify-self: end; }
   header { display: grid; justify-items: center; text-align: center; gap: 0.8rem; }
   h1 { font-size: clamp(1.6rem, 3vw, 2.2rem); font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; }
+  header img { width: 3.5rem; height: 3.5rem; }
   header p { max-width: 38rem; color: var(--soft); font-size: 1.05rem; }
   ol { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem 1.8rem; padding: 0; margin: 0.7rem 0 0; color: var(--dim); font-weight: 500; }
   li { display: flex; align-items: center; gap: 0.55rem; }

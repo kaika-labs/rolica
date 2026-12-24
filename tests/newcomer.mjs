@@ -137,9 +137,16 @@ function measure(allowed) {
   const what = (e) => `${e.tagName.toLowerCase()}.${e.classList[0] ?? ''} "${(e.innerText || e.ariaLabel || e.title || '').trim().slice(0, 30)}"`
   const out = []
   if (document.documentElement.scrollWidth > innerWidth + 1) out.push('scrolls sideways')
+  const app = document.getElementById('app'), wide = () => document.querySelector('.rail')?.getBoundingClientRect().width, was = wide()
+  app.style.containerType = 'normal'
+  void app.offsetWidth
+  app.style.containerType = ''
+  if (wide() !== was) out.push('laid out for another size of the text')
   for (const e of document.querySelectorAll('button,a[href],input,select,textarea,summary')) {
     if (!seen(e)) continue
     if (!name(e)) out.push(`no name: ${what(e)}`)
+    const at = e.getBoundingClientRect()
+    if ((at.right > innerWidth + 1 || at.left < -1) && !e.closest('.flow')) out.push(`sticks out of the window: ${what(e)}`)
     if (e.disabled) continue
     const r = (e.closest('label') ?? e).getBoundingClientRect()
     if (r.height < 24 || r.width < 24) out.push(`too small to hit: ${what(e)} ${Math.round(r.width)}x${Math.round(r.height)}`)
@@ -154,6 +161,10 @@ function measure(allowed) {
     const s = getComputedStyle(e), px = parseFloat(s.fontSize), b = ground(e), a = light(over(rgba(s.color), b)), z = light(b)
     const k = (Math.max(a, z) + 0.05) / (Math.min(a, z) + 0.05), big = px >= 24 || (px >= 18.6 && +s.fontWeight >= 700)
     if (!e.closest(':disabled') && shown > 0.6 && k < (big ? 3 : 4.5)) out.push(`hard to read: "${t.slice(0, 40)}" ${k.toFixed(2)}`)
+    const q = document.createRange()
+    q.selectNodeContents(walk.currentNode)
+    const words = t.split(/\s+/).length, lines = new Set([...q.getClientRects()].map((r) => Math.round(r.top))).size
+    if (words > 3 && lines > 0.8 * words) out.push(`squeezed: "${t.slice(0, 40)}" in ${lines} lines`)
     if (px < 12 && t.length > 2) out.push(`tiny: "${t.slice(0, 40)}" ${px}px`)
     for (const m of t.matchAll(JARGON)) if (!allowed.includes(m[1].toLowerCase())) out.push(`only programmers know "${m[0]}": ${t.slice(0, 80)}`)
   }
@@ -254,6 +265,19 @@ try {
   await look('16-accounts', ['git', 'token'])
   await press('Cài đặt')
   await look('17-settings')
+
+  // For eyes that need large letters: the same pages, also as they come up the next time.
+  for (const percent of [160, 250]) {
+    await js(`fetch('/api/do/settings.set', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: 'text_size', value: ${percent} }) }).then((r) => r.status)`)
+    await open(link)
+    if ((await js('getComputedStyle(document.documentElement).fontSize')) !== `${0.16 * percent}px`) wrong(`the text did not become ${percent}% large`)
+    await look(`${percent}-home`)
+    for (const [page, name, allowed] of [['Việc không thuộc dự án nào', 'work'], ['Đội ngũ', 'team'], ['Kho công cụ', 'tools', ['mcp', 'cli', 'token', 'api']], ['Tài khoản AI', 'accounts', ['git', 'token']], ['Cài đặt', 'settings']]) {
+      await press(page)
+      await look(`${percent}-${name}`, allowed)
+    }
+  }
+  await js(`fetch('/api/do/settings.set', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: 'text_size', value: 100 }) }).then((r) => r.status)`)
 
   // The same wish without a mouse: every stop shows where it is, and Enter sends.
   await open(link)

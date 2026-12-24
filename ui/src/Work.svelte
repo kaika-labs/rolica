@@ -100,7 +100,8 @@
   .top b { font-size: 1.2rem; font-weight: 700; letter-spacing: -0.01em; display: block; }
   .talk { flex: 1; min-height: 0; }
   @container (max-width: 67.5rem) {
-    .work { grid-template: minmax(0, 1.25fr) minmax(0, 1fr) / minmax(0, 1fr); }
+    /* With large letters both would get too low to read; then the page scrolls. */
+    .work { grid-template: minmax(18rem, 1.25fr) minmax(16rem, 1fr) / minmax(0, 1fr); overflow-y: auto; }
   }
   @container (max-width: 40rem) { header { flex-wrap: wrap; } header > .grow { flex-basis: calc(100% - 4rem); } }
 </style>

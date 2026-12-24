@@ -102,7 +102,7 @@
 
 <style>
   .wish { display: flex; align-items: center; gap: 0.8rem; padding: 0.9rem 1.1rem; margin-top: 1.5rem; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr)); gap: 0.7rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17.5rem, 100%), 1fr)); gap: 0.7rem; }
   .one { display: flex; align-items: center; gap: 1rem; padding: 0.9rem 1rem; transition: border-color 0.15s, transform 0.2s var(--ease); }
   .one:hover { border-color: var(--line2); transform: translateY(-1px); }
   b { display: block; font-weight: 600; line-height: 1.35; }

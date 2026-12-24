@@ -66,7 +66,7 @@ Giao diện, thông báo và lệnh trong terminal có 12 thứ tiếng: Việt,
 
 Các agent làm việc với nhau bằng tiếng Anh vì như vậy tốn ít lượt nhất. Trưởng nhóm trả lời bạn bằng ngôn ngữ bạn chọn. Cạnh mỗi báo cáo, ghi chú có nút dịch; bật *Tự dịch những gì đội viết* trong *Cài đặt* thì mọi thứ được dịch sẵn.
 
-*Cài đặt* cũng là nơi đổi cỡ chữ (70% đến 250%), phông chữ và nền sáng hay tối.
+*Cài đặt* cũng là nơi đổi cỡ chữ (70% đến 250%), phông chữ và nền sáng hay tối. Phông chữ chọn được trong bốn kiểu có sẵn hoặc mọi phông đã cài trên máy. Trong terminal: `rolica settings set text_size 140`, `rolica settings fonts`, `rolica settings set font "Noto Sans"`.
 
 ## Terminal
 
