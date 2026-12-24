@@ -151,7 +151,8 @@ mod tests {
             ("zsh", &["-i", "-c"]),
             ("fish", &["-c"]),
             ("tcsh", &["-c"]),
-            ("nu", &["--login", "--commands"]),
+            // It reads its autoload folder only for somebody who types, and runs this just before it asks for a terminal.
+            ("nu", &["--execute"]),
             ("pwsh", &["-Command"]),
             ("xonsh", &["-i", "-c"]),
         ] {
