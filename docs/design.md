@@ -1,6 +1,6 @@
 # Thiết kế Rolica
 
-Tài liệu này dành cho người sửa Rolica. Cách dùng nằm ở [README](../README.md).
+Tài liệu này dành cho người sửa Rolica. Cách dùng nằm ở [hướng dẫn](guide.vi.md) ([English](guide.md)).
 
 ## Hình dạng chung
 

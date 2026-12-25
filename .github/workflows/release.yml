@@ -1,5 +1,5 @@
 name: release
-# Push a tag such as v2.0.0 and the programs for every system appear on the release page.
+# Push a tag such as v1.0.0, the same version as in Cargo.toml, and the programs for every system appear on the release page.
 on:
   push:
     tags: ["v*"]
@@ -24,6 +24,9 @@ jobs:
       AWS_LC_SYS_PREBUILT_NASM: 1
     steps:
       - uses: actions/checkout@v7
+      - name: the tag is the version
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -37,11 +40,17 @@ jobs:
         shell: bash
         run: |
           mkdir out
+          cp LICENSE target/${{ matrix.target }}/release/
           cd target/${{ matrix.target }}/release
+          # Those made for another processor cannot run here.
+          case "${{ matrix.target }}" in
+            aarch64-unknown-linux-musl | x86_64-apple-darwin) ;;
+            *) ./rolica --version | grep -F "${GITHUB_REF_NAME#v}" ;;
+          esac
           if [ -e rolica.exe ]; then
-            7z a -tzip "$GITHUB_WORKSPACE/out/rolica-${{ matrix.target }}.zip" rolica.exe
+            7z a -tzip "$GITHUB_WORKSPACE/out/rolica-${{ matrix.target }}.zip" rolica.exe LICENSE
           else
-            tar czf "$GITHUB_WORKSPACE/out/rolica-${{ matrix.target }}.tar.gz" rolica
+            tar czf "$GITHUB_WORKSPACE/out/rolica-${{ matrix.target }}.tar.gz" rolica LICENSE
           fi
       - uses: actions/upload-artifact@v7
         with:

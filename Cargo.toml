@@ -1,9 +1,11 @@
 [package]
 name = "rolica"
-version = "0.2.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.90"
 description = "Runs a team of AI agents, each in its role, across several CLIs, on any task"
+license = "MIT"
+repository = "https://github.com/kaika-labs/rolica"
 
 [dependencies]
 anyhow = "1.0.105"
