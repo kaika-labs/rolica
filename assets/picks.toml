@@ -1,0 +1,41 @@
+# What Rolica suggests first: servers and skills published by the makers of the service itself.
+[[pick]]
+name = "Web browser (Playwright)"
+about = "Lets the team open web pages, press buttons, fill in forms and take screenshots."
+source = "npm:@playwright/mcp --headless --isolated"
+what = "mcp"
+[[pick]]
+name = "Web page reader (Fetch)"
+about = "Gets the content of a web page as readable text."
+source = "pypi:mcp-server-fetch"
+what = "mcp"
+[[pick]]
+name = "Word, Excel and PDF reader (MarkItDown)"
+about = "Turns Word, Excel, PowerPoint and PDF files, pictures and sound into text."
+source = "pypi:markitdown-mcp"
+what = "mcp"
+[[pick]]
+name = "Programming library docs (Context7)"
+about = "Looks up the latest documentation of programming libraries."
+source = "https://mcp.context7.com/mcp"
+what = "mcp"
+[[pick]]
+name = "GitHub"
+about = "Reads and manages repositories, issues and pull requests on GitHub."
+source = '{"github":{"url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer ${GITHUB_TOKEN}"},"needs":{"GITHUB_TOKEN":"GitHub access token (made at github.com/settings/tokens)"},"description":"Reads and manages repositories, issues and pull requests on GitHub."}}'
+what = "mcp"
+[[pick]]
+name = "Notion"
+about = "Reads and writes your Notion pages."
+source = "https://mcp.notion.com/mcp"
+what = "mcp"
+[[pick]]
+name = "Linear"
+about = "Looks at and updates work in Linear."
+source = "https://mcp.linear.app/mcp"
+what = "mcp"
+[[pick]]
+name = "Document skills (Word, Excel, PowerPoint, PDF)"
+about = "Creates and edits Word, Excel, PowerPoint and PDF files in their proper format."
+source = "anthropics/skills"
+what = "skill"

@@ -1,7 +1,7 @@
 +++
 name = "verifier"
 title = "Verifier"
-description = "Independent last check that a claim, fix or whole mission is really done, by reproducing the evidence. Use as the final gate. Not a replacement for QA on large features."
+description = "Independently confirms at the end that a result is really done, by producing the evidence again. Use as the closing step. Does not replace QA for large features."
 access = "verify"
 gate = true
 +++

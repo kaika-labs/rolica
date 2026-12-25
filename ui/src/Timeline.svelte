@@ -1,4 +1,5 @@
 <script>
+  import { tr } from './lang.svelte.js'
   import { RUN, harness, span } from './lib.js'
   import { store } from './store.svelte.js'
 
@@ -15,7 +16,7 @@
 
 {#if lanes.length}
   <div class="time">
-    <div class="bar"><span class="soft">Tiến trình</span><span class="dim num">{span(last - from)}{busy ? '' : ' tổng cộng'}</span></div>
+    <p class="dim num">{busy ? tr`Work done` : tr`Total`} {span(last - from)}</p>
     <div class="lanes">
       {#each lanes as { t, runs } (t.id)}
         <button class="lane" onclick={() => (store.view.task = t.id)}>
@@ -34,14 +35,14 @@
 {/if}
 
 <style>
-  .time { border-top: 1px solid var(--line); background: var(--panel); padding: 9px 16px 11px; flex: none; }
-  .bar { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
-  .lanes { max-height: 132px; overflow-y: auto; }
-  .lane { display: grid; grid-template-columns: 170px 1fr; gap: 14px; align-items: center; width: 100%; height: 22px; font-size: 12px; color: var(--soft); }
+  .time { padding: 0.1rem 1.2rem 0.9rem; }
+  p { font-size: 0.88rem; margin-bottom: 0.3rem; }
+  .lanes { max-height: 12rem; overflow-y: auto; }
+  .lane { display: grid; grid-template-columns: 13rem 1fr; gap: 1rem; align-items: center; width: 100%; height: 1.75rem; font-size: 0.9rem; color: var(--soft); }
   .lane:hover { color: var(--text); }
-  .track { position: relative; height: 10px; border-radius: 5px; background: var(--bg); overflow: hidden; }
-  i { position: absolute; top: 0; bottom: 0; border-radius: 4px; background: var(--c); opacity: 0.78; }
+  .track { position: relative; height: 0.75rem; border-radius: 0.4rem; background: var(--raise); overflow: hidden; }
+  i { position: absolute; top: 0; bottom: 0; border-radius: 0.3rem; background: var(--c); opacity: 0.75; }
   i.running { animation: beat 1.6s ease-in-out infinite; }
-  i.failed, i.interrupted, i.cancelled, i.handed_off { opacity: 0.32; }
+  i.failed, i.interrupted, i.cancelled, i.handed_off { opacity: 0.3; }
   @keyframes beat { 50% { opacity: 1; } }
 </style>

@@ -1,7 +1,7 @@
 +++
 name = "analyzer"
-title = "Analyzer"
-description = "Maps existing code before a change: where behaviour lives, what depends on it, what could break. Use at the start of unfamiliar or risky work. Not for writing code or judging finished work."
+title = "Analyst"
+description = "Studies code before it changes: what each part does, what depends on it, what a change could break. Use when the work is unfamiliar or risky. Not for writing code or judging finished work."
 +++
 
 ## Mission

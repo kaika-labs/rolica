@@ -1,13 +1,11 @@
-//! Kernel-enforced limits for everything an agent starts.
-//!
-//! The CLIs have their own permission prompts, but they differ and at least one
-//! of them edits files without asking. Landlock applies to the whole process
-//! tree and cannot be lifted from inside, so it is the boundary Rolica trusts.
+//! Landlock for files and other processes, seccomp for sockets that lead out. Landlock came with Linux 5.13 and
+//! grew: moving files between folders (ABI 2), emptying them (3), signals to others (6, Linux 6.12). Where it cannot
+//! do all of that yet, a view of the disk of its own does, if the system lets everybody have one.
+use super::Policy;
 use anyhow::{Context, Result, bail};
 use landlock::{
     ABI, Access as _, AccessFs, BitFlags, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetStatus, Scope,
 };
-use serde::{Deserialize, Serialize};
 use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -15,27 +13,14 @@ use std::{
 
 const TARGET: ABI = ABI::V9;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Policy {
-    /// Read and write.
-    pub write: Vec<PathBuf>,
-    /// Not readable, even though the rest of the disk is.
-    pub hidden: Vec<PathBuf>,
-    /// Readable although a hidden path contains them.
-    pub reveal: Vec<PathBuf>,
-    /// Refuse to start when the kernel cannot enforce this.
-    pub required: bool,
-}
-
-pub fn supported() -> bool {
-    std::fs::read_to_string("/sys/kernel/security/lsm").map(|s| s.split(',').any(|m| m.trim() == "landlock")).unwrap_or(false)
-}
-
-/// Entry point of `rolica __sandbox POLICY -- CMD...`: restrict this process, then become CMD.
-pub fn exec(policy_file: &Path, cmd: &[String]) -> Result<()> {
-    let policy: Policy = serde_json::from_slice(&std::fs::read(policy_file)?)?;
-    let (program, args) = cmd.split_first().context("no command to run")?;
-    apply(&policy)?;
+pub fn exec(policy: &Policy, program: &str, args: &[String]) -> Result<()> {
+    let abi = landlock_abi();
+    if (abi < 6 || policy.other_way) && super::view::possible() {
+        super::view::enter(policy).context("a view of the disk of its own")?;
+        no_unix_sockets()?;
+        return Err(std::process::Command::new(program).args(args).exec()).with_context(|| format!("start {program}"));
+    }
+    apply(policy)?;
     Err(std::process::Command::new(program).args(args).exec()).with_context(|| format!("start {program}"))
 }
 
@@ -74,6 +59,31 @@ fn no_unix_sockets() -> Result<()> {
         ret(deny),
         ret(SECCOMP_RET_ALLOW),
     ];
+    filter(&mut prog).context("block Unix sockets")
+}
+
+/// Refuse the two ways to empty a file without the right to write to it: `truncate` by name, and opening for reading
+/// with O_TRUNC. `openat2` hides its flags from a filter, and programs do without it.
+fn no_emptying() -> Result<()> {
+    use libc::{BPF_ALU, BPF_AND, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W, SECCOMP_RET_ALLOW, SECCOMP_RET_ERRNO, sock_filter};
+    let op = |code: u32, k: u32, jt: u8, jf: u8| sock_filter { code: code as u16, jt, jf, k };
+    let load = |at: u32| op(BPF_LD | BPF_W | libc::BPF_ABS, at, 0, 0);
+    let eq = |k: u32, jt: u8, jf: u8| op(BPF_JMP | BPF_JEQ | BPF_K, k, jt, jf);
+    let ret = |k: u32| op(BPF_RET | BPF_K, k, 0, 0);
+    let deny = SECCOMP_RET_ERRNO | libc::EACCES as u32;
+    let flags = (libc::O_ACCMODE | libc::O_TRUNC) as u32;
+    let emptying = (libc::O_RDONLY | libc::O_TRUNC) as u32;
+    let mut prog = vec![load(0), eq(libc::SYS_truncate as u32, 0, 1), ret(deny), eq(libc::SYS_openat2 as u32, 0, 1)];
+    prog.push(ret(SECCOMP_RET_ERRNO | libc::ENOSYS as u32));
+    // The flags are the third argument of `openat`, and the second of the older `open`.
+    prog.extend([eq(libc::SYS_openat as u32, 0, 4), load(32), op(BPF_ALU | BPF_AND | BPF_K, flags, 0, 0), eq(emptying, 0, 1), ret(deny)]);
+    #[cfg(target_arch = "x86_64")]
+    prog.extend([load(0), eq(libc::SYS_open as u32, 0, 4), load(24), op(BPF_ALU | BPF_AND | BPF_K, flags, 0, 0), eq(emptying, 0, 1), ret(deny)]);
+    prog.push(ret(SECCOMP_RET_ALLOW));
+    filter(&mut prog).context("keep files from being emptied")
+}
+
+fn filter(prog: &mut [libc::sock_filter]) -> Result<()> {
     let f = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_mut_ptr() };
     // SAFETY: `f` points at a valid program that outlives both calls.
     let ok = unsafe {
@@ -81,12 +91,12 @@ fn no_unix_sockets() -> Result<()> {
             && libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER as libc::c_ulong, &f as *const _, 0, 0) == 0
     };
     if !ok {
-        return Err(std::io::Error::last_os_error()).context("block Unix sockets");
+        return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
 }
 
-pub fn apply(policy: &Policy) -> Result<()> {
+fn apply(policy: &Policy) -> Result<()> {
     let read = AccessFs::from_read(TARGET);
     let all = AccessFs::from_all(TARGET);
     let hidden: Vec<PathBuf> = policy.hidden.iter().filter_map(|p| p.canonicalize().ok()).collect();
@@ -100,6 +110,10 @@ pub fn apply(policy: &Policy) -> Result<()> {
     }
     rules = grant(rules, Path::new("/dev"), all & !BitFlags::from(AccessFs::ResolveUnix))?;
     let status = rules.restrict_self()?;
+    // The first versions of Landlock let anybody empty a file that may only be read.
+    if policy.required && landlock_abi() < 3 {
+        no_emptying()?;
+    }
     // Reaching the session bus means reaching the keyring and systemd, and with
     // them a way out. Kernels before Landlock ABI 9 cannot refuse that by path.
     if policy.required && landlock_abi() < 9 {
@@ -107,7 +121,7 @@ pub fn apply(policy: &Policy) -> Result<()> {
     }
     if policy.required && status.ruleset == RulesetStatus::NotEnforced {
         bail!(
-            "this kernel does not enforce Landlock, so agents cannot be confined; \
+            "this kernel has neither Landlock nor namespaces for everybody, so agents cannot be confined; \
              set allow_unsandboxed = true in config.toml to run them anyway"
         );
     }
@@ -141,21 +155,30 @@ fn grant_except(mut rules: RulesetCreated, dir: &Path, hidden: &[PathBuf], acces
     Ok(rules)
 }
 
-/// Wrap a command so that it starts inside `policy`.
-pub fn command(policy: &Policy, policy_file: &Path, program: &str) -> Result<tokio::process::Command> {
-    crate::config::write_private(policy_file, &serde_json::to_vec(policy)?)?;
-    let mut c = tokio::process::Command::new(self_exe()?);
-    c.arg("__sandbox").arg(policy_file).arg("--").arg(program);
-    Ok(c)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
-/// The running binary. After an upgrade replaced the file, Linux reports the old
-/// path with " (deleted)"; the new file at that path is the right one to start.
-pub fn self_exe() -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os("ROLICA_EXE") {
-        return Ok(p.into());
+    #[test]
+    fn files_cannot_be_emptied_by_readers() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("f");
+        std::fs::write(&f, "text").unwrap();
+        // A filter holds for the thread that sets it.
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                no_emptying().unwrap();
+                let p = CString::new(f.as_os_str().as_bytes()).unwrap();
+                // SAFETY: the path ends with a zero.
+                unsafe {
+                    assert_eq!(libc::truncate(p.as_ptr(), 0), -1);
+                    assert_eq!(libc::open(p.as_ptr(), libc::O_RDONLY | libc::O_TRUNC), -1);
+                }
+                assert_eq!(std::fs::read_to_string(&f).unwrap(), "text");
+                std::fs::write(&f, "new").unwrap(); // which empties it with the right to write
+            });
+        });
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
     }
-    let p = std::env::current_exe()?;
-    let s = p.to_string_lossy();
-    Ok(s.strip_suffix(" (deleted)").map(PathBuf::from).unwrap_or(p.clone()))
 }

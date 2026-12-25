@@ -1,5 +1,8 @@
 //! Role library: Markdown files with a TOML header, reusable across projects.
-use crate::config::{Access, Paths, write_private};
+use crate::{
+    config::{Access, Paths, write_private},
+    store::{Store, What},
+};
 use anyhow::{Context, Result, bail, ensure};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
@@ -9,7 +12,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 #[folder = "assets/roles"]
 struct Builtin;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Role {
     pub name: String,
@@ -31,14 +34,31 @@ pub struct Role {
     pub skills: Vec<String>,
     #[serde(default)]
     pub mcps: Vec<String>,
+    /// Plugins from the store, whole.
+    #[serde(default)]
+    pub plugins: Vec<String>,
+    /// Tools it may use, besides reading; empty means all that its access permits. See `hooks::matches`.
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// Tools it may never use.
+    #[serde(default)]
+    pub deny: Vec<String>,
+    /// How hard the model should think: low | medium | high; empty leaves it to the CLI.
+    #[serde(default)]
+    pub effort: String,
     /// Paths this role may change; empty means the whole project.
     #[serde(default)]
     pub paths: Vec<String>,
     #[serde(default = "one")]
     pub version: u32,
-    /// builtin | library | draft
+    /// builtin | library
     #[serde(default)]
     pub status: String,
+    /// Who wrote this version, and why.
+    #[serde(default)]
+    pub by: String,
+    #[serde(default)]
+    pub why: String,
     #[serde(skip_deserializing, default)]
     #[serde(skip_serializing_if = "String::is_empty")]
     pub body: String,
@@ -47,10 +67,17 @@ fn one() -> u32 {
     1
 }
 
+/// As editors on Windows write it, in the form that everything here reads.
+pub fn plain_text(text: &str) -> std::borrow::Cow<'_, str> {
+    let text = text.trim_start_matches('\u{feff}');
+    if text.contains('\r') { text.replace("\r\n", "\n").into() } else { text.into() }
+}
+
 pub const SECTIONS: [&str; 4] = ["## Mission", "## Method", "## Quality bar", "## Limits"];
 
 impl Role {
     pub fn parse(text: &str) -> Result<Role> {
+        let text = plain_text(text);
         let rest = text.strip_prefix("+++\n").context("a role file starts with +++")?;
         let (head, body) = rest.split_once("\n+++\n").context("the role header is not closed with +++")?;
         let mut r: Role = toml::from_str(head).context("role header")?;
@@ -74,7 +101,33 @@ impl Role {
         }
         ensure!(self.body.len() < 16_000, "keep role instructions under 16,000 characters");
         ensure!(!(self.gate && self.access == Access::Write), "a reviewer must not have write access");
+        for r in self.tools.iter().chain(&self.deny) {
+            crate::hooks::valid_rule(r)?;
+        }
+        ensure!(["", "low", "medium", "high"].contains(&self.effort.as_str()), "effort is low, medium or high");
         Ok(())
+    }
+
+    /// What this version may do that `old` could not. Giving a role more power is the user's decision.
+    pub fn widens(&self, old: &Role) -> Vec<String> {
+        let mut out = vec![];
+        if self.access > old.access {
+            out.push(tr!("\"{0}\" instead of \"{1}\"", crate::actions::access_name(self.access), crate::actions::access_name(old.access)));
+        }
+        for (what, new, had) in [("MCP server", &self.mcps, &old.mcps), ("plugin", &self.plugins, &old.plugins)] {
+            out.extend(new.iter().filter(|n| !had.contains(n)).map(|n| format!("{what} {n}")));
+        }
+        out.extend(old.deny.iter().filter(|d| !self.deny.contains(d)).map(|d| tr!("no longer forbids {0}", d)));
+        if !old.tools.is_empty() {
+            if self.tools.is_empty() {
+                out.push(tr!("all tools").into());
+            }
+            out.extend(self.tools.iter().filter(|t| !old.tools.contains(t)).map(|t| tr!("the tool {0}", t)));
+        }
+        if !old.paths.is_empty() && (self.paths.is_empty() || self.paths.iter().any(|p| !old.paths.contains(p))) {
+            out.push(tr!("may change more places").into());
+        }
+        out
     }
 }
 
@@ -84,11 +137,12 @@ pub fn valid_name(n: &str) -> bool {
 
 pub struct Library {
     paths: Paths,
+    pub store: Store,
 }
 
 impl Library {
-    pub fn new(paths: &Paths) -> Self {
-        Library { paths: paths.clone() }
+    pub fn new(paths: &Paths, vault: std::sync::Arc<crate::vault::Vault>) -> Self {
+        Library { paths: paths.clone(), store: Store::new(paths, vault) }
     }
     fn file(&self, name: &str) -> PathBuf {
         self.paths.roles().join(format!("{name}.md"))
@@ -131,14 +185,12 @@ impl Library {
     }
 
     /// Save a role, keeping the previous version. The version number is assigned here.
-    pub fn save(&self, mut role: Role, status: &str) -> Result<Role> {
+    pub fn save(&self, mut role: Role) -> Result<Role> {
         role.check()?;
-        for s in &role.skills {
-            ensure!(self.skill_dir(s, None).is_some(), "no skill named {s}; available: {}", self.skills().join(", "));
-        }
-        let mcps = self.mcps()?;
-        for m in &role.mcps {
-            ensure!(mcps.contains_key(m), "no MCP server named {m} in mcps.toml; available: {}", mcps.keys().cloned().collect::<Vec<_>>().join(", "));
+        for (what, names) in [(What::Skill, &role.skills), (What::Mcp, &role.mcps), (What::Plugin, &role.plugins)] {
+            if let Some(n) = names.iter().find(|n| !self.store.has(what, n)) {
+                bail!("the store has no {what} named {n}; available: {}", self.store.names(what).join(", "));
+            }
         }
         if let Ok(old) = self.get(&role.name) {
             role.version = old.version + 1;
@@ -148,79 +200,42 @@ impl Library {
         } else {
             role.version = 1;
         }
-        role.status = status.into();
+        role.status = "library".into();
         write_private(&self.file(&role.name), role.render()?.as_bytes())?;
         Ok(role)
     }
 
-    pub fn promote(&self, name: &str) -> Result<()> {
-        let mut r = self.get(name)?;
-        if r.status != "draft" {
-            return Ok(());
-        }
-        r.status = "library".into();
-        write_private(&self.file(name), r.render()?.as_bytes())
-    }
-
-    /// Named skills live in Rolica's own folder, the project, or Claude's folder.
-    pub fn skill_dir(&self, name: &str, project: Option<&std::path::Path>) -> Option<PathBuf> {
-        if !valid_name(name) {
-            return None;
-        }
-        let mut roots = vec![self.paths.skills()];
-        if let Some(p) = project {
-            roots.push(p.join(".claude/skills"));
-            roots.push(p.join(".agents/skills"));
-        }
-        roots.push(self.paths.home.join(".claude/skills"));
-        roots.into_iter().map(|r| r.join(name)).find(|d| d.join("SKILL.md").is_file())
-    }
-
-    pub fn skills(&self) -> Vec<String> {
-        let mut v: Vec<String> = [self.paths.skills(), self.paths.home.join(".claude/skills")]
-            .iter()
-            .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
-            .filter(|e| e.path().join("SKILL.md").is_file())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
+    /// Earlier versions, newest first.
+    pub fn history(&self, name: &str) -> Vec<Role> {
+        let mut out: Vec<Role> = std::fs::read_dir(self.paths.roles().join(".history"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().rsplit_once("@v").is_some_and(|(n, _)| n == name))
+            .filter_map(|e| Role::parse(&std::fs::read_to_string(e.path()).ok()?).ok())
             .collect();
-        v.sort();
-        v.dedup();
-        v
+        out.sort_by_key(|r| std::cmp::Reverse(r.version));
+        out
     }
 
-    pub fn mcps(&self) -> Result<BTreeMap<String, McpDef>> {
-        match std::fs::read_to_string(self.paths.mcps()) {
-            Ok(t) => toml::from_str(&t).context("mcps.toml"),
-            Err(_) => Ok(BTreeMap::new()),
-        }
+    /// Bring back an earlier version, as a new one.
+    pub fn revert(&self, name: &str, version: u32) -> Result<Role> {
+        let old = self
+            .history(name)
+            .into_iter()
+            .find(|r| r.version == version)
+            .with_context(|| tr!("there is no version {0} of the role {1}", version, name))?;
+        self.save(Role { by: "user".into(), why: tr!("Back to version {0}", version), ..old })
     }
-}
 
-/// A server the user made available to roles, by name.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpDef {
-    #[serde(default)]
-    pub url: String,
-    #[serde(default)]
-    pub headers: BTreeMap<String, String>,
-    #[serde(default)]
-    pub command: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-}
-
-impl McpDef {
-    pub fn resolve(&self, name: &str) -> Result<crate::harness::Mcp> {
-        use crate::harness::Mcp;
-        let v = |m: &BTreeMap<String, String>| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        match (self.url.is_empty(), self.command.is_empty()) {
-            (false, true) => Ok(Mcp::Http { name: name.into(), url: self.url.clone(), headers: v(&self.headers) }),
-            (true, false) => Ok(Mcp::Stdio { name: name.into(), command: self.command.clone(), args: self.args.clone(), env: v(&self.env) }),
-            _ => bail!("MCP server {name} needs either url or command"),
-        }
+    /// Remove the user's role. A built-in one of that name comes back as it was.
+    pub fn remove(&self, name: &str) -> Result<()> {
+        ensure!(valid_name(name), tr!("this is not a valid role name"));
+        let r = self.get(name)?;
+        ensure!(self.file(name).exists(), tr!("a built-in role cannot be deleted"));
+        let dir = self.paths.roles().join(".history");
+        std::fs::create_dir_all(&dir)?;
+        Ok(std::fs::rename(self.file(name), dir.join(format!("{name}@v{}.md", r.version)))?)
     }
 }
 
@@ -231,40 +246,80 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let paths = Paths { home: t.path().into(), config: t.path().join("c"), data: t.path().join("d") };
         std::fs::create_dir_all(paths.roles()).unwrap();
-        (t, Library::new(&paths))
+        {
+            let vault = std::sync::Arc::new(crate::vault::Vault::new(&paths, true));
+            (t, Library::new(&paths, vault))
+        }
+    }
+    #[test]
+    fn as_an_editor_on_windows_saves_it() {
+        let (_t, l) = lib();
+        let text = l.get("dev").unwrap().render().unwrap();
+        let there = Role::parse(&format!("\u{feff}{}", text.replace('\n', "\r\n"))).unwrap();
+        assert_eq!(there.render().unwrap(), text);
     }
     #[test]
     fn builtins_are_valid() {
         let (_t, l) = lib();
         let (roles, errors) = l.all();
         assert!(errors.is_empty(), "{errors:?}");
-        for n in ["leader", "analyzer", "architect", "dev", "qa", "tqa", "verifier", "doc-writer", "context-keeper"] {
+        for n in [
+            "leader",
+            "analyzer",
+            "architect",
+            "dev",
+            "qa",
+            "tqa",
+            "verifier",
+            "doc-writer",
+            "context-keeper",
+            "researcher",
+            "writer",
+            "data-analyst",
+            "translator",
+            "operator",
+            "assistant",
+            "reviewer",
+            "fact-checker",
+        ] {
             assert!(roles.iter().any(|r| r.name == n), "{n} missing");
         }
     }
     #[test]
-    fn save_versions_and_promotes() {
+    fn save_versions() {
         let (_t, l) = lib();
         let mut r = l.get("dev").unwrap();
         r.name = "db-expert".into();
-        assert_eq!(l.save(r.clone(), "draft").unwrap().version, 1);
-        assert_eq!(l.save(r, "draft").unwrap().version, 2);
-        l.promote("db-expert").unwrap();
+        assert_eq!(l.save(r.clone()).unwrap().version, 1);
+        assert_eq!(l.save(r).unwrap().version, 2);
         assert_eq!(l.get("db-expert").unwrap().status, "library");
-        assert!(l.paths.roles().join(".history/db-expert@v1.md").exists());
+        assert_eq!(l.history("db-expert").iter().map(|r| r.version).collect::<Vec<_>>(), [1]);
+        assert_eq!(l.revert("db-expert", 1).unwrap().version, 3);
+        l.remove("db-expert").unwrap();
+        assert!(l.get("db-expert").is_err() && l.remove("dev").is_err());
+    }
+    #[test]
+    fn more_power_is_noticed() {
+        let (_t, l) = lib();
+        let old = Role { deny: vec!["web".into()], tools: vec!["shell(git *)".into()], ..l.get("qa").unwrap() };
+        assert!(old.widens(&old).is_empty());
+        let less = Role { access: Access::Read, tools: vec![], deny: vec!["web".into(), "shell".into()], ..old.clone() };
+        assert_eq!(less.widens(&old), [tr!("all tools")]);
+        let more = Role { access: Access::Write, mcps: vec!["x".into()], deny: vec![], ..old.clone() };
+        assert_eq!(more.widens(&old).len(), 3);
     }
     #[test]
     fn weak_roles_are_refused() {
         let (_t, l) = lib();
         let mut r = l.get("dev").unwrap();
         r.name = "../evil".into();
-        assert!(l.save(r.clone(), "draft").is_err());
+        assert!(l.save(r.clone()).is_err());
         r.name = "ok".into();
         r.mcps = vec!["nope".into()];
-        assert!(l.save(r.clone(), "draft").is_err());
+        assert!(l.save(r.clone()).is_err());
         r.mcps.clear();
         r.body = "do stuff".into();
-        assert!(l.save(r, "draft").is_err());
+        assert!(l.save(r).is_err());
         let mut q = l.get("qa").unwrap();
         q.access = Access::Write;
         assert!(q.check().is_err());

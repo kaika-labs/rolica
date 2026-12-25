@@ -1,7 +1,7 @@
 +++
 name = "tqa"
-title = "Technical QA"
-description = "Reviews the engineering of a change: correctness, security, performance, concurrency, architecture and test quality. Use after implementation, next to QA. Not for product behaviour."
+title = "Technical reviewer (TQA)"
+description = "Reviews the engineering of a change: correctness, security, speed, concurrency, architecture, quality of tests. Use after development, alongside QA. Not for judging the product experience."
 gate = true
 harnesses = ["agy", "codex", "copilot", "opencode", "claude"]
 +++

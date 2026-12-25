@@ -9,6 +9,10 @@ pub type Time = Timestamp;
 pub fn now() -> Time {
     Timestamp::now()
 }
+/// A moment as the user's clock shows it.
+pub fn clock(t: Time) -> String {
+    t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%H:%M %d/%m").to_string()
+}
 pub fn new_id(prefix: &str) -> String {
     let u = uuid::Uuid::new_v4().simple().to_string();
     format!("{prefix}_{}", &u[..10])
@@ -32,11 +36,30 @@ pub enum LeaderMode {
     External,
 }
 
+/// Where a team works. Whatever the kind, agents get copies made by Git; the user never has to
+/// know about that unless the project is a repository of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A Git repository of the user's.
+    #[default]
+    Git,
+    /// An ordinary folder. Its history is kept in Rolica's own data.
+    Folder,
+    /// The desk for work that belongs to no project. There is exactly one.
+    Desk,
+}
+
+/// Id of the desk.
+pub const DESK: &str = "desk";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
     pub path: String,
+    #[serde(default)]
+    pub kind: Kind,
     pub base_branch: String,
     pub created: Time,
     /// Shell commands that must pass before work is integrated.
@@ -76,6 +99,7 @@ pub enum MissionStatus {
     WrappingUp,
     InReview,
     Merging,
+    /// The user has taken the result over.
     Merged,
     Rejected,
     Cancelled,
@@ -84,6 +108,42 @@ impl MissionStatus {
     pub fn is_open(self) -> bool {
         !matches!(self, Self::Merged | Self::Rejected | Self::Cancelled)
     }
+}
+
+/// What a mission does in one project.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Part {
+    pub project: String,
+    pub branch: String,
+    pub base_commit: String,
+    pub worktree: String,
+    pub review_commit: String,
+    pub merge_commit: String,
+    /// Project checks that failed before the team changed anything.
+    pub broken_before: Vec<String>,
+    /// What each of them complained about then (see `checks`).
+    pub old_failures: BTreeMap<String, Vec<u32>>,
+}
+
+/// A folder outside the project that agents work in directly.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Reach {
+    pub path: String,
+    #[serde(default)]
+    pub write: bool,
+}
+
+/// What the user allowed a team by approving its plan. Later tasks must stay within it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Grants {
+    pub projects: Vec<String>,
+    pub reach: Vec<Reach>,
+    pub mcps: Vec<String>,
+    pub plugins: Vec<String>,
+    /// Some of the work is handed over without anybody judging it.
+    pub unchecked: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -99,9 +159,10 @@ pub struct Mission {
     pub plan_version: u32,
     #[serde(default)]
     pub approved_version: u32,
-    pub branch: String,
-    pub base_commit: String,
-    pub worktree: String,
+    /// One per project it works in; the first belongs to `project`.
+    pub parts: Vec<Part>,
+    #[serde(default)]
+    pub grants: Grants,
     pub created: Time,
     pub updated: Time,
     #[serde(default)]
@@ -114,11 +175,12 @@ pub struct Mission {
     pub how_to_test: String,
     #[serde(default)]
     pub checks: Vec<CheckResult>,
-    /// Commit the user reviews; merging anything else is refused.
+    /// Names the version the user reviews; taking over anything else is refused.
     #[serde(default)]
-    pub review_commit: String,
+    pub review: String,
+    /// When the user took the result back out.
     #[serde(default)]
-    pub merge_commit: String,
+    pub undone: Option<Time>,
     /// Set once the finished work was synced and checked and can be submitted.
     #[serde(default)]
     pub wrap_ready: Option<Time>,
@@ -127,12 +189,6 @@ pub struct Mission {
     pub resubmit: bool,
     #[serde(default)]
     pub changes_requested: bool,
-    /// Project checks that failed before the team changed anything.
-    #[serde(default)]
-    pub broken_before: Vec<String>,
-    /// What each of them complained about then (see `checks`).
-    #[serde(default)]
-    pub old_failures: BTreeMap<String, Vec<u32>>,
     #[serde(default)]
     pub note: String,
 }
@@ -140,8 +196,20 @@ fn one() -> u32 {
     1
 }
 
+impl Mission {
+    pub fn part(&self, project: &str) -> Option<&Part> {
+        self.parts.iter().find(|p| p.project == project)
+    }
+    /// Whether this check was failing in one of the projects before the team came.
+    pub fn was_broken(&self, c: &CheckResult) -> bool {
+        self.part(&c.project).is_some_and(|p| p.broken_before.contains(&c.command))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CheckResult {
+    #[serde(default)]
+    pub project: String,
     pub command: String,
     pub ok: bool,
     pub output: String,
@@ -177,7 +245,21 @@ pub struct Task {
     pub key: String,
     pub title: String,
     pub role: String,
+    /// The project it works in. `project` is where the mission belongs.
+    #[serde(default)]
+    pub place: String,
+    /// Folders outside of it that it works in directly.
+    #[serde(default)]
+    pub reach: Vec<Reach>,
+    /// CLI and model chosen for this task; empty leaves it to the role.
+    #[serde(default)]
+    pub cli: String,
+    #[serde(default)]
+    pub model: String,
     pub brief: String,
+    /// The brief in one sentence in the user's language; empty when that is English.
+    #[serde(default)]
+    pub about: String,
     #[serde(default)]
     pub depends_on: Vec<String>,
     #[serde(default)]
@@ -203,13 +285,20 @@ pub struct Task {
     /// Learnings of every run, since a repeated run replaces the report.
     #[serde(default)]
     pub learned: Vec<Learning>,
+    /// Everything it was sent back for, kept for `learn`.
+    #[serde(default)]
+    pub lessons: Vec<String>,
     /// What the next run must address: review findings, failed checks, leader notes.
     #[serde(default)]
     pub feedback: Vec<String>,
     #[serde(default)]
     pub handoff: String,
+    /// Why it is not running, for the user.
     #[serde(default)]
     pub waiting: String,
+    /// Why it is blocked, in full, for the leader.
+    #[serde(default)]
+    pub reason: String,
     #[serde(default)]
     pub not_before: Option<Time>,
     #[serde(default)]
@@ -232,6 +321,12 @@ pub struct Task {
     #[serde(default)]
     pub finished: Option<Time>,
 }
+impl Task {
+    /// Why it is not running, for the leader.
+    pub fn why(&self) -> &str {
+        if self.status == TaskStatus::Blocked && !self.reason.is_empty() { &self.reason } else { &self.waiting }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -250,6 +345,9 @@ pub enum Verdict {
 pub struct Report {
     pub status: ReportStatus,
     pub summary: String,
+    /// The result in one sentence in the user's language; empty when that is English.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary_local: String,
     #[serde(default)]
     pub verdict: Option<Verdict>,
     #[serde(default)]
@@ -303,9 +401,14 @@ pub struct Run {
     #[serde(default)]
     pub task: String,
     pub role: String,
+    #[serde(default)]
+    pub role_version: u32,
     pub harness: String,
     #[serde(default)]
     pub model: String,
+    /// The model the CLI says it really used; empty when it does not tell.
+    #[serde(default)]
+    pub used_model: String,
     pub status: RunStatus,
     #[serde(default)]
     pub session: String,
@@ -383,17 +486,40 @@ pub struct Inbox {
     pub at: Time,
 }
 
+/// Something an agent told its team.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Note {
+    pub id: String,
+    pub project: String,
+    pub mission: String,
+    /// Task key, or "leader".
+    pub from: String,
+    /// Task key, "leader" or "all".
+    pub to: String,
+    pub text: String,
+    /// It wants an answer.
+    #[serde(default)]
+    pub asks: bool,
+    /// The question it answers.
+    #[serde(default)]
+    pub answers: String,
+    /// Tasks whose agents have been given it.
+    #[serde(default)]
+    pub seen: Vec<String>,
+    pub at: Time,
+}
+
 /// A change to shared assets that waits for the user.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Proposal {
     pub id: String,
     pub project: String,
-    /// promote_role | app_context
+    /// update_role | install | hook | app_context
     pub kind: String,
     pub title: String,
     pub body: String,
     pub reason: String,
-    /// open | accepted | declined
+    /// open | accepted | declined | replaced
     pub status: String,
     pub at: Time,
 }
@@ -412,12 +538,32 @@ pub struct HarnessState {
     pub until: Option<Time>,
     #[serde(default)]
     pub windows: Vec<QuotaWindow>,
+    /// When the windows were read.
+    #[serde(default)]
+    pub measured: Option<Time>,
+    /// Models it offers, by the name it wants to be given.
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// Models on the CLI's own list that a session did not have after all.
+    #[serde(default)]
+    pub refused: Vec<String>,
+    /// Whether this really is the publisher's program: official | unknown | altered.
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub path: String,
     #[serde(default)]
     pub install: String,
     #[serde(default)]
     pub login: String,
     #[serde(default)]
     pub max_access: Access,
+    /// Who has its login: rolica (encrypted), file (the CLI itself, unencrypted), system (some other way).
+    #[serde(default)]
+    pub kept: String,
+    /// Kept back by the user for tasks that name it.
+    #[serde(default)]
+    pub on_request: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -425,6 +571,14 @@ pub struct QuotaWindow {
     pub name: String,
     pub used_percent: f64,
     pub resets: Option<Time>,
+}
+
+impl QuotaWindow {
+    /// Some windows are about one model only, such as `seven_day_opus`.
+    pub fn counts_for(&self, model: &str) -> bool {
+        let one = ["seven_day_", "five_hour_"].iter().find_map(|p| self.name.strip_prefix(p));
+        one.is_none_or(|one| model.to_lowercase().contains(&one.to_lowercase()))
+    }
 }
 
 macro_rules! entity {
@@ -443,6 +597,7 @@ entity!(Run, "run", mission);
 entity!(Message, "message", mission);
 entity!(Question, "question", mission);
 entity!(Inbox, "inbox", mission);
+entity!(Note, "note", mission);
 entity!(Proposal, "proposal");
 impl Entity for Project {
     const KIND: &'static str = "project";

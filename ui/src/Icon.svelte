@@ -25,14 +25,47 @@
     merge: 'M7 4v16M7 8c0 5 10 3 10 8M7 6.500a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM7 21.500a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
     more: 'M12 5v14M6 13l6 6 6-6',
     chevron: 'M9 6l6 6-6 6',
+    researcher: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3.500 12h17M12 3c3 3 3.500 6 3.500 9s-.5 6-3.500 9c-3-3-3.500-6-3.500-9S9 6 12 3z',
+    writer: 'M4 20l1-4.500L16.500 4a2 2 0 0 1 3 3L8 18.500zM14.500 6l3 3M13 20h7',
+    'data-analyst': 'M4 20h16M6.500 20v-7M11 20V8M15.500 20v-5M20 20V4',
+    translator: 'M4 6h9M8.500 4v2c0 4-2 7-5 9M6 10c1 2.500 3 4.500 5.500 5.500M12.500 20l4-10 4 10M14 17h5',
+    operator: 'M4 5h16v11H4zM9 20h6M12 16v4M8 9l2 1.800L8 12.500',
+    assistant: 'M5 7h14v12H5zM9 7V4h6v3M8.500 12.500l2.300 2.300 4.700-4.500',
+    reviewer: 'M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+    'fact-checker': 'M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13zM15.500 15.500L21 21M7.800 10.700l2 2 3.500-3.700',
+    home: 'M4 11l8-7 8 7v9h-5.500v-6h-5v6H4z',
+    chat: 'M4 5h16v11H10l-4.500 4V16H4z',
+    team: 'M9 5a3.200 3.200 0 1 0 0 6.400A3.200 3.200 0 0 0 9 5zM3 19c.4-3.300 2.800-5 6-5s5.600 1.700 6 5M16 5.500a3 3 0 0 1 0 5.600M17.500 14.300c2 .6 3.200 2.200 3.500 4.700',
+    box: 'M4 8l8-4 8 4v8.500l-8 4-8-4zM4 8l8 4 8-4M12 12v8.500',
+    key: 'M8 10.500a4.500 4.500 0 1 0 0 9 4.500 4.500 0 0 0 0-9zM11.200 11.800L20 3M16 7l3 3',
+    lock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3M12 14.500v2',
+    link: 'M9.500 14.500l5-5M8 11l-2.500 2.500a3.900 3.900 0 0 0 5.500 5.500L13.500 16.500M16 13l2.500-2.500A3.900 3.900 0 0 0 13 5L10.500 7.500',
+    skill: 'M12 4l1.800 5.200L19 11l-5.200 1.800L12 18l-1.800-5.200L5 11l5.200-1.800zM18.500 16.500v4M16.500 18.500h4',
+    folder: 'M3.500 6h6l2 2.500h9V19h-17z',
+    file: 'M6 3h8l5 5v13H6zM14 3v5h5',
+    image: 'M4 5h16v14H4zM4 16l5-5 4 4 2.500-2.500L20 17M15.500 8.200v.1',
+    trash: 'M5 7h14M10 7V4.500h4V7M7 7l1 13h8l1-13M10.500 11v5M13.500 11v5',
+    undo: 'M8 5L4 9l4 4M4 9h10a5.500 5.500 0 0 1 0 11H9',
+    save: 'M12 4v11M7.500 11L12 15.500l4.500-4.500M4.500 19.500h15',
+    eye: 'M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+    edit: 'M4 20l1-4.500L16.500 4a2 2 0 0 1 3 3L8 18.500z',
+    search: 'M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13zM15.500 15.500L21 21',
+    clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.500 2',
+    bolt: 'M13 3L5 13.500h6L10.500 21 19 10h-6z',
+    out: 'M9 5H5v14h14v-4M13 4h7v7M20 4l-9 9',
+    map: 'M5 5h5v5H5zM14 14h5v5h-5zM14 4.500h5v5h-5zM10 7.500h4M7.500 10v6.500H14',
+    list: 'M9 6h11M9 12h11M9 18h11M4.500 6h.1M4.500 12h.1M4.500 18h.1',
+    refresh: 'M19.500 12a7.500 7.500 0 1 1-2.200-5.300L20 9.300M20 4v5.300h-5.300',
+    up: 'M12 19V5M6 11l6-6 6 6',
     warn: 'M12 4l9 16H3zM12 10v4.500M12 17.300v.2',
   }
 </script>
 
-<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<svg style:--z={size / 16} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <path d={P[name] ?? P.role} />
 </svg>
 
 <style>
-  svg { flex: none; display: block; }
+  /* As large as the text, except where a whole drawing is scaled. */
+  svg { flex: none; display: block; width: calc(var(--z) * var(--unit, 1rem)); height: calc(var(--z) * var(--unit, 1rem)); }
 </style>

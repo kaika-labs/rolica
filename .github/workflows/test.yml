@@ -1,0 +1,137 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # A commit whose message holds [windows] tries only what is new there, which takes a few minutes. With [short] it
+  # leaves out what starts whole missions.
+  what:
+    runs-on: ubuntu-24.04
+    outputs:
+      only: ${{ steps.say.outputs.only }}
+      short: ${{ steps.say.outputs.short }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - id: say
+        run: |
+          for w in only=windows short=short; do
+            echo "${w%=*}=$(git log -1 --format=%B | grep -o "\[${w#*=}\]" | head -1 | tr -d '[]')" >> "$GITHUB_OUTPUT"
+          done
+
+  windows:
+    needs: what
+    if: needs.what.outputs.only == 'windows'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+      - run: mkdir -p ui/dist && echo x > ui/dist/index.html
+        shell: bash
+      - run: cargo build --locked
+      - run: node tests/windows.mjs target/debug/rolica.exe
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --bins sandbox -- --nocapture
+      - if: ${{ !cancelled() && needs.what.outputs.short == '' }}
+        run: cargo test --locked --no-fail-fast --test everywhere
+      - if: ${{ !cancelled() && needs.what.outputs.short == '' }}
+        run: cargo test --locked --test real -- --ignored --nocapture
+
+  test:
+    needs: what
+    if: needs.what.outputs.only == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --no-audit --no-fund && npm run build
+        working-directory: ui
+      - uses: Swatinem/rust-cache@v2
+      # As many shells as there are to be had: one test starts each of them.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q zsh fish ksh mksh tcsh elvish xonsh || sudo apt-get install -y -q zsh fish ksh mksh tcsh
+          npm install -g nushell || true
+      # Every step runs although an earlier one failed, so that one run shows everything.
+      - run: cargo test --locked --bins
+      # Whole missions with scripted agents, on every system.
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast --test everywhere
+      # What the tools of agents can and cannot do inside the limits, on both disks of the test computer.
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: node tests/windows.mjs target/debug/rolica.exe
+      - name: the installer
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: sh tests/install.sh target/debug/rolica${{ runner.os == 'Windows' && '.exe' || '' }}
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo test --locked --test e2e
+      # The makers' own programs, installed by Rolica and working inside its limits, with a scripted model.
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --test real -- --ignored --nocapture
+      # Somebody new, from the first window to a finished letter, in a real browser.
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: node tests/newcomer.mjs target/debug/rolica
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # Safari finds this machine by other means than Chrome does.
+      - if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: sudo safaridriver --enable && node tests/safari.mjs target/debug/rolica
+
+  # The very program that a release holds, on the distributions people use, old and new.
+  linux:
+    needs: what
+    if: needs.what.outputs.only == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        images:
+          - alpine:3.20 alpine:latest debian:12 debian:13 ubuntu:20.04 ubuntu:22.04
+          - ubuntu:24.04 fedora:latest rockylinux:8 rockylinux:9 almalinux:10 amazonlinux:2023
+          - opensuse/leap:15.6 opensuse/tumbleweed archlinux:latest ghcr.io/void-linux/void-glibc-full:latest linuxmintd/mint22-amd64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --no-audit --no-fund && npm run build
+        working-directory: ui
+      - uses: Swatinem/rust-cache@v2
+      - run: sh tests/zig.sh
+      - run: cargo zigbuild --locked --target x86_64-unknown-linux-musl --bin rolica --test everywhere
+      - run: sh tests/distros.sh x86_64-unknown-linux-musl ${{ matrix.images }}
+      # As on kernels without Landlock, for example those of Ubuntu 20.04, Debian 11 and RHEL 8.
+      - if: ${{ !cancelled() && startsWith(matrix.images, 'opensuse') }}
+        run: |
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+          ROLICA_OTHER_WAY=1 "$(find target/x86_64-unknown-linux-musl/debug -name 'everywhere-*' -type f -perm -u+x | head -1)"

@@ -1,7 +1,7 @@
 +++
 name = "doc-writer"
-title = "Doc writer"
-description = "Writes and updates documentation: README, guides, API notes, changelogs. Use when behaviour users or developers rely on has changed. Not for code comments alone."
+title = "Documentation writer"
+description = "Writes and updates software documentation: README, guides, API notes, changelogs. Use when software changes in a way its users need to know. Not just for comments in code."
 access = "write"
 +++
 

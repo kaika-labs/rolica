@@ -46,7 +46,44 @@ CREATE TABLE IF NOT EXISTS log(
 CREATE INDEX IF NOT EXISTS log_run ON log(run,seq);
 CREATE TABLE IF NOT EXISTS counter(name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 ";
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
+
+/// Bring records of an earlier Rolica into today's shape.
+fn migrate(c: &Connection, from: i64) -> Result<()> {
+    if from != 1 {
+        return Ok(());
+    }
+    let change = |kind: &str, f: &dyn Fn(&mut Value)| -> Result<()> {
+        let mut q = c.prepare("SELECT id, data FROM entity WHERE kind=?1")?;
+        let all: Vec<(String, String)> = q.query_map(params![kind], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        for (id, data) in all {
+            let mut v: Value = serde_json::from_str(&data)?;
+            f(&mut v);
+            c.execute("UPDATE entity SET data=?3 WHERE kind=?1 AND id=?2", params![kind, id, v.to_string()])?;
+        }
+        Ok(())
+    };
+    c.execute_batch("BEGIN IMMEDIATE")?;
+    let done = change("mission", &|m| {
+        // A mission used to have one project, and kept what it did there itself.
+        let mut part = json!({"project":m["project"]});
+        for k in ["branch", "base_commit", "worktree", "review_commit", "merge_commit", "broken_before", "old_failures"] {
+            if let Some(v) = m.as_object_mut().and_then(|m| m.remove(k)) {
+                part[k] = v;
+            }
+        }
+        m["review"] = part["review_commit"].as_str().unwrap_or("").into();
+        m["grants"] = json!({"projects":[m["project"]]});
+        m["parts"] = json!([part]);
+        for c in m["checks"].as_array_mut().into_iter().flatten() {
+            c["project"] = part["project"].clone();
+        }
+    })
+    .and_then(|_| change("task", &|t| t["place"] = t["project"].clone()))
+    .and_then(|_| Ok(c.execute("DELETE FROM entity WHERE kind='proposal' AND json_extract(data,'$.kind')='promote_role'", []).map(|_| ())?));
+    c.execute_batch(if done.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+    done.context("bring older records up to date")
+}
 
 /// The old copy is only replaced by one that was read back and found sound.
 fn backup(from: &Connection, to: &Path) -> Result<()> {
@@ -122,6 +159,7 @@ impl Db {
         let v: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         anyhow::ensure!(v <= VERSION, "database was written by a newer Rolica (v{v})");
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn, v)?;
         conn.pragma_update(None, "user_version", VERSION)?;
         // Moving the log into the database waits for the disk, which can take long when many
         // agents write. A second connection does it, so nobody waits for it.
@@ -379,6 +417,22 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missions_of_version_one() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("t.db");
+        drop(Db::open(&path).unwrap());
+        let c = Connection::open(&path).unwrap();
+        let old = json!({"id":"m","project":"p","title":"t","goal":"g","status":"in_review","branch":"b","base_commit":"1","worktree":"w","review_commit":"2",
+            "broken_before":["x"],"checks":[{"command":"x","ok":false,"output":"","seconds":1.0}],"created":now(),"updated":now()});
+        c.execute("INSERT INTO entity VALUES('mission','m','p','m',1,?1)", params![old.to_string()]).unwrap();
+        c.pragma_update(None, "user_version", 1).unwrap();
+        drop(c);
+        let m = Db::open(&path).unwrap().get::<Mission>("m").unwrap();
+        let part = m.part("p").unwrap();
+        assert_eq!((part.branch.as_str(), part.review_commit.as_str(), m.review.as_str()), ("b", "2", "2"));
+        assert!(m.was_broken(&m.checks[0]));
+    }
     #[test]
     fn small_writes_go_together() {
         let d = tempfile::tempdir().unwrap();

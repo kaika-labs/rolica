@@ -1,7 +1,7 @@
 +++
 name = "architect"
 title = "Architect"
-description = "Designs a change that spans several parts: interfaces, data, migration order, trade-offs. Use when more than one developer needs an agreed shape. Not for small fixes."
+description = "Designs changes that span several parts: how they connect, data, order of migration, the price of each option. Use when several people must agree first. Not for small fixes."
 [models]
 claude = "opus"
 +++

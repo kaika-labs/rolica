@@ -1,7 +1,7 @@
 +++
 name = "dev"
 title = "Developer"
-description = "Implements a well-defined change with its tests, in any language or layer. Use for features, fixes and refactors. Not for open-ended investigation."
+description = "Makes one well-defined change together with its tests, in any programming language. Use for new features, fixes and refactoring. Not for finding out what should be done."
 access = "write"
 +++
 

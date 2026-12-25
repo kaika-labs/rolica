@@ -12,21 +12,35 @@ use std::{
 /// The script is `[{"match": REGEX, "times": N, "steps": [...]}]`. The first rule
 /// that matches the prompt and is not used up decides what this turn does.
 pub fn run(script: &Path) -> Result<()> {
+    // Its own way to sign in, and to say whether somebody has.
+    let login = || std::env::var_os("CODEX_HOME").map(|d| Path::new(&d).join("auth.json")).context("CODEX_HOME");
+    match script.to_str() {
+        Some("login") => return Ok(std::fs::write(login()?, "{\"tokens\":\"my-secret-1\"}")?),
+        Some("status") => {
+            std::fs::metadata(login()?).context("not signed in")?;
+            return Ok(());
+        }
+        _ => {}
+    }
     let rules: Vec<Value> = serde_json::from_slice(&std::fs::read(script).context("script")?)?;
     let mut mcp = Value::Null;
     let mut heard = String::new();
-    for line in std::io::stdin().lock().lines() {
+    let mut lines = std::io::stdin().lock().lines();
+    while let Some(line) = lines.next() {
         let m: Value = serde_json::from_str(&line?)?;
         let result = match m["method"].as_str().unwrap_or("") {
             "initialize" => json!({"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}}}),
             "session/new" => {
-                mcp = m["params"]["mcpServers"][0].clone();
-                json!({"sessionId":format!("fake-{}", std::process::id())})
+                mcp = m["params"]["mcpServers"].clone();
+                // One of the models on the list is gone, as happens with real ones.
+                let models = ["house", "other", "gone"].map(|m| json!({"value":m,"name":m}));
+                json!({"sessionId":format!("fake-{}", std::process::id()),"configOptions":[{"id":"model","category":"model","currentValue":"house","options":models}]})
             }
+            "session/set_config_option" if m["params"]["value"] != "gone" => json!({}),
             "session/prompt" => {
                 let p = m["params"]["prompt"][0]["text"].as_str().unwrap_or("");
                 heard.push_str(p);
-                match turn(&rules, script, p, &heard, &mcp)? {
+                match turn(&rules, script, p, &heard, &mcp, &mut lines)? {
                     Ok(()) => json!({"stopReason":"end_turn"}),
                     Err(e) => {
                         send(&json!({"jsonrpc":"2.0","id":m["id"],"error":{"code":-32000,"message":e}}))?;
@@ -55,7 +69,9 @@ fn update(v: Value) -> Result<()> {
     send(&json!({"jsonrpc":"2.0","method":"session/update","params":{"update":v}}))
 }
 
-fn turn(rules: &[Value], script: &Path, prompt: &str, heard: &str, mcp: &Value) -> Result<std::result::Result<(), String>> {
+type Lines<'a> = std::io::Lines<std::io::StdinLock<'a>>;
+
+fn turn(rules: &[Value], script: &Path, prompt: &str, heard: &str, mcp: &Value, lines: &mut Lines) -> Result<std::result::Result<(), String>> {
     for (i, r) in rules.iter().enumerate() {
         if !Regex::new(r["match"].as_str().unwrap_or(""))?.is_match(prompt) {
             continue;
@@ -69,7 +85,7 @@ fn turn(rules: &[Value], script: &Path, prompt: &str, heard: &str, mcp: &Value) 
             std::fs::write(&f, (n + 1).to_string())?;
         }
         for (n, s) in r["steps"].as_array().into_iter().flatten().enumerate() {
-            if let Err(e) = step(s, n, heard, mcp)? {
+            if let Err(e) = step(s, n, heard, mcp, lines)? {
                 return Ok(Err(e));
             }
         }
@@ -83,11 +99,21 @@ fn say(s: &str) -> Result<()> {
     update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":s}}))
 }
 
-fn step(s: &Value, n: usize, heard: &str, mcp: &Value) -> Result<std::result::Result<(), String>> {
+fn step(s: &Value, n: usize, heard: &str, mcp: &Value, lines: &mut Lines) -> Result<std::result::Result<(), String>> {
     let (kind, v) = s.as_object().and_then(|o| o.iter().next()).context("empty step")?;
     let text = v.as_str().unwrap_or("");
     let id = format!("t{n}");
-    if !matches!(kind.as_str(), "say" | "sleep" | "stderr") {
+    if kind == "sh" {
+        // Like OpenCode: first that there will be a command, then which.
+        let call =
+            |state: &str, title: &str, input: Value| json!({"sessionUpdate":state,"toolCallId":id,"title":title,"kind":"execute","rawInput":input});
+        let mut first = call("tool_call", "bash", json!({"cwd":"."}));
+        first["status"] = json!("pending");
+        update(first)?;
+        let mut then = call("tool_call_update", text, json!({"cwd":".","command":text}));
+        then["status"] = json!("in_progress");
+        update(then)?;
+    } else if !matches!(kind.as_str(), "say" | "sleep" | "stderr" | "words") {
         update(
             json!({"sessionUpdate":"tool_call","toolCallId":id,"title":format!("{kind} {}", v.to_string().chars().take(80).collect::<String>()),"kind":"other","status":"in_progress"}),
         )?;
@@ -104,26 +130,64 @@ fn step(s: &Value, n: usize, heard: &str, mcp: &Value) -> Result<std::result::Re
             }
             std::fs::write(p, v[1].as_str().unwrap_or(""))?;
         }
+        // Call a program that listens in this file.
+        #[cfg(unix)]
+        "connect" => {
+            out = match std::os::unix::net::UnixStream::connect(text) {
+                Ok(_) => "reached it".into(),
+                Err(e) => format!("nobody answers: {e}"),
+            };
+            say(&out)?;
+        }
         "sh" => {
-            let o = std::process::Command::new("sh").args(["-c", text]).output()?;
+            let o = crate::os::line(text).into_std().env("PROMPT", heard).output()?;
             out = format!("exit {:?}\n{}{}", o.status.code(), String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
             say(&out)?;
         }
         "mcp" => {
             let mission = Regex::new(r"mission_id (mis_\w+)")?.captures_iter(heard).last().map(|c| c[1].to_string()).unwrap_or_default();
             let args: Value = serde_json::from_str(&v[1].to_string().replace("$mission", &mission))?;
-            let mut req = ureq::post(mcp["url"].as_str().context("no mcp url")?);
-            for h in mcp["headers"].as_array().into_iter().flatten() {
-                req = req.header(h["name"].as_str().unwrap_or(""), h["value"].as_str().unwrap_or(""));
-            }
-            let r: Value = req
-                .send_json(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":v[0],"arguments":args}}))?
-                .body_mut()
-                .read_json()?;
+            let r = call(&mcp[0], "tools/call", json!({"name":v[0],"arguments":args}))?;
             out = r["result"]["content"][0]["text"].as_str().map(String::from).unwrap_or_else(|| r.to_string());
             if r["result"]["isError"] == json!(true) {
                 say(&format!("tool error: {out}"))?;
             }
+        }
+        // A tool of another server: [SERVER, TOOL, ARGUMENTS], or only [SERVER] for its list.
+        "gate" => {
+            let server = mcp.as_array().into_iter().flatten().find(|s| s["name"] == v[0]).with_context(|| format!("no server {}", v[0]))?;
+            call(server, "initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fake","version":"1"}}))?;
+            let r = match v[1].as_str() {
+                Some(t) => call(server, "tools/call", json!({"name":t,"arguments":v[2]}))?,
+                None => call(server, "tools/list", json!({}))?,
+            };
+            say(&format!("gate {r}"))?;
+        }
+        // Ask for permission like a real CLI: {"kind":"execute","command":"..."}
+        "ask" => {
+            send(&json!({"jsonrpc":"2.0","id":9000 + n,"method":"session/request_permission","params":{
+                "toolCall":{"toolCallId":id,"kind":v["kind"],"title":v["command"],"rawInput":v},
+                "options":[{"optionId":"y","kind":"allow_once","name":"Yes"},{"optionId":"n","kind":"reject_once","name":"No"}]
+            }}))?;
+            for l in lines.by_ref() {
+                let a: Value = serde_json::from_str(&l?)?;
+                if a["id"] == json!(9000 + n) {
+                    say(&format!("permission for {}: {}", v["command"], a["result"]["outcome"]["optionId"]))?;
+                    break;
+                }
+            }
+        }
+        // Translate what was asked for with this dictionary; what is not in it comes back as it is.
+        "words" => {
+            let asked: Vec<String> = heard.lines().rev().find_map(|l| serde_json::from_str(l).ok()).context("nothing to translate")?;
+            say(&json!(asked.iter().map(|t| v[t.trim()].as_str().unwrap_or(t)).collect::<Vec<_>>()).to_string())?;
+        }
+        // Renew the login, as real ones do in the middle of their work.
+        "renew" => {
+            let f = Path::new(&std::env::var_os("CODEX_HOME").context("CODEX_HOME")?).join("auth.json");
+            let had = std::fs::read_to_string(&f)?;
+            say(&format!("came with login {}", had.trim_end_matches("\"}").chars().last().unwrap_or('?')))?;
+            std::fs::write(f, format!("{{\"tokens\":\"my-secret-{text}\"}}"))?;
         }
         "error" => return Ok(Err(text.into())),
         "crash" => std::process::exit(3),
@@ -133,4 +197,40 @@ fn step(s: &Value, n: usize, heard: &str, mcp: &Value) -> Result<std::result::Re
         json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed","content":[{"type":"content","content":{"type":"text","text":out}}]}),
     )?;
     Ok(Ok(()))
+}
+
+fn call(server: &Value, method: &str, params: Value) -> Result<Value> {
+    let mut req = ureq::post(server["url"].as_str().context("no mcp url")?);
+    for h in server["headers"].as_array().into_iter().flatten() {
+        req = req.header(h["name"].as_str().unwrap_or(""), h["value"].as_str().unwrap_or(""));
+    }
+    Ok(req.send_json(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))?.body_mut().read_json()?)
+}
+
+/// A small MCP server for tests: `echo`, `env` and `write`.
+pub fn serve() -> Result<()> {
+    for line in std::io::stdin().lock().lines() {
+        let m: Value = serde_json::from_str(&line?)?;
+        if m["id"].is_null() {
+            continue;
+        }
+        let a = &m["params"]["arguments"];
+        let result = match m["method"].as_str().unwrap_or("") {
+            "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}),
+            "tools/list" => {
+                let tools = ["echo", "env", "write"].map(|n| json!({"name":n,"description":format!("the {n} tool"),"inputSchema":{"type":"object","properties":{"text":{"type":"string"},"path":{"type":"string"}}}}));
+                json!({"tools":tools})
+            }
+            _ => {
+                let text = match m["params"]["name"].as_str().unwrap_or("") {
+                    "env" => std::env::var(a["name"].as_str().unwrap_or("")).unwrap_or_else(|_| "unset".into()),
+                    "write" => format!("{:?}", std::fs::write(a["path"].as_str().unwrap_or(""), "x")),
+                    _ => a["text"].as_str().unwrap_or("").to_string(),
+                };
+                json!({"content":[{"type":"text","text":text}]})
+            }
+        };
+        send(&json!({"jsonrpc":"2.0","id":m["id"],"result":result}))?;
+    }
+    Ok(())
 }

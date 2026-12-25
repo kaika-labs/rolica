@@ -1,7 +1,7 @@
 +++
 name = "qa"
-title = "QA"
-description = "Tests finished work as a user would, against the acceptance criteria and beyond the happy path. Use after implementation. Not for code style or architecture review."
+title = "Tester (QA)"
+description = "Tries finished software as a user would, by its requirements and in unexpected situations. Use after development. Not for reviewing code style or architecture."
 access = "verify"
 gate = true
 +++

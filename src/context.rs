@@ -22,6 +22,7 @@ fn field<'a>(head: &'a str, key: &str) -> &'a str {
 }
 
 pub fn parse(file: &str, text: &str) -> Note {
+    let text = &*crate::roles::plain_text(text);
     let (head, body) = text
         .strip_prefix("---\n")
         .and_then(|r| r.split_once("\n---"))
@@ -48,6 +49,7 @@ pub fn parse(file: &str, text: &str) -> Note {
 
 /// Record the commit a note was checked against.
 pub fn stamp(text: &str, commit: &str) -> String {
+    let text = &*crate::roles::plain_text(text);
     if let Some((head, rest)) = text.strip_prefix("---\n").and_then(|r| r.split_once("\n---")) {
         let mut lines: Vec<&str> = head.lines().filter(|l| !l.starts_with("verified:")).collect();
         let v = format!("verified: {commit}");
