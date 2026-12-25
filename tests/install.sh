@@ -30,6 +30,12 @@ case "$exe" in
         export HOME="$dir/home" DISPLAY= WAYLAND_DISPLAY=
         ROLICA_FROM="file://$dir/pkg" sh "$top/install.sh"
         rolica="$HOME/.local/bin/rolica"
+        # What the list of applications shows holds none of the marks that Rolica puts around its texts.
+        entry="$HOME/.local/share/applications/rolica.desktop"
+        if [ "$sys" != apple-darwin ]; then
+            grep -q '^Comment=.' "$entry"
+            ! LC_ALL=C tr -d '\n' <"$entry" | LC_ALL=C grep -q '[[:cntrl:]]' || { echo "strange signs in $entry"; exit 1; }
+        fi
         ;;
 esac
 "$rolica" status | grep -q "Rolica .* http"

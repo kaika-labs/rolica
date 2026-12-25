@@ -1,7 +1,7 @@
 //! Getting a machine ready: Git, the CLIs and what MCP servers need, each from its publisher.
 //!
 //! The terminal's `rolica setup` and the window's first page both work through these functions.
-use crate::{config::Paths, engine::Engine, fetch, model::*, official, os, plain};
+use crate::{config::Paths, engine::Engine, fetch, lang, model::*, official, os, plain};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -64,7 +64,9 @@ fn program(name: &str) -> &str {
 
 /// This very program, as a command and in the list of applications.
 pub fn install_self(paths: &Paths) -> Result<PathBuf> {
-    let to = os::install_app(&paths.home, &os::self_exe()?, include_str!("../ui/public/icon.svg"), tr!("A team of AI agents that works for you"))?;
+    // The list of applications shows it as it is written there.
+    let about = lang::local(tr!("A team of AI agents that works for you"));
+    let to = os::install_app(&paths.home, &os::self_exe()?, include_str!("../ui/public/icon.svg"), &about)?;
     std::fs::write(paths.data.join("installed"), env!("CARGO_PKG_VERSION"))?;
     Ok(to)
 }
