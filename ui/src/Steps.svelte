@@ -4,6 +4,7 @@
   import Icon from './Icon.svelte'
   import { tr } from './lang.svelte.js'
   import { TASK, plain, span } from './lib.js'
+  import { move } from './motion.js'
   import { store } from './store.svelte.js'
 
   let { mission } = $props()
@@ -22,7 +23,7 @@
 <div class="steps"><ol>
   {#each tasks as t (t.id)}
     {@const r = run(t)}
-    <li animate:flip={{ duration: 250 }}>
+    <li animate:flip={move}>
       <button class="card {t.status}" class:sel={store.view.task === t.id} onclick={() => (store.view.task = store.view.task === t.id ? '' : t.id)}>
         <Avatar role={t.role} busy={t.status === 'running' && !mission.paused} cli={r?.harness ?? ''} size={42} />
         <span class="grow"><b class="cut">{t.title}</b><small class="cut">{line(t, r)}</small></span>
@@ -38,7 +39,7 @@
   ol { list-style: none; margin: 0 auto; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; max-width: 52rem; }
   button { display: flex; align-items: center; gap: 1.1rem; width: 100%; padding: 0.85rem 1.1rem; transition: border-color 0.15s; }
   button:hover { border-color: var(--line2); }
-  .sel { border-color: var(--you); }
+  .sel { border-color: var(--run); }
   .running { border-color: color-mix(in srgb, var(--run) 50%, transparent); }
   .blocked { border-color: var(--bad); }
   .cancelled { opacity: 0.55; }

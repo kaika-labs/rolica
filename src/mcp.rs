@@ -30,7 +30,7 @@ pub async fn handle(e: &Arc<Engine>, scope: &Scope, cwd: &str, req: Value) -> Op
                 .filter(|v| ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"].contains(v))
                 .unwrap_or("2025-06-18");
             let mut r = json!({"protocolVersion":v,"capabilities":{"tools":{}},"serverInfo":{"name":"rolica","version":env!("CARGO_PKG_VERSION")}});
-            if *scope == (Scope::Leader { project: None }) {
+            if *scope == (Scope::Leader { chat: None }) {
                 r["instructions"] = json!(EXTERNAL);
             }
             ok(r)
@@ -133,7 +133,7 @@ fn all_tools(scope: &Scope) -> Vec<Value> {
                 &["status", "summary"],
             ),
         ],
-        Scope::Leader { project } => {
+        Scope::Leader { chat } => {
             let mission = s("Mission id");
             let mut v = vec![
                 tool(
@@ -257,6 +257,12 @@ fn all_tools(scope: &Scope) -> Vec<Value> {
                     }),
                     &[],
                 ),
+                tool(
+                    "read_conversation",
+                    "What was said in another conversation of this project, and what became of its missions.",
+                    json!({"conversation":s("Id from the overview")}),
+                    &["conversation"],
+                ),
                 tool("read_context", "One note from the project context.", json!({"file":s("File name from the overview")}), &["file"]),
                 tool(
                     "propose_preference",
@@ -265,14 +271,19 @@ fn all_tools(scope: &Scope) -> Vec<Value> {
                     &["text", "reason"],
                 ),
             ];
-            if project.is_none() {
+            if chat.is_none() {
                 for t in &mut v {
                     t["inputSchema"]["properties"]["project"] =
                         s("Project name or id. Defaults to the project of the current folder, or to work without a project");
                 }
                 let p = json!({"project":s("Project name or id. Defaults to the project of the current folder, or to work without a project")});
                 v.insert(0, tool("add_project", "Register a folder or Git repository.", json!({"path":s("Absolute path")}), &["path"]));
-                v.insert(1, tool("take_lead", "Become the leader of a project. Returns your instructions and the current state.", p.clone(), &[]));
+                v.insert(1, tool(
+                    "take_lead",
+                    "Become the leader of a conversation in a project. Returns your instructions and the current state.",
+                    json!({"project":p["project"],"conversation":s("Id of a conversation to take over, with its missions. Leave it out to begin a new one")}),
+                    &[],
+                ));
                 v.push(tool(
                     "wait_for_updates",
                     "Wait up to 50 seconds for messages from the user and news about missions. Call it again while work is running.",
@@ -321,7 +332,7 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
         }
         return Ok(out);
     }
-    let Scope::Leader { project } = scope else { bail!("not allowed") };
+    let Scope::Leader { chat } = scope else { bail!("not allowed") };
     match name {
         "list_projects" => {
             let kind = |p: &Project| match p.kind {
@@ -344,42 +355,78 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
         }
         _ => {}
     }
-    let p = match project {
-        Some(id) => e.project(id)?,
+    let own = chat.as_ref().map(|c| e.db.get::<Chat>(c)).transpose()?;
+    let p = match &own {
+        Some(c) => e.project(&c.project)?,
         None => resolve(e, a["project"].as_str().unwrap_or(""), cwd)?,
     };
-    if project.is_none() {
+    // From outside at most one conversation of a project is led, so its name is not needed.
+    let led = || -> Result<Option<Chat>> { Ok(e.db.list::<Chat>(&p.id, "")?.into_iter().find(|c| c.leader == LeaderMode::External)) };
+    let c = match own {
+        Some(c) => Some(c),
+        None => led()?,
+    };
+    if chat.is_none() {
         if name == "take_lead" {
-            e.db.update::<Project>(&p.id, |p| {
-                p.leader = LeaderMode::External;
-                p.leader_seen = Some(now());
-                p.leader_note.clear();
-            })?;
-            e.stop_runs(|l| l.project == p.id && l.task.is_empty());
-            e.say(&p.id, "", "system", "notice", tr!("An outside session is the leader now."), Value::Null)?;
+            let c = {
+                // Neither a second session nor Rolica's own leader begins in between.
+                let _g = e.decide.lock().unwrap_or_else(|e| e.into_inner());
+                let mut had: Vec<Chat> = e.db.list::<Chat>(&p.id, "")?.into_iter().filter(|c| c.leader == LeaderMode::External).collect();
+                let c = match a["conversation"].as_str().filter(|s| !s.is_empty()) {
+                    Some(id) => e.db.get::<Chat>(id)?,
+                    None if had.is_empty() => e.new_chat(&p, "")?,
+                    None => had.remove(0),
+                };
+                ensure!(c.project == p.id, "that conversation belongs to another project");
+                for h in had.iter().filter(|h| h.id != c.id) {
+                    e.settle_inbox(&h.id, "external")?;
+                    e.release_lead(&h.id, tr!("Rolica's own leader has this conversation again."))?;
+                }
+                e.db.update::<Chat>(&c.id, |c| {
+                    c.leader = LeaderMode::External;
+                    c.leader_seen = Some(now());
+                    c.leader_note.clear();
+                    c.archived = None;
+                })?
+            };
+            e.stop_runs(|l| l.chat == c.id && l.task.is_empty());
+            e.say(&c.id, "", "system", "notice", tr!("An outside session is the leader now."), Value::Null)?;
             let repo = e.repo(&p);
             let notes = context::load(&repo, &format!("refs/heads/{}", p.base_branch)).await.unwrap_or_default();
             return Ok(format!(
-                "You now lead this project.\n\n{}\n\nWhile missions run, call wait_for_updates in a loop. Use reply_user for messages that belong in the Rolica chat. Call release_lead when you stop leading.\n\n{}",
+                "You now lead a conversation of this project.\n\n{}\n\nWhile missions run, call wait_for_updates in a loop. Use reply_user for messages that belong in the Rolica chat. Call release_lead when you stop leading.\n\n{}",
                 e.leader_system(&p, &notes, false)?,
-                overview(e, &p).await?
+                overview(e, &p, Some(&c)).await?
             ));
         }
         // Looking is free; steering needs the lead, so that two leaders never pull in different directions.
-        let looking =
-            ["project_overview", "list_roles", "get_role", "mission_status", "read_task", "read_diff", "read_context", "list_store", "search_store"]
-                .contains(&name);
-        if p.leader == LeaderMode::External {
-            e.db.update::<Project>(&p.id, |p| p.leader_seen = Some(now()))?;
+        let looking = [
+            "project_overview",
+            "read_conversation",
+            "list_roles",
+            "get_role",
+            "mission_status",
+            "read_task",
+            "read_diff",
+            "read_context",
+            "list_store",
+            "search_store",
+        ]
+        .contains(&name);
+        if let Some(c) = &c {
+            e.db.update::<Chat>(&c.id, |c| c.leader_seen = Some(now()))?;
         } else if !looking {
             bail!("call take_lead first");
         }
     }
+    let looking = matches!(name, "mission_status" | "read_task" | "read_diff");
     let mission = || -> Result<Mission> {
         let m = e.db.get::<Mission>(arg(a, "mission_id")?)?;
         ensure!(m.project == p.id, "that mission belongs to another project");
+        ensure!(looking || c.as_ref().is_some_and(|c| c.id == m.chat), "that mission belongs to another conversation, whose leader steers it");
         Ok(m)
     };
+    let here = || c.as_ref().map(|c| c.id.as_str()).context("call take_lead first");
     let task = || -> Result<Task> { e.task_by_key(&p, &mission()?.id, arg(a, "task")?) };
     let specs = || -> Result<Vec<TaskSpec>> {
         let mut all: Vec<TaskSpec> = serde_json::from_value(a["tasks"].clone()).context("tasks")?;
@@ -392,7 +439,8 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
         Ok(all)
     };
     Ok(match name {
-        "project_overview" => overview(e, &p).await?,
+        "project_overview" => overview(e, &p, c.as_ref()).await?,
+        "read_conversation" => e.retell(&p, arg(a, "conversation")?)?,
         "list_roles" => {
             let (roles, errors) = e.roles.all();
             let stats = e.role_stats()?;
@@ -451,7 +499,7 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
             let more = old.as_ref().map(|o| role.widens(o)).unwrap_or_default();
             if !more.is_empty() {
                 e.propose(
-                    &p.id,
+                    here()?,
                     "update_role",
                     shown,
                     role.render()?,
@@ -469,7 +517,7 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
             } else {
                 tr!("The leader made a new role: {0}.", shown)
             };
-            e.say(&p.id, "", "system", "notice", what.trim(), json!({"role":r.name}))?;
+            e.say(here()?, "", "system", "notice", what.trim(), json!({"role":r.name}))?;
             format!("Role `{}` version {} is saved and in use.", r.name, r.version)
         }
         "list_store" => {
@@ -513,7 +561,7 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
                 found.list.iter().take(40).map(|l| l.source.as_str()).collect::<Vec<_>>().join(", ")
             );
             let names: Vec<String> = found.offers.iter().map(|o| format!("{} {}", o.what, o.name)).collect();
-            e.propose(&p.id, "install", clip(&names.join(", "), 200), serde_json::to_string(&found)?, arg(a, "reason")?.into())?;
+            e.propose(here()?, "install", clip(&names.join(", "), 200), serde_json::to_string(&found)?, arg(a, "reason")?.into())?;
             format!("Asked the user to install: {}. End your turn; their decision will reach you as an event.", names.join(", "))
         }
         "create_skill" => {
@@ -522,20 +570,21 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
             e.remember_words(arg(a, "description")?, a["description_local"].as_str().unwrap_or(""));
             blocking(|| e.roles.store.write_skill(name, arg(a, "description")?, arg(a, "instructions")?, "leader"))?;
             e.db.publish(json!({"type":"roles"}));
-            e.say(&p.id, "", "system", "notice", &tr!("The leader wrote the skill {0}.", name), json!({"skill":name}))?;
+            e.say(here()?, "", "system", "notice", &tr!("The leader wrote the skill {0}.", name), json!({"skill":name}))?;
             format!("Skill `{name}` is in the store. Give it to roles with create_role.")
         }
         "open_project" => {
             let o = e.place(&p, arg(a, "project")?).await?;
             ensure!(o.id != p.id, "that is the project you are in");
-            let dir = e.open_view(&p, &o).await?;
+            let dir = e.open_view(here()?, &o).await?;
             format!("{} ({}) can be read in `{}`.", o.name, o.id, dir.display())
         }
         "propose_plan" => {
             check_english("the goal", arg(a, "goal")?)?;
             check_english("the title", arg(a, "title")?)?;
             let twice = |k: &str| -> Result<String> { Ok(lang::both(arg(a, k)?, a[&format!("{k}_local")].as_str().unwrap_or(""))) };
-            let m = e.propose_plan(&p, a["mission_id"].as_str().filter(|s| !s.is_empty()), &twice("title")?, &twice("goal")?, specs()?).await?;
+            let m =
+                e.propose_plan(&p, here()?, a["mission_id"].as_str().filter(|s| !s.is_empty()), &twice("title")?, &twice("goal")?, specs()?).await?;
             format!("Plan version {} is with the user (mission_id {}). Work starts when they approve it.", m.plan_version, m.id)
         }
         "mission_status" => e.describe(&mission()?)?,
@@ -592,10 +641,14 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
                 .into()
         }
         "ask_user" => {
-            let mission = a["mission_id"].as_str().unwrap_or("").to_string();
+            let mission = match a["mission_id"].as_str() {
+                Some(id) if !id.is_empty() => mission()?.id,
+                _ => String::new(),
+            };
             let q = Question {
                 id: new_id("ask"),
                 project: p.id.clone(),
+                chat: here()?.into(),
                 mission: mission.clone(),
                 question: arg(a, "question")?.into(),
                 options: texts(&a["options"]).unwrap_or_default(),
@@ -603,8 +656,8 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
                 at: now(),
             };
             e.db.put(&q)?;
-            e.say(&p.id, &mission, "leader", "question", &q.question, json!({"question":q.id}))?;
-            e.announce("question", &p.id, json!({"id":q.id,"title":q.question,"options":q.options}));
+            e.say(here()?, &mission, "leader", "question", &q.question, json!({"question":q.id}))?;
+            e.announce("question", &p.id, json!({"id":q.id,"chat":q.chat,"title":q.question,"options":q.options}));
             "Asked. End your turn; the answer will reach you as an event.".into()
         }
         "configure_project" => {
@@ -648,7 +701,7 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
                 }
             }
             if !news.is_empty() {
-                e.say(&p.id, "", "system", "notice", &tr!("The leader changed the project's settings. {0}", news.join("; ")), Value::Null)?;
+                e.say(here()?, "", "system", "notice", &tr!("The leader changed the project's settings. {0}", news.join("; ")), Value::Null)?;
             }
             format!("Checks: {}\nSetup: {}\nLinks: {}", none(&n.checks), none(&n.setup), none(&n.links))
         }
@@ -659,30 +712,37 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
         }
         "propose_preference" => {
             check_english("the rule", arg(a, "text")?)?;
-            e.propose(&p.id, "app_context", tr!("A new rule for all").into(), arg(a, "text")?.into(), arg(a, "reason")?.into())?;
+            e.propose(here()?, "app_context", tr!("A new rule for all").into(), arg(a, "text")?.into(), arg(a, "reason")?.into())?;
             "Proposed to the user.".into()
         }
         "wait_for_updates" => {
             // What the previous call returned has been received by now.
-            e.settle_inbox(&p.id, "external")?;
+            e.settle_inbox(here()?, "external")?;
             for _ in 0..50 {
-                if let Some(t) = e.take_inbox(&p.id, "external")? {
+                if let Some(t) = e.take_inbox(here()?, "external")? {
                     return Ok(t);
                 }
-                ensure!(e.project(&p.id)?.leader == LeaderMode::External, "you no longer lead this project; call take_lead to lead it again");
+                ensure!(
+                    led()?.is_some_and(|l| here().is_ok_and(|c| c == l.id)),
+                    "you no longer lead this conversation; call take_lead to lead again"
+                );
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
             let active: Vec<String> =
-                e.db.list::<Mission>(&p.id, "")?.iter().filter(|m| m.status.is_open()).map(|m| format!("{}: {}", m.title, word(&m.status))).collect();
+                e.db.list::<Mission>(&p.id, "")?
+                    .iter()
+                    .filter(|m| m.status.is_open() && here().is_ok_and(|c| c == m.chat))
+                    .map(|m| format!("{}: {}", m.title, word(&m.status)))
+                    .collect();
             format!("Nothing new. {}", if active.is_empty() { "No mission is open.".into() } else { active.join("; ") })
         }
         "reply_user" => {
-            e.say(&p.id, "", "leader", "text", arg(a, "text")?, Value::Null)?;
+            e.say(here()?, "", "leader", "text", arg(a, "text")?, Value::Null)?;
             "Sent.".into()
         }
         "release_lead" => {
-            e.settle_inbox(&p.id, "external")?;
-            e.release_lead(&p.id, tr!("Rolica's own leader has the project again."))?;
+            e.settle_inbox(here()?, "external")?;
+            e.release_lead(here()?, tr!("Rolica's own leader has this conversation again."))?;
             "Released.".into()
         }
         _ => bail!("unknown tool {name}"),
@@ -713,7 +773,7 @@ fn resolve(e: &Engine, name: &str, cwd: &str) -> Result<Project> {
     }
 }
 
-async fn overview(e: &Engine, p: &Project) -> Result<String> {
+async fn overview(e: &Engine, p: &Project, c: Option<&Chat>) -> Result<String> {
     let mut s = format!(
         "# {} ({})\nPath: {}\nBase branch: {}\nChecks: {}\nSetup: {}\nLinks: {}\n",
         p.name,
@@ -732,18 +792,23 @@ async fn overview(e: &Engine, p: &Project) -> Result<String> {
     for m in ms[ms.len().saturating_sub(15)..].iter().rev() {
         let t = e.db.list::<Task>(&p.id, &m.id)?;
         s.push_str(&format!(
-            "- {} \"{}\": {} ({}/{} tasks done)\n",
+            "- {} \"{}\": {} ({}/{} tasks done){}\n",
             m.id,
             m.title,
             word(&m.status),
             t.iter().filter(|t| t.status == TaskStatus::Done).count(),
-            t.len()
+            t.len(),
+            if c.is_some_and(|c| c.id == m.chat) { "" } else { ", from another conversation" }
         ));
     }
     if ms.is_empty() {
         s.push_str("None yet.\n");
     }
-    for q in e.db.list::<Question>(&p.id, "")?.iter().filter(|q| q.answer.is_none()) {
+    let others = e.others(p, c)?;
+    if !others.is_empty() {
+        s.push_str(&format!("\n## Other conversations\n{others}"));
+    }
+    for q in e.db.list::<Question>(&p.id, "")?.iter().filter(|q| q.answer.is_none() && c.is_some_and(|c| c.id == q.chat)) {
         s.push_str(&format!("Unanswered question: {}\n", q.question));
     }
     s.push_str("\n## CLIs\n");

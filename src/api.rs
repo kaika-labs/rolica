@@ -1,6 +1,6 @@
 //! HTTP on the loopback interface: the UI, its API and live feed, and MCP.
 use crate::{
-    actions::{self, page_of, work_of},
+    actions::{self, recent, work_of},
     engine::{Engine, Scope},
     hooks::Use,
     lang, mcp,
@@ -63,6 +63,7 @@ pub fn router(e: Arc<Engine>) -> Router {
         .route("/api/ticket", post(ticket))
         .route("/api/shutdown", post(shutdown))
         .route("/api/do/{action}", post(act))
+        .route("/api/attach", post(attach).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/ws", get(feed))
         .route_layer(middleware::from_fn_with_state(e.clone(), user_only));
     Router::new()
@@ -188,13 +189,11 @@ async fn state(State(e): S) -> R {
     let projects = e.db.list::<Project>("", "")?;
     // Work of the leader belongs to no mission; the page only needs what it does now.
     let mut runs: Vec<Run> = vec![];
-    let (mut missions, mut messages, mut older) = (vec![], vec![], HashMap::new());
+    let (mut missions, mut messages) = (vec![], vec![]);
     for p in &projects {
-        let (page, next) = page_of(e.db.list::<Mission>(&p.id, "")?, None);
-        missions.extend(page);
+        missions.extend(recent(e.db.list(&p.id, "")?));
         messages.extend(e.db.newest::<Message>(&p.id, 500)?);
         runs.extend(e.db.newest::<Run>(&p.id, 200)?.into_iter().filter(|r| r.mission.is_empty()));
-        older.insert(p.id.clone(), next);
     }
     let mut notes: Vec<Note> = vec![];
     for m in &missions {
@@ -202,13 +201,44 @@ async fn state(State(e): S) -> R {
     }
     let (tasks, work) = work_of(&e, &missions)?;
     runs.extend(work);
+    let mut chats = e.db.list::<Chat>("", "")?;
+    // Those that were put away are only fetched when somebody looks for them.
+    chats.retain(|c| c.archived.is_none());
     shown(json!({
         "version":env!("CARGO_PKG_VERSION"),"sandboxed":e.strength.writes,"strength":e.strength,"blocked":e.may_run().is_err(),"os":crate::os::NAME,"max_agents":e.cfg.max_agents,"now":now(),
-        "project":projects,"mission":missions,"older":older,"task":tasks,
+        "project":projects,"chat":chats,"mission":missions,"task":tasks,
         "run":runs,"message":messages,"question":e.db.list::<Question>("", "")?,"proposal":e.db.list::<Proposal>("", "")?,
         "harness":e.db.list::<HarnessState>("", "")?,"tokens":e.used_tokens()?,"roles":roles.iter().map(|r| e.role_for_user(r)).collect::<Vec<_>>(),"role_errors":role_errors,
         "note":notes,"languages":lang::LANGUAGES,"home":e.paths.home,"new_home":e.home_folder(),
     }))
+}
+
+/// A file the page brings: written down as it arrives, and handed over with the next message.
+async fn attach(State(e): S, Query(q): Query<HashMap<String, String>>, body: Body) -> R {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    const MOST: u64 = 500 << 20;
+    let path = e.place_for(q.get("name").map_or("", String::as_str))?;
+    let written = async {
+        let mut file = tokio::fs::File::create(&path).await?;
+        let (mut size, mut parts) = (0, body.into_data_stream());
+        while let Some(part) = parts.next().await {
+            let part = part?;
+            size += part.len() as u64;
+            anyhow::ensure!(size <= MOST, tr!("this file is larger than 500 MB; tell the leader where it lies instead"));
+            file.write_all(&part).await?;
+        }
+        file.flush().await?;
+        anyhow::Ok(size)
+    };
+    let size = match written.await {
+        Ok(size) => size,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(e.into());
+        }
+    };
+    Ok(Json(json!({"path":path,"name":path.file_name().map(|n| n.to_string_lossy()),"size":size})))
 }
 
 async fn shutdown(State(e): S) -> R {

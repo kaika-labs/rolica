@@ -58,7 +58,7 @@
 
 <style>
   .diff { font: 0.82rem/1.7 var(--mono); overflow-x: auto; padding-bottom: 0.3rem; font-variant-ligatures: none; }
-  .at { color: var(--dim); padding: 0.2rem 0.9rem 0.2rem 4.6rem; font-size: 0.76rem; background: var(--raise); white-space: pre; }
+  .at { color: var(--dim); padding: 0.2rem 0.9rem 0.2rem 4.6rem; font-size: var(--tiny); background: var(--raise); white-space: pre; }
   .l { display: flex; min-width: max-content; }
   .n { width: 3.4rem; flex: none; text-align: right; padding-right: 0.65rem; color: var(--dim); user-select: none; font: inherit; }
   button.n:hover { color: var(--you-text); text-decoration: underline; }

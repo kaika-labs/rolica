@@ -71,6 +71,36 @@ pub struct Project {
     /// Untracked paths linked from the main checkout into worktrees (node_modules).
     #[serde(default)]
     pub links: Vec<String>,
+    /// Out of the user's list; everything in it stays.
+    #[serde(default)]
+    pub archived: bool,
+    /// Kept at the top of the list.
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+/// One conversation with a leader of its own. A project has as many as there are things to do in
+/// it, and they go on side by side without knowing of each other's words.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Chat {
+    pub id: String,
+    pub project: String,
+    /// Empty until something was said.
+    pub title: String,
+    /// The user gave it its title, so nothing else changes it.
+    #[serde(default)]
+    pub named: bool,
+    pub created: Time,
+    /// When something was last said in it.
+    pub active: Time,
+    #[serde(default)]
+    pub pinned: bool,
+    /// The leader said something that the user has not seen.
+    #[serde(default)]
+    pub unread: bool,
+    /// Since when it is put away.
+    #[serde(default)]
+    pub archived: Option<Time>,
     #[serde(default)]
     pub leader: LeaderMode,
     #[serde(default)]
@@ -80,8 +110,6 @@ pub struct Project {
     /// Why the leader is not answering right now.
     #[serde(default)]
     pub leader_note: String,
-    #[serde(default)]
-    pub archived: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -150,6 +178,9 @@ pub struct Grants {
 pub struct Mission {
     pub id: String,
     pub project: String,
+    /// The conversation it came from, whose leader leads it.
+    #[serde(default)]
+    pub chat: String,
     pub title: String,
     pub goal: String,
     pub status: MissionStatus,
@@ -396,6 +427,8 @@ pub struct Run {
     pub id: String,
     pub project: String,
     #[serde(default)]
+    pub chat: String,
+    #[serde(default)]
     pub mission: String,
     /// Empty for leader runs.
     #[serde(default)]
@@ -446,6 +479,8 @@ pub struct Message {
     pub id: String,
     pub project: String,
     #[serde(default)]
+    pub chat: String,
+    #[serde(default)]
     pub mission: String,
     /// user | leader | system
     pub from: String,
@@ -463,6 +498,8 @@ pub struct Question {
     pub id: String,
     pub project: String,
     #[serde(default)]
+    pub chat: String,
+    #[serde(default)]
     pub mission: String,
     pub question: String,
     #[serde(default)]
@@ -477,6 +514,8 @@ pub struct Question {
 pub struct Inbox {
     pub id: String,
     pub project: String,
+    #[serde(default)]
+    pub chat: String,
     #[serde(default)]
     pub mission: String,
     pub text: String,
@@ -514,6 +553,8 @@ pub struct Note {
 pub struct Proposal {
     pub id: String,
     pub project: String,
+    #[serde(default)]
+    pub chat: String,
     /// update_role | install | hook | app_context
     pub kind: String,
     pub title: String,
@@ -599,6 +640,7 @@ entity!(Question, "question", mission);
 entity!(Inbox, "inbox", mission);
 entity!(Note, "note", mission);
 entity!(Proposal, "proposal");
+entity!(Chat, "chat");
 impl Entity for Project {
     const KIND: &'static str = "project";
     fn id(&self) -> &str {

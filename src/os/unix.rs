@@ -327,7 +327,10 @@ pub fn open_terminal(exe: &Path, args: &[&str], title: &str, dir: &Path) -> Resu
     let bye = lang::local(tr!("You can close this window. Press Enter to close it."));
     let script = format!("printf '\\033]0;%s\\007' {}\n{line}\nprintf '\\n%s' {}\nread -r _\n", q(title), q(&bye));
     // A file of its own, since terminals take their command apart in different ways. It removes itself.
-    let file = dir.join(format!("window-{}.command", std::process::id()));
+    // Two windows opened one right after the other must not read each other's.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file = dir.join(format!("window-{}-{n}.command", std::process::id()));
     std::fs::write(&file, format!("#!/bin/sh\nrm -f {}\n{script}", q(&file.to_string_lossy())))?;
     make_executable(&file)?;
     let file = file.to_string_lossy();

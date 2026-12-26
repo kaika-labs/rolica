@@ -46,13 +46,64 @@ CREATE TABLE IF NOT EXISTS log(
 CREATE INDEX IF NOT EXISTS log_run ON log(run,seq);
 CREATE TABLE IF NOT EXISTS counter(name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 ";
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 /// Bring records of an earlier Rolica into today's shape.
 fn migrate(c: &Connection, from: i64) -> Result<()> {
-    if from != 1 {
+    if from == 0 {
         return Ok(());
     }
+    c.execute_batch("BEGIN IMMEDIATE")?;
+    let mut done = Ok(());
+    if from < 2 {
+        done = done.and_then(|_| to_two(c));
+    }
+    if from < 3 {
+        done = done.and_then(|_| to_three(c));
+    }
+    c.execute_batch(if done.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+    done.context("bring older records up to date")
+}
+
+/// A project used to be one endless conversation. That becomes its first one. It takes the project's
+/// id, by which the leader's folder is named, because CLIs remember their sessions by folder.
+fn to_three(c: &Connection) -> Result<()> {
+    c.execute(
+        "UPDATE entity SET data=json_set(data,'$.chat',project)
+         WHERE kind IN ('mission','run','message','question','inbox','proposal') AND project<>''",
+        [],
+    )?;
+    let mut q = c.prepare("SELECT data FROM entity WHERE kind='project' ORDER BY ord")?;
+    let all: Vec<String> = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    for data in all {
+        let p: Value = serde_json::from_str(&data)?;
+        let id = p["id"].as_str().unwrap_or("");
+        let one = |sql: &str| c.query_row(sql, params![id], |r| r.get::<_, String>(0)).optional();
+        let last = one("SELECT json_extract(data,'$.at') FROM entity WHERE kind='message' AND project=?1 ORDER BY ord DESC LIMIT 1")?;
+        let mission = one("SELECT json_extract(data,'$.title') FROM entity WHERE kind='mission' AND project=?1 ORDER BY ord LIMIT 1")?;
+        let any = one("SELECT id FROM entity WHERE kind IN ('run','question','inbox','proposal') AND project=?1 LIMIT 1")?;
+        if last.is_none() && mission.is_none() && any.is_none() {
+            continue;
+        }
+        let said = one(
+            "SELECT json_extract(data,'$.text') FROM entity WHERE kind='message' AND project=?1 AND json_extract(data,'$.from')='user' ORDER BY ord LIMIT 1",
+        )?;
+        let text = |k: &str| p[k].clone();
+        let chat = json!({
+            "id":id,"project":id,"title":said.map(|s| crate::chats::title_of(&s)).or(mission).unwrap_or_default(),
+            "created":text("created"),"active":last.map_or(text("created"), Value::from),
+            "leader":p.get("leader").cloned().unwrap_or(json!("builtin")),"leader_seen":text("leader_seen"),
+            "leader_session":text("leader_session"),"leader_note":p["leader_note"].as_str().unwrap_or(""),
+        });
+        c.execute(
+            "INSERT INTO entity(kind,id,project,mission,ord,data) VALUES('chat',?1,?1,'',(SELECT COALESCE(MAX(ord),0)+1 FROM entity),?2)",
+            params![id, chat.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+fn to_two(c: &Connection) -> Result<()> {
     let change = |kind: &str, f: &dyn Fn(&mut Value)| -> Result<()> {
         let mut q = c.prepare("SELECT id, data FROM entity WHERE kind=?1")?;
         let all: Vec<(String, String)> = q.query_map(params![kind], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -63,8 +114,7 @@ fn migrate(c: &Connection, from: i64) -> Result<()> {
         }
         Ok(())
     };
-    c.execute_batch("BEGIN IMMEDIATE")?;
-    let done = change("mission", &|m| {
+    change("mission", &|m| {
         // A mission used to have one project, and kept what it did there itself.
         let mut part = json!({"project":m["project"]});
         for k in ["branch", "base_commit", "worktree", "review_commit", "merge_commit", "broken_before", "old_failures"] {
@@ -79,10 +129,9 @@ fn migrate(c: &Connection, from: i64) -> Result<()> {
             c["project"] = part["project"].clone();
         }
     })
-    .and_then(|_| change("task", &|t| t["place"] = t["project"].clone()))
-    .and_then(|_| Ok(c.execute("DELETE FROM entity WHERE kind='proposal' AND json_extract(data,'$.kind')='promote_role'", []).map(|_| ())?));
-    c.execute_batch(if done.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
-    done.context("bring older records up to date")
+    .and_then(|_| change("task", &|t| t["place"] = t["project"].clone()))?;
+    c.execute("DELETE FROM entity WHERE kind='proposal' AND json_extract(data,'$.kind')='promote_role'", [])?;
+    Ok(())
 }
 
 /// The old copy is only replaced by one that was read back and found sound.
@@ -333,6 +382,42 @@ impl Db {
         Ok(all)
     }
 
+    /// The newest `n` messages of a conversation, oldest first.
+    pub fn said(&self, c: &Chat, n: usize) -> Result<Vec<Message>> {
+        let conn = self.read();
+        let mut q = conn.prepare_cached(
+            "SELECT data FROM entity WHERE kind='message' AND project=?1 AND json_extract(data,'$.chat')=?2 ORDER BY ord DESC LIMIT ?3",
+        )?;
+        let rows = q.query_map(params![c.project, c.id, n as i64], |r| r.get::<_, String>(0))?;
+        let mut all: Vec<Message> = rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect::<Result<_>>()?;
+        all.reverse();
+        Ok(all)
+    }
+
+    /// Take a conversation out of the store with all that belongs to it.
+    pub fn forget(&self, chat: &str) -> Result<()> {
+        blocking(|| {
+            let conn = self.lock();
+            commit(&conn)?;
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let done = [
+                "DELETE FROM log WHERE run IN (SELECT id FROM entity WHERE kind='run' AND json_extract(data,'$.chat')=?1)",
+                "DELETE FROM entity WHERE kind IN ('task','note') AND mission IN (SELECT id FROM entity WHERE kind='mission' AND json_extract(data,'$.chat')=?1)",
+                "DELETE FROM entity WHERE kind IN ('mission','run','message','question','inbox','proposal') AND json_extract(data,'$.chat')=?1",
+                "DELETE FROM entity WHERE kind='chat' AND id=?1",
+            ]
+            .iter()
+            .try_for_each(|sql| conn.execute(sql, params![chat]).map(|_| ()));
+            if done.is_err() {
+                let _ = conn.execute_batch("ROLLBACK");
+            }
+            done?;
+            commit(&conn)?;
+            self.publish(json!({"type":"deleted","kind":"chat","id":chat}));
+            Ok(())
+        })
+    }
+
     pub fn log(&self, run: &str, kind: &str, text: &str, data: Value) -> Result<()> {
         blocking(|| {
             let at = now();
@@ -432,6 +517,49 @@ mod tests {
         let part = m.part("p").unwrap();
         assert_eq!((part.branch.as_str(), part.review_commit.as_str(), m.review.as_str()), ("b", "2", "2"));
         assert!(m.was_broken(&m.checks[0]));
+    }
+    /// What was one conversation per project is its first one now, and its leader goes on where it was.
+    #[test]
+    fn projects_of_version_two() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("t.db");
+        drop(Db::open(&path).unwrap());
+        let c = Connection::open(&path).unwrap();
+        let put = |ord: i64, kind: &str, id: &str, mission: &str, v: Value| {
+            c.execute(
+                "INSERT INTO entity VALUES(?1,?2,?3,?4,?5,?6)",
+                params![kind, id, v["project"].as_str().unwrap_or(id), mission, ord, v.to_string()],
+            )
+            .unwrap();
+        };
+        let project = |id: &str| {
+            json!({"id":id,"name":"n","path":"/x","base_branch":"main","created":now(),"leader":"builtin",
+            "leader_session":{"harness":"claude","session":"s1"},"leader_note":""})
+        };
+        put(1, "project", "p", "", project("p"));
+        put(2, "project", "unused", "", project("unused"));
+        put(3, "message", "a", "", json!({"id":"a","project":"p","from":"system","text":"Welcome","at":now()}));
+        put(4, "message", "b", "", json!({"id":"b","project":"p","from":"user","text":"Make a poster\nfor the party","at":now()}));
+        put(
+            5,
+            "mission",
+            "m",
+            "m",
+            json!({"id":"m","project":"p","title":"t","goal":"g","status":"merged","parts":[],"created":now(),"updated":now()}),
+        );
+        put(6, "inbox", "i", "", json!({"id":"i","project":"p","text":"x","at":now()}));
+        c.pragma_update(None, "user_version", 2).unwrap();
+        drop(c);
+        let db = Db::open(&path).unwrap();
+        let all = db.list::<Chat>("", "").unwrap();
+        assert_eq!(all.len(), 1, "a project nobody talked in has none");
+        assert_eq!((all[0].id.as_str(), all[0].title.as_str(), all[0].unread), ("p", "Make a poster", false));
+        assert_eq!(all[0].leader_session.as_ref().unwrap().session, "s1");
+        assert_eq!((db.get::<Mission>("m").unwrap().chat, db.get::<Inbox>("i").unwrap().chat), ("p".into(), "p".into()));
+        assert_eq!(db.said(&all[0], 10).unwrap().len(), 2);
+        db.forget("p").unwrap();
+        assert!(db.list::<Message>("", "").unwrap().is_empty() && db.list::<Mission>("", "").unwrap().is_empty());
+        assert_eq!(db.list::<Project>("", "").unwrap().len(), 2);
     }
     #[test]
     fn small_writes_go_together() {

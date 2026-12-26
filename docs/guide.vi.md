@@ -8,13 +8,13 @@ Mọi thứ Rolica làm được, trên giao diện và trong terminal. Bạn m�
 2. [Nhiệm vụ đầu tiên](#nhiệm-vụ-đầu-tiên)
 3. [Trong lúc đội làm](#trong-lúc-đội-làm)
 4. [Kết quả](#kết-quả)
-5. [Dự án](#dự-án)
+5. [Dự án và cuộc trò chuyện](#dự-án-và-cuộc-trò-chuyện)
 6. [Tài khoản AI và hạn mức](#tài-khoản-ai-và-hạn-mức)
 7. [Vai trò](#vai-trò)
 8. [Kho công cụ: skill, MCP server, plugin](#kho-công-cụ-skill-mcp-server-plugin)
 9. [Hook: việc tự động](#hook-việc-tự-động)
 10. [Đề xuất và quy tắc chung](#đề-xuất-và-quy-tắc-chung)
-11. [Ngôn ngữ, cỡ chữ, phông chữ](#ngôn-ngữ-cỡ-chữ-phông-chữ)
+11. [Ngôn ngữ, cỡ chữ, phông chữ](#ngôn-ngữ-cỡ-chữ-phông-chữ), [khung bên và phím tắt](#khung-bên-và-phím-tắt)
 12. [Terminal](#terminal)
 13. [Dùng Claude Code làm trưởng nhóm](#dùng-claude-code-làm-trưởng-nhóm)
 14. [Mọi cài đặt](#mọi-cài-đặt)
@@ -30,6 +30,7 @@ Mọi thứ Rolica làm được, trên giao diện và trong terminal. Bạn m�
 | **Agent** | Một CLI đang làm một việc |
 | **Vai trò** | Agent giỏi gì, làm theo cách nào, được phép làm gì |
 | **Trưởng nhóm** | Agent trò chuyện với bạn, lập kế hoạch và giao việc |
+| **Cuộc trò chuyện** | Nơi bạn nhờ một việc và bàn về nó. Mỗi cuộc có trưởng nhóm riêng, và nhiều cuộc chạy cùng lúc trong một dự án |
 | **Nhiệm vụ** | Một điều bạn giao cho đội, từ kế hoạch tới kết quả |
 | **Việc** | Một bước của nhiệm vụ, do một agent làm |
 
@@ -106,7 +107,7 @@ Lúc nào bạn cũng can thiệp được:
 | Dừng một agent, việc được giao lại | *Dừng* trong việc đó | `rolica run stop MÃ_LƯỢT` |
 | Làm lại một việc bị kẹt | *Làm lại*, kèm chỉ dẫn | `rolica task retry MÃ_VIỆC "Dùng tệp thứ hai"` |
 | Xem agent đã làm gì | bấm vào việc | `rolica run log MÃ_LƯỢT`, `rolica task diff MÃ_VIỆC` |
-| Nhắn trưởng nhóm | cuộc trò chuyện | `rolica chat send "…"` |
+| Nhắn trưởng nhóm | cuộc trò chuyện | `rolica chat send --chat last "…"` |
 
 Đội phối hợp như sau:
 
@@ -136,7 +137,7 @@ rolica mission undo last
 
 Nếu dự án vừa thay đổi trong lúc đó, đội gộp và kiểm tra lại, rồi hỏi bạn một lần nữa.
 
-## Dự án
+## Dự án và cuộc trò chuyện
 
 Bạn không bắt buộc phải có dự án. Việc không thuộc dự án nằm ở **Việc chung**, trong thư mục `Rolica/Chung` thuộc thư mục cá nhân của bạn.
 
@@ -166,8 +167,53 @@ Một nhiệm vụ có thể làm trong nhiều dự án, bạn chỉ cần nói
 ```bash
 rolica project edit Shop --checks "npm test" "npm run lint"
 rolica project edit Shop --setup "npm ci" --links node_modules
+rolica project edit Shop --pinned       # giữ ở đầu danh sách
 rolica project edit Shop --archived     # ẩn đi, tệp của bạn vẫn còn
 ```
+
+### Cuộc trò chuyện
+
+Mỗi việc nên có một cuộc trò chuyện riêng. Trưởng nhóm khi đó chỉ nhớ đúng việc ấy, nên trả lời sát hơn và tốn ít hạn mức hơn. Những gì đội học được về dự án thì mọi cuộc trò chuyện đều dùng chung.
+
+**Mở cuộc mới:** bấm *Cuộc trò chuyện mới* (Ctrl Shift O), hoặc dấu **+** cạnh tên dự án. Rolica tự đặt tên theo việc bạn nhờ.
+
+Thanh bên xếp các cuộc trò chuyện dưới dự án của chúng. Dấu tròn cho biết tình trạng:
+
+| Dấu | Nghĩa |
+|---|---|
+| vàng | đang chờ bạn trả lời, duyệt hoặc xem kết quả |
+| nhấp nháy | đội đang làm |
+| đậm, màu khác | có tin mới bạn chưa đọc |
+| vòng rỗng | yên lặng |
+
+Nút sắp xếp cạnh chữ *Dự án* đổi cách gom (theo dự án, ngày, tình trạng, hoặc không gom) và thứ tự.
+
+Nút **⋯** của mỗi cuộc trò chuyện:
+
+| Muốn | Bấm | Terminal |
+|---|---|---|
+| Đổi tên | *Đổi tên*, hoặc bấm vào tên ở đầu trang. Để trống thì Rolica tự đặt | `rolica chat edit MÃ --title "Khách mời"` |
+| Giữ ở đầu danh sách | *Ghim lên đầu* | `rolica chat edit MÃ --pinned` |
+| Để dành đọc sau | *Đánh dấu chưa đọc* | `rolica chat edit MÃ --unread` |
+| Thử hướng khác mà không đụng tới cuộc cũ | *Nói tiếp trong một bản sao* | `rolica chat fork MÃ` |
+| Dọn khỏi danh sách | *Cất đi*. Nhắn vào đó thì nó trở lại | `rolica chat archive MÃ`, `rolica chat restore MÃ` |
+| Xoá hẳn | *Xoá*. Kết quả đã nhận vẫn nằm trong dự án | `rolica chat delete MÃ` |
+
+Còn việc chưa xong thì Rolica hỏi lại trước khi huỷ; trong terminal thêm `--cancel`.
+
+**Gửi kèm tệp:** bấm biểu tượng kẹp giấy, kéo tệp thả vào cửa sổ, hoặc dán ảnh. Đội đọc một bản sao, nên tệp gốc của bạn không bị đụng tới; bản sao mất đi khi bạn xoá cuộc trò chuyện. Mỗi tệp nhiều nhất 500 MB. Tin viết dở vẫn còn đó khi bạn đóng cửa sổ rồi mở lại.
+
+**Tìm lại:** nhấn Ctrl K rồi gõ vài chữ; ô này tìm cả tên lẫn nội dung đã nói, và chạy được mọi lệnh khác. Trang *Tất cả cuộc trò chuyện* có thêm những cuộc đã cất và dự án đang ẩn.
+
+```bash
+rolica chat list                  # thêm --archived để xem những cuộc đã cất
+rolica chat search "phụ huynh"
+rolica chat send "Xem giúp bảng này" --files bang-luong.xlsx
+rolica chat --chat MÃ             # nói tiếp cuộc này
+rolica chat --continue            # nói tiếp cuộc gần nhất
+```
+
+Rolica có thể tự cất: xem `archive_when_taken` và `archive_after_days` trong [cài đặt](#mọi-cài-đặt). Cuộc đã ghim hoặc còn việc thì không bị cất.
 
 ## Tài khoản AI và hạn mức
 
@@ -193,6 +239,8 @@ rolica settings set harness.claude.model opus
 rolica settings set harness.claude.max_parallel 2
 rolica settings set harness.agy.max_access read         # chỉ đọc và kiểm tra
 ```
+
+**Bản mới.** Rolica hỏi hãng vài giờ một lần. Có bản mới thì hiện nút *Cập nhật lên …*; đang là bản mới nhất thì không tải lại gì. `rolica setup install claude` làm việc đó trong terminal, và `rolica cli check` hỏi ngay.
 
 **Chỉ dùng chương trình chính chủ.** Rolica so từng CLI với bản hãng phát hành, và không chạy bản bị sửa hay không rõ nguồn. Nút *Cài bản chính chủ* sẽ khắc phục.
 
@@ -325,6 +373,8 @@ rolica skill save mau-bao-gia "Khi soạn báo giá cho khách hàng" "Dùng kh�
 rolica skill show mau-bao-gia
 ```
 
+**Cập nhật tất cả** hỏi lại từng nơi đã lấy về, và chỉ tải những gì thật sự đổi.
+
 `store search` tìm cả trong các danh sách ở cài đặt `marketplaces`; bạn có thể thêm kho của nhóm mình vào đó.
 
 ## Hook: việc tự động
@@ -407,7 +457,25 @@ rolica settings set auto_translate true
 rolica text translate "Good morning" --to vi
 ```
 
-Nền sáng hay tối chọn ở *Cài đặt*, mục *Màn hình*.
+Nền sáng hay tối chọn ở *Cài đặt*, mục *Màn hình*. Ở 100% chữ thường cao 14 điểm ảnh và chữ nhỏ nhất là 12.
+
+## Khung bên và phím tắt
+
+Kéo mép của một khung để đổi cỡ: thanh bên, khung trò chuyện cạnh sơ đồ, chi tiết của một việc, phần *Thời gian* và *Trao đổi trong đội* bên dưới, danh sách tệp của kết quả. Rolica nhớ cỡ đó cho lần mở sau. Bấm đúp vào mép để về cỡ thường. Kéo thanh bên thật hẹp thì nó thu lại còn biểu tượng.
+
+| Phím | Để làm gì |
+|---|---|
+| Ctrl K | Tìm cuộc trò chuyện, hoặc gõ việc muốn làm |
+| Ctrl Shift O | Cuộc trò chuyện mới |
+| Alt ↑, Alt ↓ | Cuộc trò chuyện trước, sau |
+| Ctrl B | Thu gọn hoặc mở thanh bên |
+| Ctrl , | Cài đặt |
+| Ctrl / | Bảng phím tắt |
+| Esc | Đóng thứ đang nằm trên cùng |
+| Enter, Shift Enter | Gửi, xuống dòng |
+| ↑ trong ô trống | Lấy lại tin nhắn cuối của bạn |
+
+Trên macOS dùng Cmd thay Ctrl. Bấm chuột phải vào một cuộc trò chuyện để mở các thao tác, bấm đúp để đổi tên.
 
 ## Terminal
 
@@ -432,7 +500,7 @@ Mọi thứ làm được trên giao diện đều có lệnh: `rolica NHÓM VI�
 | `rolica mcp` | Cầu nối cho Claude Code |
 | `rolica completions SHELL` | In phần gợi ý lệnh cho một shell |
 
-**Trò chuyện trong terminal:** `rolica chat`, hoặc `rolica chat --project Shop`. Câu hỏi, kế hoạch và kết quả hiện ngay ở đó. Gõ `duyệt` hoặc `bỏ` với kế hoạch, `nhận` với kết quả, một con số để chọn câu trả lời, hoặc viết điều cần đổi. `/exit` để thoát, đội vẫn làm tiếp.
+**Trò chuyện trong terminal:** `rolica chat` mở một cuộc mới, `rolica chat --continue` nói tiếp cuộc gần nhất; thêm `--project Shop` để chọn dự án. Câu hỏi, kế hoạch và kết quả hiện ngay ở đó. Gõ `duyệt` hoặc `bỏ` với kế hoạch, `nhận` với kết quả, một con số để chọn câu trả lời, hoặc viết điều cần đổi. `/exit` để thoát, đội vẫn làm tiếp.
 
 ## Dùng Claude Code làm trưởng nhóm
 
@@ -444,7 +512,7 @@ claude mcp add --scope user rolica -- rolica mcp
 
 Sau đó nói với Claude Code: "dẫn dắt dự án này bằng Rolica". Nó lập kế hoạch và giao việc. Duyệt kế hoạch và nhận kết quả vẫn là việc của bạn, trên giao diện hoặc bằng `rolica mission`.
 
-Muốn trả dự án lại cho trưởng nhóm có sẵn, bấm nút lấy lại quyền trong cuộc trò chuyện, hoặc gõ `rolica chat release --project Shop`. Việc này cũng tự diễn ra sau mười phút im lặng.
+Nó làm trong một cuộc trò chuyện riêng; các cuộc khác của dự án vẫn do trưởng nhóm có sẵn dẫn dắt. Muốn trả cuộc trò chuyện ấy lại cho trưởng nhóm có sẵn, bấm nút lấy lại quyền trong cuộc trò chuyện, hoặc gõ `rolica chat release --project Shop`. Việc này cũng tự diễn ra sau mười phút im lặng.
 
 ## Mọi cài đặt
 
@@ -465,6 +533,8 @@ rolica settings set marketplaces '["anthropics/skills","nhom-toi/skills"]'
 | `notify` | `true` | Thông báo khi cần bạn quyết định |
 | `max_agents` | `4` | Số agent làm cùng lúc, tính cho mọi nhiệm vụ |
 | `leader_harnesses` | claude, codex, copilot, opencode, agy | CLI cho trưởng nhóm, theo thứ tự |
+| `archive_when_taken` | `false` | Tự cất cuộc trò chuyện sau khi bạn đã nhận kết quả |
+| `archive_after_days` | `0` | Tự cất sau bấy nhiêu ngày không có tin mới; `0` là không bao giờ |
 | `quota_reserve_percent` | `95` | Dùng tới mức này thì không giao thêm việc cho tài khoản đó |
 | `learn_roles` | `true` | Nâng cấp vai trò sau nhiệm vụ khó khăn |
 | `max_attempts` | `3` | Số lần thử khi một việc thất bại |

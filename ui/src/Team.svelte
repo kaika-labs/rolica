@@ -31,9 +31,10 @@
   async function ask(e) {
     e.preventDefault()
     const text = tr`Please create a new role for the team: ${wish.trim()}. Choose fitting rights, skills and connections, then tell me what the role can do.`
-    if (await act('chat.send', { project: 'desk', text })) {
+    const r = await act('chat.send', { project: 'desk', text })
+    if (r) {
       wish = ''
-      store.openProject('desk', '')
+      store.openChat(r.chat)
     }
   }
   const rate = (s) => (s?.judged ? tr`${Math.round((100 * s.first_pass) / s.judged)}% right the first time` : '')
@@ -106,7 +107,7 @@
   .one { display: flex; align-items: center; gap: 1rem; padding: 0.9rem 1rem; transition: border-color 0.15s, transform 0.2s var(--ease); }
   .one:hover { border-color: var(--line2); transform: translateY(-1px); }
   b { display: block; font-weight: 600; line-height: 1.35; }
-  small { display: block; color: var(--dim); font-size: 0.87rem; }
+  small { display: block; color: var(--dim); font-size: var(--tiny); }
   .ver { align-self: start; }
   .bad { display: flex; gap: 0.6rem; color: var(--bad); margin-top: 1rem; }
   .why { display: flex; gap: 0.6rem; align-items: center; background: var(--run-soft); color: var(--run); padding: 0.6rem 0.9rem; border-radius: 0.7rem; font-size: 0.94rem; }

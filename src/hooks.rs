@@ -440,7 +440,7 @@ pub fn valid_rule(rule: &str) -> Result<()> {
         ["*", "shell", "edit", "read", "web", "skill"].contains(&tool) || tool.starts_with("mcp:") && tool.len() > 4,
         "\"{rule}\" is not a tool rule. Use shell, shell(git *), edit, edit(docs/*), read, web, skill, mcp:SERVER or mcp:SERVER/TOOL"
     );
-    ensure!(!rule.contains('(') || rule.ends_with(')'), "\"{rule}\" is missing its closing bracket");
+    ensure!(!rule.contains('(') || rule.ends_with(')'), tr!("\"{0}\" is missing its closing bracket", rule));
     Ok(())
 }
 
@@ -607,7 +607,7 @@ async fn command(mut c: tokio::process::Command, input: &str, limit: Duration) -
     });
     let r = tokio::time::timeout(limit, child.wait_with_output()).await;
     os::end_group(pid, true);
-    let o = r.map_err(|_| anyhow::anyhow!("took longer than {} seconds", limit.as_secs()))??;
+    let o = r.map_err(|_| anyhow::anyhow!(tr!("took longer than {0} seconds", limit.as_secs())))??;
     let text = |b: &[u8]| clip(&String::from_utf8_lossy(b), 100_000);
     Ok((o.status.code().unwrap_or(-1), text(&o.stdout), text(&o.stderr)))
 }
@@ -707,7 +707,7 @@ impl Engine {
                 Err(e) => {
                     tracing::warn!("hook {}: {e:#}", h.name);
                     let _ = self.say(
-                        about.project,
+                        &self.chat_about(about.project, &data),
                         "",
                         "system",
                         "notice",
@@ -738,7 +738,7 @@ impl Engine {
         tokio::task::spawn_blocking(move || {
             let a: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(limit)).http_status_as_error(false).build().into();
             let mut r = a.post(&url).send_json(body)?;
-            ensure!(r.status().is_success(), "{url} answered {}", r.status());
+            ensure!(r.status().is_success(), tr!("{0} answered {1}", url, r.status()));
             Ok((0, r.body_mut().with_config().limit(1 << 20).read_to_string().unwrap_or_default(), String::new()))
         })
         .await?

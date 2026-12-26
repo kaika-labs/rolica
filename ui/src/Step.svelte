@@ -2,7 +2,10 @@
   import { tick } from 'svelte'
   import Avatar from './Avatar.svelte'
   import Diff from './Diff.svelte'
+  import Grip from './Grip.svelte'
   import Icon from './Icon.svelte'
+  import { look } from './look.svelte.js'
+  import { slip } from './motion.js'
   import Md from './Md.svelte'
   import Said from './Said.svelte'
   import { tr } from './lang.svelte.js'
@@ -81,7 +84,8 @@
 </script>
 
 {#if task}
-  <aside aria-label={tr`Details of the task`}>
+  <aside aria-label={tr`Details of the task`} style:--step={look.wide('step', '40rem')} in:slip out:slip={{ duration: 160 }}>
+    <Grip name="step" edge="left" min={24} max={90} label={tr`Width of the details`} />
     <header>
       <Avatar role={task.role} size={44} busy={task.status === 'running'} cli={run?.harness ?? task.cli} />
       <div class="grow"><b>{task.title}</b><small><span style:color={TASK[task.status].color}>{TASK[task.status].text}</span> · {store.role(task.role)?.title ?? task.role} · <span title={ACCESS[task.access][1]}>{ACCESS[task.access][0].toLowerCase()}</span></small></div>
@@ -116,7 +120,7 @@
       {/each}
     </div>
 
-    <div class="pane" bind:this={pane} onscroll={() => (stick = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 60)}>
+    <div class="pane" bind:this={pane} onscroll={() => pane && (stick = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 60)}>
       {#if tab === 'log'}
         {#if !run}<p class="dim">{tr`Nobody has started this yet. ${task.status === 'blocked' ? '' : task.waiting}`}</p>{/if}
         {#if store.log.more}<button class="btn small quiet" onclick={() => store.olderLog()}>{tr`Earlier part`}</button>{/if}
@@ -183,24 +187,23 @@
 {/if}
 
 <style>
-  aside { position: absolute; right: 0; top: 0; bottom: 0; width: min(40rem, 100%); background: var(--panel); border-left: 1px solid var(--line2); box-shadow: -1.5rem 0 3rem var(--shade); display: flex; flex-direction: column; animation: slide 0.32s var(--ease); z-index: 5; }
-  @keyframes slide { from { transform: translateX(2.5rem); opacity: 0; } }
-  header { display: flex; align-items: center; gap: 1rem; padding: 0.9rem 0.6rem 0.7rem 1.2rem; }
+  aside { position: absolute; right: 0; top: 0; bottom: 0; width: min(var(--step), 100% - 1.2rem); background: var(--panel); border-left: 1px solid var(--line2); box-shadow: -1rem 0 2.5rem var(--shade); display: flex; flex-direction: column; z-index: 5; }
+  header { display: flex; align-items: center; gap: 0.9rem; padding: 0.8rem 0.6rem 0.6rem 1.2rem; }
   b { font-weight: 600; }
   header b { display: block; font-size: 1.08rem; line-height: 1.35; }
   header small { display: block; color: var(--dim); font-size: 0.89rem; }
   .stuck { margin: 0 1.2rem 0.8rem; padding: 0.9rem 1rem; border-radius: 0.8rem; background: var(--bad-soft); display: grid; gap: 0.7rem; overflow-wrap: anywhere; font-size: 0.95rem; }
   .who { display: flex; flex-wrap: wrap; gap: 0.7rem; padding: 0 1.2rem 0.8rem; }
-  .who label { flex: 1; min-width: 9rem; display: grid; gap: 0.2rem; font-size: 0.86rem; color: var(--dim); }
+  .who label { flex: 1; min-width: 9rem; display: grid; gap: 0.2rem; font-size: var(--tiny); color: var(--dim); }
   .who select { color: var(--text); font-size: 0.95rem; }
   .runs { display: flex; flex-wrap: wrap; gap: 0.35rem; padding: 0 1.2rem 0.6rem; }
-  .runs button { display: flex; align-items: center; gap: 0.45rem; font-size: 0.86rem; padding: 0.15rem 0.7rem; border-radius: 0.5rem; border: 1px solid var(--line); color: var(--soft); }
+  .runs button { display: flex; align-items: center; gap: 0.45rem; font-size: var(--tiny); padding: 0.15rem 0.7rem; border-radius: 0.5rem; border: 1px solid var(--line); color: var(--soft); }
   .runs button.on { border-color: var(--line2); background: var(--raise); color: var(--text); }
   .runs i { width: 0.45rem; height: 0.45rem; border-radius: 50%; }
   .tabs { display: flex; gap: 1.4rem; padding: 0 1.2rem; border-bottom: 1px solid var(--line); }
   .tabs button { padding: 0.5rem 0; color: var(--dim); font-weight: 500; }
   .tabs button:hover { color: var(--soft); }
-  .tabs button.on { color: var(--text); font-weight: 600; box-shadow: inset 0 -2.5px 0 var(--you); }
+  .tabs button.on { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--text); }
   .pane { flex: 1; overflow: auto; padding: 1rem 1.2rem; overscroll-behavior: contain; overflow-wrap: anywhere; }
   .say { margin: 0.7rem 0; }
   .live { opacity: 0.75; }
@@ -211,8 +214,8 @@
   .tool i.wait { background: var(--run); animation: blink 1s infinite; }
   @keyframes blink { 50% { opacity: 0.25; } }
   .tool code { flex: 1; }
-  time { color: var(--dim); font-size: 0.82rem; }
-  .tool pre, .th pre { white-space: pre-wrap; margin: 0.25rem 0 0.6rem 1.1rem; padding: 0.65rem 0.8rem; background: var(--bg); border-radius: 0.6rem; max-height: 22rem; overflow: auto; font-size: 0.82rem; color: var(--soft); }
+  time { color: var(--dim); font-size: var(--tiny); }
+  .tool pre, .th pre { white-space: pre-wrap; margin: 0.25rem 0 0.6rem 1.1rem; padding: 0.65rem 0.8rem; background: var(--bg); border-radius: 0.6rem; max-height: 22rem; overflow: auto; font-size: var(--tiny); color: var(--soft); }
   .th { color: var(--dim); font-size: 0.9rem; margin: 0.3rem 0; }
   .th summary { padding: 0.35rem 0; cursor: pointer; }
   .th p { white-space: pre-wrap; margin: 0.25rem 0 0.6rem 1.1rem; }
@@ -231,5 +234,5 @@
   h4 { display: flex; justify-content: space-between; gap: 0.9rem; padding: 0.5rem 0.9rem; background: var(--raise); }
   .a { color: var(--ok); }
   .d { color: var(--bad); }
-  footer { display: flex; flex-wrap: wrap; gap: 0.2rem 1.1rem; padding: 0.6rem 1.2rem; border-top: 1px solid var(--line); color: var(--dim); font-size: 0.86rem; }
+  footer { display: flex; flex-wrap: wrap; gap: 0.2rem 1.1rem; padding: 0.6rem 1.2rem; border-top: 1px solid var(--line); color: var(--dim); font-size: var(--tiny); }
 </style>

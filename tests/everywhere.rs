@@ -220,7 +220,7 @@ fn a_leader_without_quota_says_so() {
     let rules = vec![json!({"match":"Message from the user","steps":[{"error":"You've hit your session limit, resets in 2h"}]})];
     let w = World::new(vec![rules], "");
     w.act("chat.send", json!({"project":w.project,"text":"Hello there"})).unwrap();
-    let s = w.wait("the reason", |s| s["project"].to_string().contains("fake1 hết lượt đến"));
+    let s = w.wait("the reason", |s| s["chat"].to_string().contains("fake1 hết lượt đến"));
     let said = |s: &Value| s["message"].as_array().unwrap().iter().any(|m| m["text"].as_str().unwrap().contains("việc được giữ lại"));
     assert!(said(&s), "{s}");
     let o = Command::new(BIN)
@@ -257,8 +257,8 @@ fn an_account_kept_back_waits_to_be_asked() {
     });
     assert_eq!(World::runs(&s, "two")[0]["harness"], "fake2");
     // The leader's CLI is spent too, and what the user says is kept rather than handed to the other.
-    w.act("chat.send", json!({"project":w.project,"text":"Are you there?"})).unwrap();
-    let s = w.wait("the leader's reason", |s| s["project"].to_string().contains("fake2 được để dành, chỉ dùng khi được chỉ định"));
+    w.say("Are you there?");
+    let s = w.wait("the leader's reason", |s| s["chat"].to_string().contains("fake2 được để dành, chỉ dùng khi được chỉ định"));
     assert!(s["run"].as_array().unwrap().iter().all(|r| r["harness"] == "fake1" || r["task"] == World::task(&s, "two")["id"]), "{s}");
     // Until the user changes that.
     w.act("settings.set", json!({"key":"harness.fake2.on_request","value":false})).unwrap();

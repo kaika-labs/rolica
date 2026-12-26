@@ -28,6 +28,8 @@ pub enum K {
     Number,
     /// A file or folder on this machine.
     Path,
+    /// Files on this machine, several.
+    Files,
     /// `NAME=VALUE`, several.
     Pairs,
     /// Anything, as JSON.
@@ -58,17 +60,55 @@ const fn act(name: &'static str, about: &'static str, args: &'static [Arg]) -> A
 }
 
 const PROJECT: Arg = may("project", Text, tr!("Name, id or folder of the project; leave it out for \"No project\""));
+const PROJECT_ALL: Arg = may("project", Text, tr!("Name, id or folder of the project; all projects if left out"));
+const CHAT: Arg = must("chat", tr!("Conversation: its id or title, or `last`"));
+const IN_CHAT: Arg = may("chat", Text, tr!("Conversation: its id or title; the last one if left out"));
 const MISSION: Arg = must("id", tr!("Id of the mission, or `last` for the newest one"));
 const ROLE: Arg = must("name", tr!("Name of the role"));
 
 pub const ACTIONS: &[Action] = &[
-    act("chat.send", tr!("Write to the leader: hand over work, ask, comment"), &[must("text", tr!("What to say")), PROJECT]),
-    act("chat.read", tr!("Show the latest messages"), &[PROJECT, may("count", Number, tr!("How many messages, 20 if left out"))]),
-    act("chat.stop", tr!("Stop the leader's current turn"), &[PROJECT]),
-    act("chat.release", tr!("Take the lead back from an outside session"), &[PROJECT]),
+    act(
+        "chat.send",
+        tr!("Write to the leader: hand over work, ask, comment"),
+        &[
+            must("text", tr!("What to say")),
+            PROJECT,
+            may("chat", Text, tr!("Conversation to go on with: its id or title, or `last`; a new one if left out")),
+            may("files", K::Files, tr!("Files to hand over with it; the team reads a copy")),
+        ],
+    ),
+    act("chat.list", tr!("The conversations"), &[PROJECT_ALL, may("archived", Flag, tr!("Those that were put away"))]),
+    act("chat.search", tr!("Find a conversation by its title, project or what was said"), &[must("text", tr!("Words to look for"))]),
+    act("chat.show", tr!("One conversation with its missions"), &[CHAT, PROJECT]),
+    act("chat.read", tr!("Show the latest messages"), &[PROJECT, IN_CHAT, may("count", Number, tr!("How many messages, 20 if left out"))]),
+    act("chat.stop", tr!("Stop the leader's current turn"), &[PROJECT, IN_CHAT]),
+    act("chat.release", tr!("Take the lead back from an outside session"), &[PROJECT, IN_CHAT]),
+    act(
+        "chat.edit",
+        tr!("Rename a conversation, pin it, or mark it as new"),
+        &[
+            CHAT,
+            may("title", Text, tr!("New title; an empty one lets Rolica choose")),
+            may("pinned", Flag, tr!("Keep it at the top")),
+            may("unread", Flag, tr!("Mark it as not read yet")),
+            PROJECT,
+        ],
+    ),
+    act("chat.fork", tr!("Begin a second conversation from what was said so far"), &[CHAT, PROJECT]),
+    act(
+        "chat.archive",
+        tr!("Put a conversation away; writing into it brings it back"),
+        &[CHAT, may("cancel", Flag, tr!("Cancel what is not finished in it")), PROJECT],
+    ),
+    act("chat.restore", tr!("Bring back a conversation that was put away"), &[CHAT]),
+    act(
+        "chat.delete",
+        tr!("Delete a conversation for good; results that were taken stay in the project"),
+        &[CHAT, may("cancel", Flag, tr!("Cancel what is not finished in it")), PROJECT],
+    ),
     act("question.list", tr!("Questions from the leader that wait for your answer"), &[]),
     act("question.answer", tr!("Answer a question"), &[must("id", tr!("Id of the question")), must("text", tr!("Your answer"))]),
-    act("project.list", tr!("The projects"), &[]),
+    act("project.list", tr!("The projects"), &[may("archived", Flag, tr!("Those hidden from the list"))]),
     act(
         "project.add",
         tr!("Add a folder you already have as a project"),
@@ -92,6 +132,7 @@ pub const ACTIONS: &[Action] = &[
             may("checks", List, tr!("Checks that must pass before a result is taken")),
             may("setup", List, tr!("Commands that prepare a fresh copy")),
             may("links", List, tr!("Folders of dependencies to share")),
+            may("pinned", Flag, tr!("Keep it at the top")),
             may("archived", Flag, tr!("Hide it from the list")),
         ],
     ),
@@ -125,11 +166,6 @@ pub const ACTIONS: &[Action] = &[
     act("mission.pause", tr!("Pause"), &[MISSION]),
     act("mission.resume", tr!("Go on"), &[MISSION]),
     act("mission.cancel", tr!("Cancel the mission"), &[MISSION]),
-    act(
-        "mission.older",
-        tr!("Older missions"),
-        &[must("project", tr!("Id of the project")), must("before", tr!("Id of the first mission on the previous page"))],
-    ),
     act(
         "mission.assign",
         tr!("Choose who does a task: role, CLI, model"),
@@ -352,23 +388,79 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
     let a = A(args);
     let ok = || Ok(json!({"ok":true}));
     let store = || e.roles.store.clone();
+    let this_chat = || e.find_chat(a.opt("project"), a.opt("chat").unwrap_or("last"));
     match name {
         "chat.send" => {
-            let p = e.find_project(a.opt("project"))?;
-            e.user_says(&p.id, a.text("text")?)?;
-            Ok(json!({"project":p.id}))
+            let c = match a.opt("chat") {
+                // Whoever goes on with the last one means the first, too.
+                Some("last") => e.last_chat(&e.find_project(a.opt("project"))?.id)?,
+                Some(name) => Some(e.find_chat(a.opt("project"), name)?),
+                None => None,
+            };
+            let p = match &c {
+                Some(c) => e.project(&c.project)?,
+                None => e.find_project(a.opt("project"))?,
+            };
+            let c = e.user_says(&p, c, args["text"].as_str().unwrap_or(""), &a.list("files").unwrap_or_default())?;
+            Ok(json!({"project":p.id,"chat":c.id}))
         }
+        "chat.list" => {
+            let p = a.opt("project").map(|p| e.find_project(Some(p))).transpose()?;
+            let away = a.flag("archived").unwrap_or(false);
+            let mut all = e.db.list::<Chat>(p.as_ref().map_or("", |p| &p.id), "")?;
+            all.retain(|c| c.archived.is_some() == away);
+            all.sort_by_key(|c| std::cmp::Reverse(c.archived.unwrap_or(c.active)));
+            Ok(json!(all))
+        }
+        "chat.search" => {
+            let (me, words) = (e.clone(), a.text("text")?.to_string());
+            Ok(json!(slow(move || me.search_chats(&words)).await?))
+        }
+        "chat.show" => e.whole_chat(&this_chat()?),
         "chat.read" => {
-            let p = e.find_project(a.opt("project"))?;
-            Ok(json!(e.db.newest::<Message>(&p.id, a.number("count").unwrap_or(20).clamp(1, 1000) as usize)?))
+            // A project where nobody has talked yet has nothing to read.
+            let c = match a.opt("chat") {
+                Some(name) => Some(e.find_chat(a.opt("project"), name)?),
+                None => e.last_chat(&e.find_project(a.opt("project"))?.id)?,
+            };
+            let count = a.number("count").unwrap_or(20).clamp(1, 1000) as usize;
+            Ok(json!(c.map(|c| e.db.said(&c, count)).transpose()?.unwrap_or_default()))
         }
         "chat.stop" => {
-            let p = e.find_project(a.opt("project"))?;
-            e.stop_runs(|l| l.project == p.id && l.task.is_empty());
+            let c = this_chat()?;
+            e.stop_runs(|l| l.chat == c.id && l.task.is_empty());
             ok()
         }
         "chat.release" => {
-            e.release_lead(&e.find_project(a.opt("project"))?.id, tr!("You gave the project back to Rolica's own leader."))?;
+            e.release_lead(&this_chat()?.id, tr!("You gave the conversation back to Rolica's own leader."))?;
+            ok()
+        }
+        "chat.edit" => {
+            let c = this_chat()?;
+            // Without a title of the user's it goes back to the one it would have had.
+            let mut first = String::new();
+            if args["title"].as_str().is_some_and(|t| t.trim().is_empty()) {
+                let said =
+                    || Ok::<_, anyhow::Error>(e.db.said(&c, 3000)?.into_iter().find(|m| m.from == "user").map(|m| crate::chats::title_of(&m.text)));
+                first = e.missions_of(&c)?.into_iter().next().map(|m| m.title).map_or_else(said, |t| Ok(Some(t)))?.unwrap_or_default();
+            }
+            Ok(json!(e.db.update::<Chat>(&c.id, |c| {
+                if let Some(t) = args["title"].as_str().map(str::trim) {
+                    c.named = !t.is_empty();
+                    c.title = if c.named { clip(&t.split_whitespace().collect::<Vec<_>>().join(" "), 200) } else { first };
+                }
+                c.pinned = a.flag("pinned").unwrap_or(c.pinned);
+                c.unread = a.flag("unread").unwrap_or(c.unread);
+            })?))
+        }
+        "chat.fork" => Ok(json!(e.fork_chat(&this_chat()?.id)?)),
+        "chat.archive" => {
+            e.archive_chat(&this_chat()?.id, a.flag("cancel").unwrap_or(false)).await?;
+            ok()
+        }
+        "chat.restore" => Ok(json!(e.restore_chat(&this_chat()?.id)?)),
+        "chat.delete" => {
+            e.delete_chat(&this_chat()?.id, a.flag("cancel").unwrap_or(false)).await?;
             ok()
         }
         "question.list" => Ok(json!(e.db.list::<Question>("", "")?.into_iter().filter(|q| q.answer.is_none()).collect::<Vec<_>>())),
@@ -377,7 +469,10 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             ok()
         }
 
-        "project.list" => Ok(json!(e.db.list::<Project>("", "")?.into_iter().filter(|p| !p.archived).collect::<Vec<_>>())),
+        "project.list" => {
+            let away = a.flag("archived").unwrap_or(false);
+            Ok(json!(e.db.list::<Project>("", "")?.into_iter().filter(|p| p.archived == away).collect::<Vec<_>>()))
+        }
         "project.add" => Ok(json!(e.add_project(&os::expand(a.text("path")?, &e.paths.home)).await?)),
         "project.new" => {
             let parent = a.opt("parent").map(|s| os::expand(s, &e.paths.home));
@@ -400,6 +495,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                 if let Some(v) = a.flag("archived").filter(|_| p.kind != Kind::Desk) {
                     p.archived = v;
                 }
+                p.pinned = a.flag("pinned").unwrap_or(p.pinned);
             })?))
         }
         "project.notes" => {
@@ -487,11 +583,6 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         "mission.cancel" => {
             e.cancel_mission(&e.find_mission(a.text("id")?)?.id).await?;
             ok()
-        }
-        "mission.older" => {
-            let (missions, next) = page_of(e.db.list::<Mission>(a.text("project")?, "")?, Some(a.text("before")?));
-            let (tasks, runs) = work_of(e, &missions)?;
-            Ok(json!({"mission":missions,"task":tasks,"run":runs,"older":next}))
         }
         "mission.assign" => {
             Ok(json!(e.assign(&e.find_mission(a.text("id")?)?.id, a.text("task")?, a.opt("role"), args["cli"].as_str(), args["model"].as_str())?))
@@ -648,9 +739,9 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                         .map(|i| (i.what, i.name))
                         .collect(),
                 };
-                Ok(all
+                Ok(s.update(&all)
                     .into_iter()
-                    .map(|(w, n)| match s.update(w, &n) {
+                    .map(|(w, n, r)| match r {
                         Ok(new) => json!({"what":w,"name":n,"updated":new}),
                         Err(e) => json!({"what":w,"name":n,"error":crate::plain::error(&e)}),
                     })
@@ -728,7 +819,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             Ok(json!(e.db.list::<HarnessState>("", "")?.into_iter().map(|h| json!({"cli":h,"tokens":used.get(&h.name)})).collect::<Vec<_>>()))
         }
         "cli.check" => {
-            e.probe_all().await;
+            tokio::join!(e.probe_all(), e.look_for_news(true));
             e.poke();
             Ok(json!(e.db.list::<HarnessState>("", "")?))
         }
@@ -844,6 +935,8 @@ const KNOWN: &[(&str, &str)] = &[
     ("translator", tr!("AI that translates, for example agy or claude:haiku; empty chooses by itself")),
     ("max_agents", tr!("How many team members work at the same time")),
     ("notify", tr!("Show a notification when you need to decide something")),
+    ("archive_after_days", tr!("Put conversations away after this many days without a word (0: never)")),
+    ("archive_when_taken", tr!("Put a conversation away once you took its result")),
     ("learn_roles", tr!("Improve roles after missions that did not go smoothly")),
     ("quota_reserve_percent", tr!("Give an account no new work once this much of it is used (%)")),
     ("official_only", tr!("Only use genuine AI programs that nobody has altered")),
@@ -967,20 +1060,17 @@ pub fn access_name(a: Access) -> &'static str {
     }
 }
 
-/// How many missions the page gets at a time, besides the open ones.
+/// How many missions of a project the page gets at first, besides the open ones.
 const PAGE: usize = 30;
 
-/// Split off the newest missions before the one called `before`. The second value is where the next page starts.
-pub fn page_of(mut all: Vec<Mission>, before: Option<&str>) -> (Vec<Mission>, Option<String>) {
-    let end = before.and_then(|b| all.iter().position(|m| m.id == b)).unwrap_or(all.len());
-    let start = end.saturating_sub(PAGE);
-    let next = (start > 0).then(|| all[start].id.clone());
-    let mut n = 0;
+/// The newest missions and all open ones. The rest comes with the conversation they belong to.
+pub fn recent(mut all: Vec<Mission>) -> Vec<Mission> {
+    let mut left = all.len();
     all.retain(|m| {
-        n += 1;
-        (start < n && n <= end) || (before.is_none() && m.status.is_open())
+        left -= 1;
+        left < PAGE || m.status.is_open()
     });
-    (all, next)
+    all
 }
 
 pub fn work_of(e: &Engine, missions: &[Mission]) -> Result<(Vec<Task>, Vec<Run>)> {
@@ -1034,8 +1124,8 @@ mod tests {
     }
 
     #[test]
-    fn old_missions_come_in_pages_and_open_ones_always() {
-        let all: Vec<Mission> = (0..PAGE * 2 + 5)
+    fn the_page_begins_with_new_and_open_missions() {
+        let all: Vec<Mission> = (0..PAGE + 5)
             .map(|i| {
                 serde_json::from_value(json!({
                     "id":format!("m{i}"),"project":"p","title":"","goal":"","parts":[],
@@ -1044,12 +1134,7 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let ids = |m: &[Mission]| m.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
-        let (first, next) = page_of(all.clone(), None);
-        assert_eq!((first.len(), first[0].id.as_str(), next.as_deref()), (PAGE + 1, "m2", Some("m35")));
-        let (second, next) = page_of(all.clone(), next.as_deref());
-        assert_eq!((ids(&second)[0].as_str(), ids(&second)[PAGE - 1].as_str(), next.as_deref()), ("m5", "m34", Some("m5")));
-        let (last, next) = page_of(all, next.as_deref());
-        assert_eq!((ids(&last), next), (vec!["m0".into(), "m1".into(), "m2".into(), "m3".into(), "m4".into()], None));
+        let some = recent(all);
+        assert_eq!((some.len(), some[0].id.as_str(), some[1].id.as_str()), (PAGE + 1, "m2", "m5"));
     }
 }

@@ -24,7 +24,7 @@ macro_rules! println {
 }
 
 const NOUNS: &[(&str, &str)] = &[
-    ("chat", tr!("Talk with the leader; alone, it opens the conversation here")),
+    ("chat", tr!("Talk with the leader; alone, it begins a conversation here")),
     ("question", tr!("Questions that wait for you")),
     ("project", tr!("Projects")),
     ("mission", tr!("Missions: look, approve, take results")),
@@ -95,7 +95,7 @@ pub fn spoken(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     if args.get(1).is_some_and(|a| a == "chat")
         && let Some(first) = said.first()
         && !first.starts_with('-')
-        && !["send", "read", "stop", "release"].contains(first)
+        && !ACTIONS.iter().any(|a| a.name.strip_prefix("chat.") == Some(first))
         && (said.len() > 1 || first.trim().contains(char::is_whitespace))
     {
         args.insert(2, "send".into());
@@ -131,7 +131,10 @@ pub fn commands(mut base: Command) -> Command {
             c = c.arg(Arg::new("yes").long("yes").short('y').action(ArgAction::SetTrue).help(tr!("Install everything without asking")));
         }
         if *noun == "chat" {
-            c = c.arg(Arg::new("project").long("project").help(tr!("Name, id or folder of the project")));
+            c = c
+                .arg(Arg::new("project").long("project").help(tr!("Name, id or folder of the project")))
+                .arg(Arg::new("chat").long("chat").help(tr!("Go on with this conversation: its id or title")))
+                .arg(Arg::new("continue").long("continue").short('c').action(ArgAction::SetTrue).help(tr!("Go on with the last conversation")));
         }
         for a in ACTIONS.iter().filter(|a| a.name.split('.').next() == Some(noun)) {
             let mut v = Command::new(a.name.split_once('.').map_or(a.name, |n| n.1)).about(a.about);
@@ -141,7 +144,7 @@ pub fn commands(mut base: Command) -> Command {
                     arg = arg.long(x.name);
                 }
                 arg = match x.kind {
-                    K::List | K::Pairs => arg.action(ArgAction::Append).num_args(1..),
+                    K::List | K::Files | K::Pairs => arg.action(ArgAction::Append).num_args(1..),
                     K::Flag => arg.num_args(0..=1).require_equals(true).default_missing_value("true").value_parser(clap::value_parser!(bool)),
                     K::Number => arg.value_parser(clap::value_parser!(i64)),
                     _ => arg,
@@ -166,7 +169,7 @@ fn words(x: &crate::actions::Arg) -> bool {
 
 /// The optional argument that may also be given by its place, right after the needed ones.
 fn next(a: &Action) -> Option<&'static crate::actions::Arg> {
-    let open = |k: K| matches!(k, K::List | K::Pairs);
+    let open = |k: K| matches!(k, K::List | K::Files | K::Pairs);
     let x = a.args.iter().find(|x| !x.need)?;
     (x.name != "project" && !matches!(x.kind, K::Flag) && !open(x.kind) && !a.args.iter().any(|x| x.need && open(x.kind))).then_some(x)
 }
@@ -174,7 +177,7 @@ fn next(a: &Action) -> Option<&'static crate::actions::Arg> {
 /// One command as it was typed.
 pub enum Call {
     Act { action: &'static Action, args: Value, json: bool },
-    Talk { project: Option<String> },
+    Talk { project: Option<String>, chat: Option<String> },
     Setup { yes: bool },
 }
 
@@ -183,7 +186,10 @@ impl Call {
         NOUNS.iter().find(|n| n.0 == noun)?;
         let Some((verb, m)) = m.subcommand() else {
             return Some(match noun {
-                "chat" => Call::Talk { project: m.get_one::<String>("project").cloned() },
+                "chat" => Call::Talk {
+                    project: m.get_one::<String>("project").cloned(),
+                    chat: m.get_one::<String>("chat").cloned().or_else(|| m.get_flag("continue").then(|| "last".into())),
+                },
                 _ => Call::Setup { yes: m.get_flag("yes") },
             });
         };
@@ -191,6 +197,7 @@ impl Call {
         let mut args = json!({});
         for x in action.args {
             let v = match x.kind {
+                K::Files => m.get_many::<String>(x.name).map(|v| json!(v.map(|v| full(v)).collect::<Vec<_>>())),
                 K::List | K::Pairs => m.get_many::<String>(x.name).map(|v| json!(v.collect::<Vec<_>>())),
                 K::Flag => m.get_one::<bool>(x.name).map(|v| json!(v)),
                 K::Number => m.get_one::<i64>(x.name).map(|v| json!(v)),
@@ -218,7 +225,7 @@ impl Call {
 
     pub fn run(self, paths: &Paths) -> Result<()> {
         let (action, mut args, json) = match self {
-            Call::Talk { project } => return talk(paths, project),
+            Call::Talk { project, chat } => return talk(paths, project, chat),
             Call::Setup { yes } => return setup(paths, yes),
             Call::Act { action, args, json } => (action, args, json),
         };
@@ -239,7 +246,7 @@ impl Call {
         let c = Client::ensure(paths)?;
         if action.args.iter().any(|a| a.name == "project" && !a.need)
             && args["project"].is_null()
-            && !matches!(action.name, "mission.list" | "hook.save" | "mission.preview")
+            && !matches!(action.name, "mission.list" | "chat.list" | "hook.save" | "mission.preview")
             && let Some(p) = project_here(&c)
         {
             args["project"] = p;
@@ -260,7 +267,7 @@ impl Call {
             _ => {
                 show(action.name, &v);
                 if action.name == "chat.read"
-                    && let Some(why) = held_up(&c, args["project"].as_str().unwrap_or(crate::model::DESK))?
+                    && let Some(why) = held_up(&c, args["project"].as_str().unwrap_or(crate::model::DESK), args["chat"].as_str().unwrap_or("last"))?
                 {
                     println!("· {why}");
                 }
@@ -270,11 +277,11 @@ impl Call {
     }
 }
 
-/// Why the leader of a project does not work right now, as its page says it.
-fn held_up(c: &Client, project: &str) -> Result<Option<String>> {
-    let all = c.act("project.list", json!({}))?;
-    let p = all.as_array().into_iter().flatten().find(|p| [t(p, "id"), t(p, "name"), t(p, "path")].contains(&project));
-    Ok(p.map(|p| t(p, "leader_note").to_string()).filter(|n| !n.is_empty()))
+/// Why the leader of a conversation does not work right now, as its page says it.
+fn held_up(c: &Client, project: &str, chat: &str) -> Result<Option<String>> {
+    let all = c.act("chat.list", json!({"project":project}))?;
+    let one = all.as_array().into_iter().flatten().find(|c| chat == "last" || [t(c, "id"), t(c, "title")].contains(&chat));
+    Ok(one.map(|c| t(c, "leader_note").to_string()).filter(|n| !n.is_empty()))
 }
 
 /// The daemon runs elsewhere, so it needs the whole path.
@@ -445,6 +452,28 @@ fn mission(m: &Value, tasks: &[Value]) {
     }
 }
 
+/// Conversations, the one with the latest news first.
+fn chats(all: &[Value]) {
+    let rows: Vec<Vec<String>> = all
+        .iter()
+        .map(|c| {
+            let at = t(c, "active").parse().map(crate::model::clock).unwrap_or_default();
+            let mark = if c["pinned"] == json!(true) {
+                "▲"
+            } else if c["unread"] == json!(true) {
+                "●"
+            } else {
+                " "
+            };
+            vec![mark.into(), t(c, "id").into(), at, cut(titled(c), 90)]
+        })
+        .collect();
+    table(&rows);
+}
+fn titled(c: &Value) -> &str {
+    if t(c, "title").is_empty() { tr!("New conversation") } else { t(c, "title") }
+}
+
 fn message(m: &Value) {
     let who = match t(m, "from") {
         "user" => tr!("You"),
@@ -459,7 +488,29 @@ fn show(name: &str, v: &Value) {
     let all = v.as_array().cloned().unwrap_or_default();
     match name {
         "chat.read" => all.iter().for_each(message),
-        "chat.send" => say!("Sent. To read the answer: rolica chat read, or talk directly: rolica chat"),
+        "chat.send" => {
+            say!("Sent. To read the answer: rolica chat read --chat {0}\nTo go on with this conversation: rolica chat --chat {0}", t(v, "chat"))
+        }
+        "chat.list" => chats(&all),
+        "chat.search" => {
+            for x in &all {
+                println!("{}  {} · {}", t(&x["chat"], "id"), local(titled(&x["chat"])), local(t(x, "project_name")));
+                if !t(x, "said").is_empty() {
+                    println!("    {}", cut(t(x, "said"), 160));
+                }
+            }
+            if all.is_empty() {
+                say!("(empty)");
+            }
+        }
+        "chat.show" => {
+            println!("{}  {}\n", local(titled(&v["chat"])), t(&v["chat"], "id"));
+            v["message"].as_array().into_iter().flatten().for_each(message);
+            for m in v["mission"].as_array().into_iter().flatten() {
+                println!("\n{}  [{}]  {}", t(m, "title"), word(t(m, "status")), t(m, "id"));
+            }
+        }
+        "chat.edit" | "chat.fork" | "chat.restore" => chats(std::slice::from_ref(v)),
         "mission.show" => mission(&v["mission"], v["task"].as_array().map_or(&[], Vec::as_slice)),
         "mission.diff" => {
             for p in v["parts"].as_array().into_iter().flatten() {
@@ -647,7 +698,15 @@ fn follow(c: &Client, names: &[String]) -> Result<()> {
                         "{}{} {title}{}",
                         if live { "\r\x1b[K" } else { "" },
                         if bad { "✗" } else { "✓" },
-                        if bad { format!(": {}", t(g, "error")) } else { format!(" {}", t(p, "version")) }
+                        if bad {
+                            format!(": {}", t(g, "error"))
+                        } else {
+                            if g["same"] == json!(true) {
+                                format!(" {} · {}", t(p, "version"), local(tr!("nothing newer to fetch")))
+                            } else {
+                                format!(" {}", t(p, "version"))
+                            }
+                        }
                     );
                     if bad {
                         failed.push(title.to_string());
@@ -656,6 +715,7 @@ fn follow(c: &Client, names: &[String]) -> Result<()> {
                 "download" if mb("total") > 0 => now.push(format!("{title} {}/{} MB", mb("done"), mb("total"))),
                 "install" => now.push(tr!("{0} is being installed", title)),
                 "download" => now.push(tr!("{0} is being fetched", title)),
+                "check" => now.push(tr!("{0}: looking for a new version", title)),
                 _ => {}
             }
         }
@@ -755,8 +815,15 @@ fn setup(paths: &Paths, all: bool) -> Result<()> {
 // ---- conversation -----------------------------------------------------------
 
 /// The window's conversation, in the terminal: say what you want, approve the plan, take the result.
-fn talk(paths: &Paths, project: Option<String>) -> Result<()> {
+fn talk(paths: &Paths, project: Option<String>, chat: Option<String>) -> Result<()> {
     let c = Client::ensure(paths)?;
+    let going = |p: &Value, chat: &str| -> Result<Value> { c.act("chat.show", json!({"project":p,"chat":chat})).map(|v| v["chat"].clone()) };
+    // A conversation brings its project along.
+    let known = match chat.as_deref() {
+        Some("last") | None => None,
+        Some(name) => Some(going(&Value::Null, name)?),
+    };
+    let project = known.as_ref().map(|k| t(k, "project").to_string()).or(project);
     let project = match project {
         Some(p) => json!(p),
         None => project_here(&c).unwrap_or(json!(crate::model::DESK)),
@@ -771,11 +838,28 @@ fn talk(paths: &Paths, project: Option<String>) -> Result<()> {
         .find(|p| p["id"] == project || p["name"] == project || p["path"].as_str() == path.as_deref())
         .context(tr!("there is no such project"))?;
     let id = t(p, "id").to_string();
+    let known = if chat.as_deref() == Some("last") { Some(going(&p["id"], "last")?) } else { known };
+    // Empty until the first words begin it.
+    let mut chat = known.as_ref().map_or(String::new(), |k| t(k, "id").to_string());
     say!(
         "{0} ({1})\nWhat would you like to do? Write it and press Enter. Type /exit to leave; the team keeps working.\n",
         t(p, "name"),
         os::tilde(Path::new(t(p, "path")), &home)
     );
+    match &known {
+        Some(k) => {
+            println!("{}\n", local(titled(k)));
+            let last = c.act("chat.read", json!({"chat":chat,"count":6}))?;
+            last.as_array().into_iter().flatten().filter(|m| !matches!(t(m, "kind"), "plan" | "review")).for_each(message);
+            println!();
+        }
+        None => {
+            let had = c.act("chat.list", json!({"project":id}))?;
+            if let Some(l) = had.as_array().and_then(|a| a.first()) {
+                say!("This is a new conversation. To go on with the last one, \"{0}\": rolica chat --continue\n", titled(l));
+            }
+        }
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for l in std::io::stdin().lock().lines() {
@@ -785,26 +869,34 @@ fn talk(paths: &Paths, project: Option<String>) -> Result<()> {
         }
         let _ = tx.send("/exit".into());
     });
-    let mut seen: std::collections::HashSet<String> =
-        c.act("chat.read", json!({"project":id,"count":200}))?.as_array().into_iter().flatten().map(|m| t(m, "id").to_string()).collect();
+    let read = |chat: &str, count: u32| -> Result<Vec<Value>> {
+        if chat.is_empty() {
+            return Ok(vec![]);
+        }
+        Ok(c.act("chat.read", json!({"chat":chat,"count":count}))?.as_array().cloned().unwrap_or_default())
+    };
+    let mut seen: std::collections::HashSet<String> = read(&chat, 200)?.iter().map(|m| t(m, "id").to_string()).collect();
     let mut told = String::new();
     let mut held = None;
     loop {
-        for m in c.act("chat.read", json!({"project":id,"count":50}))?.as_array().into_iter().flatten() {
+        for m in &read(&chat, 50)? {
             if seen.insert(t(m, "id").into()) && t(m, "from") != "user" && !matches!(t(m, "kind"), "plan" | "review") {
                 message(m);
                 println!();
             }
         }
-        let why = held_up(&c, &id)?;
+        let why = if chat.is_empty() { None } else { held_up(&c, &id, &chat)? };
         if let Some(w) = why.as_ref().filter(|_| why != held) {
             println!("· {w}\n");
         }
         held = why;
         let waiting = |l: Value, f: &dyn Fn(&Value) -> bool| l.as_array().into_iter().flatten().find(|x| f(x)).cloned();
-        let q = waiting(c.act("question.list", json!({}))?, &|q| t(q, "project") == id);
+        let q = waiting(c.act("question.list", json!({}))?, &|q| !chat.is_empty() && t(q, "chat") == chat);
         let m = waiting(c.act("mission.list", json!({"project":id}))?, &|m| {
-            matches!(t(m, "status"), "awaiting_approval" | "in_review") && m["changes_requested"] != json!(true)
+            !chat.is_empty()
+                && t(m, "chat") == chat
+                && matches!(t(m, "status"), "awaiting_approval" | "in_review")
+                && m["changes_requested"] != json!(true)
         });
         // What the next line answers: a plan, a result or a question.
         let open: Option<(String, String)> = match (&q, &m) {
@@ -853,7 +945,10 @@ fn talk(paths: &Paths, project: Option<String>) -> Result<()> {
                 let text = said.parse::<usize>().ok().and_then(|n| options.get(n.wrapping_sub(1)).cloned()).unwrap_or(line);
                 c.act("question.answer", json!({"id":i,"text":text}))
             }
-            _ => c.act("chat.send", json!({"project":id,"text":line})),
+            _ => {
+                let to = if chat.is_empty() { Value::Null } else { json!(chat) };
+                c.act("chat.send", json!({"project":id,"chat":to,"text":line})).inspect(|v| chat = t(v, "chat").into())
+            }
         };
         if let Err(e) = r {
             println!("{e:#}");
@@ -1107,6 +1202,7 @@ mod tests {
         assert_eq!(line(&["rolica", "chat", "make", "a", "poster"]), "rolica chat send make a poster");
         assert_eq!(line(&["rolica", "chat", "make a poster"]), "rolica chat send make a poster");
         assert_eq!(line(&["rolica", "chat", "read", "--count", "3"]), "rolica chat read --count 3");
+        assert_eq!(line(&["rolica", "chat", "archive", "last"]), "rolica chat archive last");
         assert_eq!(line(&["rolica", "chat", "sned"]), "rolica chat sned");
         assert_eq!(line(&["rolica", "chat", "--help"]), "rolica chat --help");
     }

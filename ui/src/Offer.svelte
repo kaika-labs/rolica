@@ -42,8 +42,8 @@
 <style>
   .card { padding: 1rem 1.1rem; display: grid; gap: 0.8rem; min-width: 0; overflow-wrap: anywhere; border-color: var(--you); background: var(--you-soft); animation: rise 0.35s var(--ease) backwards; }
   b { font-weight: 600; }
-  small { display: block; color: var(--you-text); font-weight: 600; font-size: 0.86rem; }
+  small { display: block; color: var(--you-text); font-weight: 600; font-size: var(--tiny); }
   .it { display: flex; gap: 0.7rem; }
   summary { cursor: pointer; color: var(--soft); font-size: 0.92rem; }
-  pre, details code { display: block; white-space: pre-wrap; max-height: 20rem; overflow: auto; font-size: 0.82rem; color: var(--soft); margin: 0.4rem 0 0; }
+  pre, details code { display: block; white-space: pre-wrap; max-height: 20rem; overflow: auto; font-size: var(--tiny); color: var(--soft); margin: 0.4rem 0 0; }
 </style>

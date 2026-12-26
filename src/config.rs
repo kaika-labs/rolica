@@ -53,6 +53,10 @@ impl Paths {
     pub fn worktrees(&self) -> PathBuf {
         self.data.join("worktrees")
     }
+    /// What the user handed over with a message, one folder for each conversation.
+    pub fn attached(&self, chat: &str) -> PathBuf {
+        self.data.join("attached").join(chat)
+    }
     /// Copies of other projects that a leader looks at.
     pub fn views(&self) -> PathBuf {
         self.data.join("views")
@@ -191,6 +195,10 @@ pub struct Config {
     pub key_in_file: bool,
     /// Lists of plugins and skills that the store searches.
     pub marketplaces: Vec<String>,
+    /// Put a conversation away once nothing was said in it for this many days; 0 never does.
+    pub archive_after_days: u32,
+    /// Put a conversation away once the user took its result.
+    pub archive_when_taken: bool,
     /// Improve roles after a mission that did not go smoothly.
     pub learn_roles: bool,
     pub idle_timeout_minutes: u64,
@@ -230,6 +238,8 @@ impl Default for Config {
             max_review_rounds: 3,
             max_extra_tasks: 8,
             min_free_mb: 500,
+            archive_after_days: 0,
+            archive_when_taken: false,
             notify: true,
             official_only: true,
             key_in_file: false,

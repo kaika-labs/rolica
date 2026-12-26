@@ -1,6 +1,6 @@
 [package]
 name = "rolica"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.90"
 description = "Runs a team of AI agents, each in its role, across several CLIs, on any task"

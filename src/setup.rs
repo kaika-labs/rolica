@@ -42,8 +42,10 @@ pub const PIECES: &[Piece] = &[
 /// How far an installation is.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Progress {
-    /// download | install | done | failed
+    /// wait | check | download | install | done | failed
     pub stage: String,
+    /// It was the newest version already, so nothing was fetched.
+    pub same: bool,
     pub done: u64,
     pub total: u64,
     pub error: String,
@@ -72,6 +74,26 @@ pub fn install_self(paths: &Paths) -> Result<PathBuf> {
 }
 
 impl Engine {
+    /// Ask the publishers which version is the newest, at most every few hours unless the user wants to know now.
+    pub async fn look_for_news(&self, now: bool) {
+        // One that the settings replaced by another program has no publisher to ask.
+        let usual = |(n, h): &(&String, &crate::config::HarnessConfig)| h.enabled && *n == &h.command && PIECES.iter().any(|p| p.name == *n);
+        let old = |n: &String| self.newest.lock().unwrap().get(n).is_none_or(|(t, _)| now || t.elapsed().as_secs() > 6 * 3600);
+        let ask: Vec<String> = self.cfg.harness.iter().filter(usual).map(|(n, _)| n.clone()).filter(old).collect();
+        futures_util::future::join_all(ask.into_iter().map(|n| async move {
+            let name = n.clone();
+            let r = tokio::task::spawn_blocking(move || official::latest(&name)).await;
+            let mut all = self.newest.lock().unwrap();
+            match r {
+                Ok(Ok(r)) => drop(all.insert(n, (std::time::Instant::now(), r.version))),
+                // Without internet what was known stays, and the next round asks again.
+                Ok(Err(e)) => tracing::debug!("newest {n}: {e:#}"),
+                Err(e) => tracing::warn!("newest {n}: {e}"),
+            }
+        }))
+        .await;
+    }
+
     pub async fn setup_status(&self) -> Result<Value> {
         let cli = self.db.list::<HarnessState>("", "")?;
         let mut out = vec![];
@@ -96,10 +118,12 @@ impl Engine {
                 _ => "ready",
             };
             let progress = self.setups.lock().unwrap().get(p.name).cloned();
+            let newest = self.newest.lock().unwrap().get(p.name).map(|(_, v)| v.clone());
             out.push(json!({
                 "name":p.name,"title":p.title,"about":p.about,"kind":p.kind,"from":p.from,"state":state,"version":version.trim(),
                 "detail":h.map(|h| h.detail.clone()),"origin":h.map(|h| h.origin.clone()),"path":h.map(|h| h.path.clone()),
-                "command":command,"progress":progress,
+                "command":command,"progress":progress,"newest":newest,
+                "update":newest.as_ref().is_some_and(|n| !version.is_empty() && older(&version, n)),
                 // Two of them cannot say whether they are signed in.
                 "sure":self.cfg.harness.get(p.name).is_none_or(|h| !h.login_check.is_empty()),
             }));
@@ -122,7 +146,7 @@ impl Engine {
         {
             let mut s = self.setups.lock().unwrap();
             for p in PIECES.iter().filter(|p| names.iter().any(|n| n == p.name)) {
-                if !s.get(p.name).is_some_and(|s| matches!(s.stage.as_str(), "wait" | "download" | "install")) {
+                if !s.get(p.name).is_some_and(|s| matches!(s.stage.as_str(), "wait" | "check" | "download" | "install")) {
                     s.insert(p.name.into(), Progress { stage: "wait".into(), ..Default::default() });
                     todo.push(p.name);
                 }
@@ -141,6 +165,7 @@ impl Engine {
                     if let Err(e) = &r {
                         tracing::warn!("install {name}: {e:#}");
                     }
+                    let same = matches!(r, Ok(false));
                     let error = r.err().map(|e| plain::error(&e)).unwrap_or_default();
                     if let Some(h) = me.cfg.harness.get(name) {
                         me.probe(name, h).await;
@@ -149,7 +174,7 @@ impl Engine {
                         crate::git::use_program(os::which("git", &me.path()));
                         let _ = me.ensure_desk().await;
                     }
-                    me.progress(name, Progress { stage: if error.is_empty() { "done" } else { "failed" }.into(), error, ..Default::default() });
+                    me.progress(name, Progress { stage: if error.is_empty() { "done" } else { "failed" }.into(), same, error, ..Default::default() });
                     me.poke();
                 }
             }))
@@ -163,9 +188,10 @@ impl Engine {
         self.setups.lock().unwrap().insert(name.into(), p);
     }
 
-    fn install_piece(&self, name: &'static str) -> Result<()> {
+    /// Bring one thing to its newest version. False if it was there already: then nothing is fetched.
+    fn install_piece(&self, name: &'static str) -> Result<bool> {
         let last = std::sync::Mutex::new(std::time::Instant::now());
-        self.progress(name, Progress { stage: "download".into(), ..Default::default() });
+        self.progress(name, Progress { stage: "check".into(), ..Default::default() });
         let show = |done: u64, total: u64| {
             let mut l = last.lock().unwrap();
             if l.elapsed().as_millis() > 200 {
@@ -178,18 +204,29 @@ impl Engine {
         std::fs::create_dir_all(&scratch)?;
         let installing = || self.progress(name, Progress { stage: "install".into(), ..Default::default() });
         let r = match name {
-            "app" => install_self(&self.paths).map(drop),
+            "app" => install_self(&self.paths).map(|_| true),
+            // What the system brings along, the system keeps up to date as well.
+            "git" | "node" | "uv" if self.is_the_systems(name) => Ok(false),
             "git" => self.install_git(&scratch, &show, &installing),
-            "node" => node(&scratch, &show).and_then(|(v, dir)| self.keep_tool("node", &v, &dir, if cfg!(windows) { "" } else { "bin" })),
-            "uv" => uv(&scratch, &show).and_then(|(v, dir)| self.keep_tool("uv", &v, &dir, "")),
+            "node" => node().and_then(|t| self.fetch_tool(name, t, if cfg!(windows) { "" } else { "bin" }, &scratch, &show)),
+            "uv" => uv().and_then(|t| self.fetch_tool(name, t, "", &scratch, &show)),
             cli => self.install_cli(cli, &scratch, &show, &installing),
         };
         let _ = std::fs::remove_dir_all(&scratch);
         r
     }
 
-    fn install_cli(&self, name: &str, scratch: &Path, show: &dyn Fn(u64, u64), installing: &dyn Fn()) -> Result<()> {
+    fn install_cli(&self, name: &str, scratch: &Path, show: &dyn Fn(u64, u64), installing: &dyn Fn()) -> Result<bool> {
         let r = official::latest(name)?;
+        self.newest.lock().unwrap().insert(name.into(), (std::time::Instant::now(), r.version.clone()));
+        let command = self.cfg.harness.get(name).map_or(name.to_string(), |h| h.command.clone());
+        // Asked now and not looked up, because these programs also update themselves.
+        let have = tokio::runtime::Handle::current().block_on(self.version(&command));
+        let doubted = self.db.find::<HarnessState>(name)?.is_some_and(|h| h.status == "blocked");
+        if !doubted && have.is_some_and(|v| !older(&v, &r.version)) {
+            return Ok(false);
+        }
+        self.progress(name, Progress { stage: "download".into(), ..Default::default() });
         let program = official::get(&r, scratch, show)?;
         installing();
         let command = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
@@ -237,12 +274,43 @@ impl Engine {
                 at
             }
         };
+        // Another copy of that name further up in the PATH would be used instead, and stay as old as it is.
+        let find = || os::which(self.cfg.harness.get(name).map_or(name, |h| &h.command), &self.path());
+        let is_ours = |p: &Option<PathBuf>| p.as_ref().and_then(|p| os::real(p).ok()).is_some_and(|p| os::real(&placed).is_ok_and(|o| o == p));
+        if !is_ours(&find()) {
+            let marker = self.paths.tools().join(name);
+            std::fs::create_dir_all(&marker)?;
+            std::fs::write(marker.join("path"), placed.parent().unwrap_or(&home_bin).to_string_lossy().as_bytes())?;
+        }
         // It was compared with the publisher's checksum a moment ago.
-        let used = os::which(self.cfg.harness.get(name).map_or(name, |h| &h.command), &self.path());
-        if used.as_ref().and_then(|p| os::real(p).ok()) == os::real(&placed).ok() {
+        let used = find();
+        if is_ours(&used) {
             self.note_origin(name, &placed, "official", "")?;
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// Is this tool there without Rolica having brought it?
+    fn is_the_systems(&self, name: &str) -> bool {
+        // On a Mac without the developer tools there is only a stand-in for Git.
+        let stand_in = name == "git" && os::OS == "macos" && !os::has_developer_tools();
+        !stand_in && os::which(name, &self.path()).is_some_and(|p| !p.starts_with(self.paths.tools()))
+    }
+
+    fn fetch_tool(&self, name: &str, t: Tool, bin: &str, scratch: &Path, show: &dyn Fn(u64, u64)) -> Result<bool> {
+        if self.has_tool(name, &t.version) {
+            return Ok(false);
+        }
+        self.progress(name, Progress { stage: "download".into(), ..Default::default() });
+        let dir = archive(&t.url, &t.sum, scratch, show)?;
+        self.keep_tool(name, &t.version, &dir, bin).map(|_| true)
+    }
+
+    /// Is this very version in its place, and does it start?
+    fn has_tool(&self, name: &str, version: &str) -> bool {
+        let at = self.paths.tools().join(name).join(version);
+        let used = os::which(name, &self.path()).filter(|p| p.starts_with(&at)).map(|p| p.to_string_lossy().into_owned());
+        used.is_some_and(|p| tokio::runtime::Handle::current().block_on(self.version(&p)).is_some())
     }
 
     /// Move an unpacked tool to its place and put it on the PATH. Older versions go.
@@ -261,7 +329,7 @@ impl Engine {
         Ok(())
     }
 
-    fn install_git(&self, scratch: &Path, show: &dyn Fn(u64, u64), installing: &dyn Fn()) -> Result<()> {
+    fn install_git(&self, scratch: &Path, show: &dyn Fn(u64, u64), installing: &dyn Fn()) -> Result<bool> {
         match os::OS {
             "windows" => {
                 let v = fetch::json("https://api.github.com/repos/git-for-windows/git/releases/latest")?;
@@ -278,8 +346,7 @@ impl Engine {
                 );
                 ensure!(url.starts_with("https://github.com/git-for-windows/"), tr!("strange address to fetch from: {0}", url));
                 let version = v["tag_name"].as_str().unwrap_or("git").trim_start_matches('v').to_string();
-                let dir = archive(url, sum, scratch, show)?;
-                self.keep_tool("git", &version, &dir, "cmd")
+                self.fetch_tool("git", Tool { version, url: url.into(), sum: sum.into() }, "cmd", scratch, show)
             }
             "macos" => {
                 installing();
@@ -288,7 +355,7 @@ impl Engine {
                 for _ in 0..1800 {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     if os::has_developer_tools() {
-                        return Ok(());
+                        return Ok(true);
                     }
                 }
                 bail!(tr!("Git is not there yet; press Install in the macOS window, then try again"))
@@ -323,7 +390,7 @@ impl Engine {
                 if *m == "nix-env" || os::is_admin() {
                     let o = std::process::Command::new(m).args(*args).env("PATH", &path).stdin(std::process::Stdio::null()).output()?;
                     ensure!(o.status.success(), tr!("Git could not be installed; please try: {0}", by_hand));
-                    return Ok(());
+                    return Ok(true);
                 }
                 // The system asks for the password in a window of its own; Rolica never sees it.
                 let mut c = match os::which("pkexec", &path) {
@@ -332,7 +399,7 @@ impl Engine {
                 };
                 let o = c.arg(m).args(*args).output()?;
                 ensure!(o.status.success(), tr!("Git could not be installed; please try: {0}", by_hand));
-                Ok(())
+                Ok(true)
             }
         }
     }
@@ -360,7 +427,32 @@ fn archive(url: &str, sum: &str, scratch: &Path, show: &dyn Fn(u64, u64)) -> Res
     })
 }
 
-fn node(scratch: &Path, show: &dyn Fn(u64, u64)) -> Result<(String, PathBuf)> {
+/// The newest release of a tool, and where to get it.
+struct Tool {
+    version: String,
+    url: String,
+    sum: String,
+}
+
+/// Is version `a` before `b`? What stands behind the numbers only counts when these are the same.
+fn older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> (Vec<u64>, String) {
+        let v = v.trim().trim_start_matches('v');
+        let v = v.split('+').next().unwrap_or(v);
+        let (n, tail) = v.split_once('-').unwrap_or((v, ""));
+        let mut n: Vec<u64> = n.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+        while n.last() == Some(&0) {
+            n.pop();
+        }
+        (n, tail.into())
+    };
+    let ((a, at), (b, bt)) = (parts(a), parts(b));
+    // A trial version comes before the finished one, and the second trial after the first.
+    let steps = |t: &str| t.split('.').map(|p| (p.parse::<u64>().ok(), p.to_string())).collect::<Vec<_>>();
+    a < b || a == b && !at.is_empty() && (bt.is_empty() || steps(&at) < steps(&bt))
+}
+
+fn node() -> Result<Tool> {
     let all = fetch::json("https://nodejs.org/dist/index.json")?;
     let v = all
         .as_array()
@@ -379,10 +471,10 @@ fn node(scratch: &Path, show: &dyn Fn(u64, u64)) -> Result<(String, PathBuf)> {
     let base = format!("https://nodejs.org/dist/{v}");
     let sums = fetch::text(&format!("{base}/SHASUMS256.txt"))?;
     let sum = sums.lines().find_map(|l| l.split_once("  ").filter(|(_, n)| *n == name)).with_context(|| tr!("nodejs.org has no {0}", name))?.0;
-    Ok((v.trim_start_matches('v').into(), archive(&format!("{base}/{name}"), sum, scratch, show)?))
+    Ok(Tool { version: v.trim_start_matches('v').into(), url: format!("{base}/{name}"), sum: sum.into() })
 }
 
-fn uv(scratch: &Path, show: &dyn Fn(u64, u64)) -> Result<(String, PathBuf)> {
+fn uv() -> Result<Tool> {
     let arch = if os::ARM { "aarch64" } else { "x86_64" };
     let name = match os::OS {
         "windows" => format!("uv-{arch}-pc-windows-msvc.zip"),
@@ -392,6 +484,27 @@ fn uv(scratch: &Path, show: &dyn Fn(u64, u64)) -> Result<(String, PathBuf)> {
     let base = "https://github.com/astral-sh/uv/releases/latest/download";
     let sum = fetch::text(&format!("{base}/{name}.sha256"))?;
     let sum = sum.split_whitespace().next().context(tr!("uv came without a checksum"))?.to_string();
-    let dir = archive(&format!("{base}/{name}"), &sum, scratch, show)?;
-    Ok((sum[..12].into(), dir))
+    ensure!(sum.len() == 64, tr!("uv came without a checksum"));
+    Ok(Tool { version: sum[..12].into(), url: format!("{base}/{name}"), sum })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn versions_are_compared_by_their_numbers() {
+        for (a, b, is) in [
+            ("2.1.358", "2.1.358", false),
+            ("2.1.99", "2.1.358", true),
+            ("2.1.358", "2.1.99", false),
+            ("v1.0", "1.0.0", false),
+            ("1.0.0-beta.1", "1.0.0", true),
+            ("1.0.0-beta.2", "1.0.0-beta.10", true),
+            ("1.0.0-beta.2", "1.0.0-beta.2", false),
+            ("1.0.0-beta.2", "1.0.0-alpha.3", false),
+            ("1.0.0", "1.0.0-3", false),
+            ("1.19.6", "1.20", true),
+        ] {
+            assert_eq!(super::older(a, b), is, "{a} {b}");
+        }
+    }
 }

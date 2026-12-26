@@ -8,7 +8,7 @@ Everything Rolica can do, in the window and in the terminal. New here? Read [Fir
 2. [Your first mission](#your-first-mission)
 3. [While the team works](#while-the-team-works)
 4. [Results](#results)
-5. [Projects](#projects)
+5. [Projects and conversations](#projects-and-conversations)
 6. [AI accounts and quotas](#ai-accounts-and-quotas)
 7. [Roles](#roles)
 8. [Toolbox: skills, MCP servers, plugins](#toolbox-skills-mcp-servers-plugins)
@@ -30,6 +30,7 @@ Everything Rolica can do, in the window and in the terminal. New here? Read [Fir
 | **Agent** | One CLI at work on one task |
 | **Role** | What an agent is good at, how it works, and what it may do |
 | **Leader** | The agent that talks with you, plans, and hands out tasks |
+| **Conversation** | Where you ask for something and talk about it. Each has a leader of its own, and several run at once in one project |
 | **Mission** | One piece of work you hand over, from plan to result |
 | **Task** | One step of a mission, done by one agent |
 
@@ -106,7 +107,7 @@ You can step in at any time:
 | Stop one agent; its task is handed out again | *Stop* in the task | `rolica run stop RUN` |
 | Have a stuck task done again | *Do it again*, with guidance | `rolica task retry TASK "Use the second file"` |
 | See what an agent did | click the task | `rolica run log RUN`, `rolica task diff TASK` |
-| Say something to the leader | the conversation | `rolica chat send "…"` |
+| Say something to the leader | the conversation | `rolica chat send --chat last "…"` |
 
 How the team works together:
 
@@ -136,7 +137,7 @@ rolica mission undo last
 
 If the project has changed in the meantime, the team merges and checks again and you are asked once more.
 
-## Projects
+## Projects and conversations
 
 You do not need one. Work without a project is under **General work**, in the folder `Rolica/Chung` in your home folder.
 
@@ -166,8 +167,53 @@ A mission can work in several projects; tell the leader which ones. Several proj
 ```bash
 rolica project edit Shop --checks "npm test" "npm run lint"
 rolica project edit Shop --setup "npm ci" --links node_modules
+rolica project edit Shop --pinned       # keeps it at the top
 rolica project edit Shop --archived     # hides it; your files stay
 ```
+
+### Conversations
+
+Give each piece of work a conversation of its own. Its leader then remembers just that, answers more to the point and uses less of your quota. What the team learns about the project is shared by all of its conversations.
+
+**Begin one:** press *New conversation* (Ctrl Shift O), or the **+** beside a project. Rolica names it after what you ask for.
+
+The sidebar lists conversations under their projects. The dot tells how each one stands:
+
+| Dot | Meaning |
+|---|---|
+| amber | waits for your answer, approval or a look at the result |
+| pulsing | the team is working |
+| bold, another colour | something new you have not read |
+| empty ring | quiet |
+
+The button beside *Projects* changes how they are put together (by project, date, how they stand, or not at all) and their order.
+
+The **⋯** of each conversation:
+
+| To | Press | Terminal |
+|---|---|---|
+| Rename it | *Rename*, or the title at the top of the page. Empty lets Rolica choose | `rolica chat edit ID --title "Guests"` |
+| Keep it at the top | *Keep at the top* | `rolica chat edit ID --pinned` |
+| Read it later | *Mark as new* | `rolica chat edit ID --unread` |
+| Try another way and leave the first alone | *Go on in a copy* | `rolica chat fork ID` |
+| Tidy it away | *Put away*. Writing into it brings it back | `rolica chat archive ID`, `rolica chat restore ID` |
+| Delete it for good | *Delete*. Results you took stay in the project | `rolica chat delete ID` |
+
+If work is unfinished, Rolica asks before it cancels it; in the terminal add `--cancel`.
+
+**Send files along:** press the paper clip, drop files on the window, or paste a picture. The team reads a copy, so your own file is not touched; the copy goes when you delete the conversation. A file may have up to 500 MB. A message you have not sent is still there after you close the window.
+
+**Find one again:** press Ctrl K and type a few letters; it looks through titles and everything that was said, and runs every other command too. The page *All conversations* also has those put away and hidden projects.
+
+```bash
+rolica chat list                  # --archived for those put away
+rolica chat search "parents"
+rolica chat send "Please check this table" --files wages.xlsx
+rolica chat --chat ID             # go on with this one
+rolica chat --continue            # go on with the last one
+```
+
+Rolica can tidy up by itself: see `archive_when_taken` and `archive_after_days` under [settings](#all-settings). Pinned ones and those with unfinished work stay.
 
 ## AI accounts and quotas
 
@@ -193,6 +239,8 @@ rolica settings set harness.claude.model opus
 rolica settings set harness.claude.max_parallel 2
 rolica settings set harness.agy.max_access read         # only reads and checks
 ```
+
+**New versions.** Rolica asks the makers every few hours. If there is a new one, a button *Update to …* appears; if you have the newest, nothing is fetched again. In the terminal `rolica setup install claude` does the same, and `rolica cli check` asks at once.
 
 **Only genuine programs.** Rolica compares each CLI with what its maker released and does not run one that was altered or is of unknown origin. The button *Install the genuine version* repairs that.
 
@@ -325,6 +373,8 @@ rolica skill save quote-format "When drafting a quotation for a customer" "Use A
 rolica skill show quote-format
 ```
 
+**Update all** asks each place where things came from, and fetches only what did change.
+
 `store search` looks through the lists in the setting `marketplaces` as well; add your own team's repository there.
 
 ## Hooks: automatic actions
@@ -407,7 +457,25 @@ rolica settings set auto_translate true
 rolica text translate "Xin chào" --to en
 ```
 
-Light or dark background is chosen under *Settings*, *Display*.
+Light or dark background is chosen under *Settings*, *Display*. At 100% ordinary text is 14 pixels high and the smallest 12.
+
+## Panels and keyboard shortcuts
+
+Drag the edge of a panel to change its size: the sidebar, the conversation beside the map, the details of a task, *Time* and *Talk in the team* at the bottom, the list of files of a result. Rolica remembers it for the next time. Press the edge twice for the usual size. A sidebar dragged very narrow shrinks to its symbols.
+
+| Keys | What they do |
+|---|---|
+| Ctrl K | Find a conversation, or type what you want to do |
+| Ctrl Shift O | New conversation |
+| Alt ↑, Alt ↓ | Previous, next conversation |
+| Ctrl B | Shrink or show the sidebar |
+| Ctrl , | Settings |
+| Ctrl / | The list of shortcuts |
+| Esc | Close what lies on top |
+| Enter, Shift Enter | Send, new line |
+| ↑ in an empty field | Take up your last message |
+
+On macOS use Cmd for Ctrl. Press the right mouse button on a conversation for what can be done with it, or press it twice to rename it.
 
 ## Terminal
 
@@ -432,7 +500,7 @@ Everything the window does is a command: `rolica GROUP ACTION`. `--help` explain
 | `rolica mcp` | The bridge for Claude Code |
 | `rolica completions SHELL` | Print completions for a shell |
 
-**A conversation in the terminal:** `rolica chat`, or `rolica chat --project Shop`. Questions, plans and results appear there. Type `approve` or `drop` for a plan, `take` for a result, a number to choose an answer, or write what should change. `/exit` leaves; the team keeps working.
+**A conversation in the terminal:** `rolica chat` begins a new one, `rolica chat --continue` goes on with the last; add `--project Shop` to choose the project. Questions, plans and results appear there. Type `approve` or `drop` for a plan, `take` for a result, a number to choose an answer, or write what should change. `/exit` leaves; the team keeps working.
 
 ## Claude Code as the leader
 
@@ -444,7 +512,7 @@ claude mcp add --scope user rolica -- rolica mcp
 
 Then tell Claude Code: "lead this project with Rolica". It plans and hands out tasks. Approving plans and taking results is still up to you, in the window or with `rolica mission`.
 
-To give the project back to the built-in leader, press *Take back* in the conversation or type `rolica chat release --project Shop`. It also happens by itself after ten quiet minutes.
+It works in a conversation of its own; the others in the project keep the built-in leader. To give that conversation back to the built-in leader, press *Take back* in the conversation or type `rolica chat release --project Shop`. It also happens by itself after ten quiet minutes.
 
 ## All settings
 
@@ -465,6 +533,8 @@ rolica settings set marketplaces '["anthropics/skills","my-team/skills"]'
 | `notify` | `true` | Notifications when you need to decide |
 | `max_agents` | `4` | Agents at the same time, all missions together |
 | `leader_harnesses` | claude, codex, copilot, opencode, agy | CLIs for the leader, in order |
+| `archive_when_taken` | `false` | Put a conversation away once you took its result |
+| `archive_after_days` | `0` | Put it away after this many days without a word; `0` is never |
 | `quota_reserve_percent` | `95` | No new work for an account once this much is used |
 | `learn_roles` | `true` | Improve roles after difficult missions |
 | `max_attempts` | `3` | Tries for a task that fails |

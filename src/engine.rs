@@ -39,9 +39,9 @@ use tokio::sync::{Notify, mpsc};
 pub enum Scope {
     /// The person at the UI. The only one who approves plans and merges.
     User,
-    /// A leader: built in (one project, one run) or an outside MCP session (any project).
+    /// A leader: built in (one conversation, one run) or an outside MCP session (any project).
     Leader {
-        project: Option<String>,
+        chat: Option<String>,
     },
     Worker {
         task: String,
@@ -51,8 +51,9 @@ pub enum Scope {
 
 pub struct Live {
     pub ctl: mpsc::UnboundedSender<Ctl>,
-    pub project: String,
+    pub chat: String,
     pub mission: String,
+    /// Empty for a leader.
     pub task: String,
     pub harness: String,
     /// Folders it works in directly.
@@ -101,6 +102,7 @@ pub struct Engine {
     pub inbox_lock: Mutex<()>,
     /// Serialises decisions that read several records before writing.
     pub decide: Mutex<()>,
+    /// By conversation: how often its leader failed in a row, and when it may try again.
     pub leader_retry: Mutex<HashMap<String, (u32, Instant)>>,
     /// The user has been told that the disk is nearly full.
     told_full: AtomicBool,
@@ -112,6 +114,8 @@ pub struct Engine {
     pub previews: Mutex<Vec<(String, String, String)>>,
     /// Setups that run now, by piece.
     pub setups: Mutex<HashMap<String, crate::setup::Progress>>,
+    /// The newest version of each CLI, and when its publisher was asked.
+    pub newest: Mutex<HashMap<String, (Instant, String)>>,
     /// CLIs whose origin is being looked up, and who writes down the answers.
     pub checking: Mutex<HashSet<String>>,
     pub origins: Mutex<()>,
@@ -196,6 +200,7 @@ impl Engine {
             tickets: Default::default(),
             previews: Default::default(),
             setups: Default::default(),
+            newest: Default::default(),
             checking: Default::default(),
             origins: Default::default(),
             stopping: AtomicBool::new(false),
@@ -224,7 +229,7 @@ impl Engine {
             return Some(Scope::User);
         }
         if h(token) == h(&self.leader_token) {
-            return Some(Scope::Leader { project: None });
+            return Some(Scope::Leader { chat: None });
         }
         self.tokens.lock().unwrap().get(token).cloned()
     }
@@ -244,10 +249,19 @@ impl Engine {
         self.locks.lock().unwrap().entry(project.into()).or_default().clone()
     }
 
-    pub fn say(&self, project: &str, mission: &str, from: &str, kind: &str, text: &str, data: Value) -> Result<()> {
+    /// Write into a conversation. One that the user deleted meanwhile hears nothing any more.
+    pub fn say(&self, chat: &str, mission: &str, from: &str, kind: &str, text: &str, data: Value) -> Result<()> {
+        if self.db.find::<Chat>(chat)?.is_none() {
+            return Ok(());
+        }
+        let c = self.db.update::<Chat>(chat, |c| {
+            c.active = now();
+            c.unread |= from == "leader";
+        })?;
         self.db.put(&Message {
             id: new_id("msg"),
-            project: project.into(),
+            project: c.project,
+            chat: c.id,
             mission: mission.into(),
             from: from.into(),
             text: text.into(),
@@ -257,10 +271,16 @@ impl Engine {
         })
     }
 
-    pub fn tell_leader(&self, project: &str, mission: &str, text: String) -> Result<()> {
+    pub fn tell_leader(&self, chat: &str, mission: &str, text: String) -> Result<()> {
+        let _g = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(c) = self.db.find::<Chat>(chat)? else { return Ok(()) };
+        if c.archived.is_some() {
+            self.db.update::<Chat>(chat, |c| c.archived = None)?;
+        }
         self.db.put(&Inbox {
             id: new_id("in"),
-            project: project.into(),
+            project: c.project,
+            chat: c.id,
             mission: mission.into(),
             text: lang::english(&text).into(),
             run: String::new(),
@@ -300,12 +320,17 @@ impl Engine {
                 }
                 me.probe_all().await;
                 me.poke();
+                let him = me.clone();
+                tokio::spawn(async move { him.look_for_news(false).await });
                 if pruned.is_none_or(|t| t.elapsed() > Duration::from_secs(86400)) {
                     pruned = Some(Instant::now());
                     // In small steps, so that running agents can write in between.
                     while me.db.prune_logs(60).unwrap_or(0) > 0 {
                         tokio::time::sleep(Duration::from_millis(20)).await;
                     }
+                }
+                if let Err(e) = me.tidy_chats().await {
+                    tracing::error!("conversations: {e:#}");
                 }
                 // Somebody who looks at it wants to see what is left now.
                 tokio::time::sleep(Duration::from_secs(if me.watched() { 180 } else { 600 })).await;
@@ -559,18 +584,20 @@ impl Engine {
                 match m.status {
                     MissionStatus::Running => running.push(m.clone()),
                     MissionStatus::WrappingUp => {
-                        if let Err(e) = self.tick_wrap_up(&p, &m) {
+                        if let Err(e) = self.tick_wrap_up(&m) {
                             tracing::error!("mission {}: {e:#}", m.id);
                         }
                     }
                     _ => {}
                 }
-                if let Err(e) = self.tick_stalled(&p, &m.id) {
+                if let Err(e) = self.tick_stalled(&m.id) {
                     tracing::error!("mission {}: {e:#}", m.id);
                 }
             }
-            if let Err(e) = self.tick_leader(&p) {
-                tracing::error!("leader of {}: {e:#}", p.name);
+            for c in self.db.list::<Chat>(&p.id, "")?.iter().filter(|c| c.archived.is_none()) {
+                if let Err(e) = self.tick_leader(&p, c) {
+                    tracing::error!("leader of {} ({}): {e:#}", c.id, p.name);
+                }
             }
         }
         // One agent per mission and round, those with the fewest first, so that no mission takes all the places.
@@ -588,15 +615,14 @@ impl Engine {
     }
 
     /// Models forget. When only the leader can move a mission and it does nothing, remind it, and in the end tell the user.
-    fn tick_stalled(&self, p: &Project, id: &str) -> Result<()> {
+    fn tick_stalled(&self, id: &str) -> Result<()> {
         let m = self.db.get::<Mission>(id)?;
         let Some((why, said)) = self.standstill(&m)? else {
             self.stalled.lock().unwrap().remove(id);
             return Ok(());
         };
-        let working = self.live.lock().unwrap().values().any(|l| l.project == p.id && (l.task.is_empty() || l.mission == m.id));
-        let quiet =
-            !working && self.db.list::<Inbox>(&p.id, "")?.is_empty() && self.db.list::<Question>(&p.id, "")?.iter().all(|q| q.answer.is_some());
+        let working = self.live.lock().unwrap().values().any(|l| l.chat == m.chat && (l.task.is_empty() || l.mission == m.id));
+        let quiet = !working && self.inbox_of(&m.chat)?.is_empty() && self.questions_of(&m.chat)?.is_empty();
         let n = {
             let mut g = self.stalled.lock().unwrap();
             let s = g.entry(id.to_string()).or_insert((0, Instant::now()));
@@ -611,13 +637,14 @@ impl Engine {
         };
         if n <= 2 {
             return self.tell_leader(
-                &p.id,
+                &m.chat,
                 id,
                 format!("Nothing is happening on \"{}\" (mission_id {id}), and only you can move it: {why}\nAct now with retry_task, add_tasks or cancel_task, or with submit_for_review if only a check fails that this mission is not about. If the user has to decide something, use ask_user.", m.title),
             );
         }
+        self.db.update::<Chat>(&m.chat, |c| c.unread = true)?;
         self.say(
-            &p.id,
+            &m.chat,
             id,
             "system",
             "notice",
@@ -742,7 +769,7 @@ impl Engine {
                 Err(Idle { why, spent }) => {
                     if why.contains(crate::git::NO_REPO) && t.waiting != why {
                         self.say(
-                            &m.project,
+                            &m.chat,
                             &m.id,
                             "system",
                             "notice",
@@ -752,7 +779,7 @@ impl Engine {
                     }
                     if why.contains(DISK_FULL) && !self.told_full.swap(true, Ordering::Relaxed) {
                         self.say(
-                            &m.project,
+                            &m.chat,
                             &m.id,
                             "system",
                             "notice",
@@ -762,7 +789,7 @@ impl Engine {
                     }
                     if t.waiting != why && spent {
                         self.say(
-                            &m.project,
+                            &m.chat,
                             &m.id,
                             "system",
                             "notice",
@@ -807,6 +834,7 @@ impl Engine {
         let run = Run {
             id: new_id("run"),
             project: m.project.clone(),
+            chat: m.chat.clone(),
             mission: m.id.clone(),
             task: t.id.clone(),
             role: role.name.clone(),
@@ -835,10 +863,10 @@ impl Engine {
             t.started.get_or_insert_with(now);
         })?;
         let (ctl, rx) = mpsc::unbounded_channel();
-        self.live.lock().unwrap().insert(
-            run.id.clone(),
-            Live { ctl, project: m.project.clone(), mission: m.id.clone(), task: t.id.clone(), harness, reach: t.reach.clone() },
-        );
+        self.live
+            .lock()
+            .unwrap()
+            .insert(run.id.clone(), Live { ctl, chat: m.chat.clone(), mission: m.id.clone(), task: t.id.clone(), harness, reach: t.reach.clone() });
         let (me, p, m) = (self.clone(), p.clone(), m.clone());
         tokio::spawn(async move {
             let end = match me.run_task(&p, &m, &t, &role, &run, rx).await {
@@ -1002,6 +1030,7 @@ impl Engine {
         let token = self.grant(Scope::Worker { task: t.id.clone(), run: run.id.clone() });
         let mut reveal: Vec<PathBuf> = others.iter().flat_map(|(op, o)| [PathBuf::from(&o.worktree), self.repo(op).root.join(".git")]).collect();
         reveal.extend(t.reach.iter().map(|r| r.path.clone().into()));
+        reveal.push(self.paths.attached(&m.chat));
         let write = t.reach.iter().filter(|r| r.write && t.access == Access::Write).map(|r| r.path.clone().into()).collect();
         let role = &Role { access: t.access, ..role.clone() };
         let ask = Ask { p, role, run, cwd: &wt, access: t.access, token: &token, prompt, task: &t.id, reveal, write };
@@ -1081,7 +1110,7 @@ impl Engine {
             .collect();
         if !touched.is_empty() {
             let _ = self.say(
-                &run.project,
+                &run.chat,
                 &run.mission,
                 "system",
                 "notice",
@@ -1217,7 +1246,7 @@ impl Engine {
                     return Ok(());
                 }
                 self.say(
-                    &m.project,
+                    &m.chat,
                     &m.id,
                     "system",
                     "notice",
@@ -1328,7 +1357,7 @@ impl Engine {
             })?;
             if left.is_some() {
                 let text = tr!("The notes about the project were not updated this time. {0} The result of the mission is not affected.", said);
-                self.say(&t.project, &t.mission, "system", "notice", &text, Value::Null)?;
+                self.say(&self.db.get::<Mission>(&t.mission)?.chat, &t.mission, "system", "notice", &text, Value::Null)?;
                 self.poke();
             }
             return Ok(());
@@ -1342,7 +1371,7 @@ impl Engine {
             return Ok(());
         }
         self.announce("task.blocked", &t.project, json!({"mission":t.mission,"key":t.key,"title":t.title,"reason":clip(why, 2000)}));
-        self.tell_leader(&t.project, &t.mission, format!("Task `{}` (\"{}\", role {}, mission_id {}) is blocked: {why}\nLook at it with read_task, then use retry_task with new guidance, add_tasks, or cancel_task.", t.key, t.title, t.role, t.mission))
+        self.tell_leader(&self.db.get::<Mission>(&t.mission)?.chat, &t.mission, format!("Task `{}` (\"{}\", role {}, mission_id {}) is blocked: {why}\nLook at it with read_task, then use retry_task with new guidance, add_tasks, or cancel_task.", t.key, t.title, t.role, t.mission))
     }
 
     async fn task_reported(self: &Arc<Self>, p: &Project, m: &Mission, t: Task, role: &Role, run: &Run) -> Result<()> {

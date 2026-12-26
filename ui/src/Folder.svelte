@@ -27,7 +27,7 @@
     busy = false
     if (!p) return
     store.project = { ...store.project, [p.id]: p }
-    store.openProject(p.id)
+    store.begin(p.id)
     onclose()
   }
   async function make(e) {
@@ -73,7 +73,7 @@
 <style>
   .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
   .tabs button { display: flex; gap: 0.6rem; align-items: center; justify-content: center; padding: 0.75rem; border: 1px solid var(--line2); border-radius: 0.8rem; font-weight: 600; color: var(--soft); }
-  .tabs .on { border-color: var(--you); background: var(--you-soft); color: var(--text); }
+  .tabs .on { border-color: var(--run); background: var(--run-soft); color: var(--text); }
   .where { display: flex; align-items: center; gap: 0.6rem; }
   .list { border: 1px solid var(--line); border-radius: 0.8rem; max-height: 19rem; overflow-y: auto; padding: 0.35rem; }
   .list button { display: flex; align-items: center; gap: 0.7rem; width: 100%; padding: 0.5rem 0.6rem; border-radius: 0.5rem; }

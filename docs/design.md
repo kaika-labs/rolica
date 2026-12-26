@@ -11,6 +11,7 @@ Một binary Rust chạy nền, giữ trạng thái trong SQLite, và phục v�
 | Danh sách hành động | `src/actions.rs` | Mọi thứ người dùng làm được. Giao diện và terminal cùng gọi vào đây |
 | Lịch chạy | `src/engine.rs`, `src/integrate.rs` | Chọn việc, chọn CLI, chạy agent, gộp kết quả |
 | Vòng đời nhiệm vụ | `src/mission.rs` | Dự án, kế hoạch, duyệt, kiểm tra cuối, nhận, hoàn tác |
+| Cuộc trò chuyện | `src/chats.rs` | Tạo, đổi tên, ghim, cất, khôi phục, xoá, tách nhánh, tìm |
 | Trưởng nhóm | `src/leader.rs`, `src/learn.rs` | Phiên trưởng nhóm, hộp tin, rút kinh nghiệm cho vai trò |
 | Trao đổi giữa agent | `src/team.rs` | Nhắn, hỏi, xem ai đang làm gì |
 | Công cụ cho agent | `src/mcp.rs` | MCP server của Rolica |
@@ -40,6 +41,32 @@ Thêm một khả năng nghĩa là thêm một dòng vào `ACTIONS` và một nh
 - **Ngoài bản sao (`reach`):** việc nói về chính những tệp trên máy, như dọn thư mục Tải về, thì làm trực tiếp ở đó. Kế hoạch nêu rõ từng thư mục và người dùng phải đồng ý.
 
 `Mission.grants` ghi những gì người dùng đã đồng ý: dự án, thư mục trực tiếp, MCP server, plugin, và việc không cần người soát. Việc thêm sau vượt ra ngoài đó thì bị từ chối.
+
+## Dự án và cuộc trò chuyện
+
+Dự án là nơi làm việc. Cuộc trò chuyện (`Chat`) là đơn vị công việc: có trưởng nhóm, phiên CLI, hộp tin và nhiệm vụ riêng. Một dự án có nhiều cuộc, chạy song song. `Mission`, `Run`, `Message`, `Question`, `Inbox` và `Proposal` đều mang mã `chat`. Ghi nhớ, quy tắc và khoá Git vẫn thuộc về dự án.
+
+Cách quản lý theo mục Code của Claude Desktop: thư mục chứa nhiều phiên độc lập, ghim, gom và sắp xếp, chưa đọc, đổi tên, tách nhánh, cất thay vì xoá, tự cất. Dấu **+** cạnh từng dự án theo Antigravity; tìm trong nội dung và ghim cả dự án theo Codex.
+
+- Trưởng nhóm biết tên các cuộc khác trong dự án và đọc được chúng (`read_conversation`), nhưng chỉ điều khiển nhiệm vụ của mình.
+- Phiên bên ngoài (`take_lead`) nhận một cuộc trò chuyện. Mỗi dự án có nhiều nhất một phiên như vậy.
+- Cuộc trò chuyện sinh ra cùng tin nhắn đầu tiên, nên không có cuộc nào rỗng. Tên lấy từ tin đó, rồi từ nhiệm vụ đầu tiên, trừ khi người dùng đã tự đặt.
+- Bản sao mang theo lời đã nói, không mang nhiệm vụ. Trưởng nhóm mới đọc lại lời ấy ở lượt đầu.
+- Cất và xoá bị từ chối khi còn nhiệm vụ mở, trừ khi có `cancel`.
+- Dữ liệu phiên bản 2 (mỗi dự án một cuộc) được chuyển trong một giao dịch: cuộc cũ mang mã của dự án, nên thư mục và phiên CLI của trưởng nhóm tiếp tục được.
+- `/api/state` chỉ gửi phần mới nhất và các cuộc chưa cất. Mở một cuộc thì trang tải trọn nó bằng `chat.show`.
+
+## Giao diện
+
+Mọi cỡ tính theo `rem`; 100% là 14 điểm ảnh, `--tiny` không bao giờ dưới 12. Xám giữ trang; hổ phách (`--you`) chỉ dành cho thứ đang chờ người dùng, xanh (`--run`) cho việc đội đang làm. Nút chính màu mực, để hổ phách không bị loãng.
+
+- `Grip.svelte` là mép kéo của một khung. Cỡ nằm trong `look.panes` (rem, nên lớn theo chữ) và `localStorage`. Mép cũng nhận phím mũi tên và Enter.
+- `motion.js` giữ mọi chuyển động (`fold`, `pop`, `slip`, `move`). Ai tắt chuyển động trong hệ điều hành thì thời lượng là 0. Chỉ tin mới mới có hiệu ứng; mở một cuộc cũ thì mọi thứ có sẵn.
+- `Stream.svelte` thả chữ ra đều tay, vì CLI gửi từng cục.
+- `Palette.svelte` (Ctrl K) dùng lại `chatMenu` và `chat.search`, không có danh sách hành động riêng.
+- `act()` bỏ qua lần bấm thứ hai khi lần đầu cùng nội dung còn đang chạy.
+
+**Tệp gửi kèm** đi hai bước: trang gửi từng tệp tới `/api/attach` (ghi thẳng ra đĩa, vào `attached/new/`), rồi `chat.send` chuyển chúng vào `attached/<chat>/`. Từ terminal thì chép. Trưởng nhóm và người làm của cuộc đó chỉ đọc được thư mục này (`reveal`). Tệp chưa gửi được dọn sau hai ngày.
 
 ## Vòng đời
 
@@ -72,7 +99,7 @@ Ba điều rút ra từ thử tải và thử CLI thật:
 | Token | Ai giữ | Làm được |
 |---|---|---|
 | `User` | Giao diện, lệnh `rolica` | Mọi hành động, gồm duyệt, nhận kết quả, trả lời, cho thêm quyền |
-| `Leader` | Trưởng nhóm có sẵn (một dự án) hoặc phiên bên ngoài | Lập kế hoạch, thêm việc, gửi review |
+| `Leader` | Trưởng nhóm có sẵn (một cuộc trò chuyện) hoặc phiên bên ngoài | Lập kế hoạch, thêm việc, gửi review |
 | `Worker` | Một lượt chạy | Nộp báo cáo, trao đổi với đội, gọi MCP server được giao |
 
 Giao diện đăng nhập bằng liên kết dùng một lần, sau đó dùng cookie `HttpOnly; SameSite=Strict`. Máy chủ chỉ nghe trên máy này và kiểm tra `Host` cùng `Origin`. Trang có tên máy riêng, `rolica.localhost`, để cookie không tới các máy chủ khác trên cùng máy. Chrome và Firefox tự hiểu tên này, còn Safari hỏi hệ điều hành; hệ nào không trả lời thì trang nằm ở `http://[::1]:4747`, cũng là một tên riêng.
@@ -146,6 +173,8 @@ Chữ trong mã là tiếng Anh và cũng là khoá tra. `tr!("text {0}", x)` g�
 
 `official.rs` chỉ biết địa chỉ của nhà phát hành và luôn đối chiếu mã kiểm tra họ công bố. Trước khi dùng một CLI có sẵn trên máy, Rolica so tệp chạy với bản phát hành cùng số phiên bản. Bản bị sửa hoặc không rõ nguồn thì không được chạy, trừ khi người dùng tắt `official_only`.
 
+`install_piece` hỏi phiên bản mới nhất trước, rồi hỏi chính chương trình đang có; bằng hoặc mới hơn thì dừng, không tải (`Progress.same`). Sau khi cài mà một bản khác cùng tên vẫn đứng trước trong PATH, `tools/<tên>/path` đưa bản mới lên đầu; nếu không, lần cập nhật nào cũng tải mà không có tác dụng. Git, Node.js và uv của hệ thống thì để hệ thống lo.
+
 ## Vai trò
 
 Trưởng nhóm tạo và sửa vai trò bằng `create_role`. `Role::widens` so bản mới với bản cũ: thêm quyền, MCP server, plugin, công cụ, nơi được sửa, hoặc bớt lệnh cấm thì thành đề xuất chờ người dùng. Đề xuất mới cho cùng một thứ thay đề xuất cũ. Mọi bản cũ được giữ.
@@ -155,6 +184,8 @@ Trưởng nhóm tạo và sửa vai trò bằng `create_role`. `Role::widens` so
 ## Kho và cổng MCP
 
 Thêm một thứ vào kho có hai bước: `look` tải về chỗ chờ và nói bên trong có gì, sẽ chạy gì; `take` đưa vào kho. Không bước nào chạy thứ vừa tải.
+
+`update` gom các món theo nguồn. Kho Git được hỏi bằng `ls-remote` trước khi tải; thư mục và tệp không có phiên bản thì so bằng mã băm của nội dung (`mark`).
 
 Agent không tự khởi động MCP server. Chúng gọi `/gate/TÊN` trên máy; Rolica khởi động server trong giới hạn của lượt chạy đó hoặc gọi server trên web. Nhờ vậy mọi CLI dùng được mọi server, khoá không lọt vào agent, và quy tắc công cụ cùng hook áp dụng như nhau.
 
@@ -190,6 +221,8 @@ Mỗi adapter phân loại lỗi thành `Limited`, `Login` hoặc `Failed`. Vớ
 
 `tests/everywhere.rs` (ba hệ điều hành) và `tests/e2e.rs` (thêm phần riêng của Linux) chạy binary thật, giới hạn thật và Git thật. Agent là `rolica __fake-agent`, một ACP agent làm theo kịch bản JSON (`src/fake.rs`). Lỗi nào từng gặp ở lịch chạy hay sandbox thì có một kịch bản ở đó.
 
+`tests/twice.rs` làm mỗi hành động hai lần liền: lần hai phải cho kết quả y như cũ hoặc nói rõ vì sao không còn gì để làm. Hành động mới mà không có mặt ở đó thì bài kiểm thử hỏng.
+
 `tests/real.rs` cài năm CLI bản mới nhất từ hãng rồi cho Claude Code, Codex, OpenCode và Copilot làm một nhiệm vụ với model giả lập (`tests/mock_model.py`), nên không cần tài khoản. Nó tải vài trăm MB, vì vậy chỉ chạy khi được gọi: `cargo test --test real -- --ignored --nocapture`. `ROLICA_TEST_HERE="claude codex"` dùng CLI có sẵn trên máy.
 
 `tests/distros.sh` chạy `everywhere` trong container của nhiều distro Linux. `ROLICA_OTHER_WAY=1` chạy cùng bộ kiểm thử với cách giới hạn dự phòng.
@@ -200,6 +233,8 @@ Mỗi adapter phân loại lỗi thành `Limited`, `Login` hoặc `Failed`. Vớ
 - chữ tương phản ít nhất 4,5 (chữ lớn: 3) và không nhỏ hơn 12 điểm ảnh
 - không có từ chỉ người lập trình mới hiểu, trừ vài trang được ghi rõ trong tệp
 - từ lúc muốn tới lúc nhận thư không quá 6 lần bấm
+
+Cuối bài có phần dùng tay với chuyển động bật: kéo mép các khung, mở lại xem cỡ có được nhớ, phím tắt, bảng lệnh, thả tệp, chuột phải, thanh bên trong cửa sổ hẹp.
 
 ## Lời nói với người dùng
 

@@ -258,17 +258,9 @@ fn soak() {
             );
         }
     }
-    // Every mission can still be reached, page by page.
-    let s = w.get("/api/state");
-    let mut seen = s["mission"].as_array().unwrap().len();
-    let mut next = s["older"][&w.project].clone();
-    while let Some(before) = next.as_str() {
-        let page = w.act("mission.older", json!({"project":w.project,"before":before})).unwrap();
-        seen += page["mission"].as_array().unwrap().len();
-        assert_eq!(page["task"].as_array().unwrap().len(), 3 * page["mission"].as_array().unwrap().len());
-        next = page["older"].clone();
-    }
-    assert_eq!(seen, n);
+    // Every mission can still be reached in its conversation.
+    let all = w.act("chat.show", json!({"chat":"last"})).unwrap();
+    assert_eq!((all["mission"].as_array().unwrap().len(), all["task"].as_array().unwrap().len()), (n, 3 * n));
     w.hold();
 }
 
@@ -277,7 +269,7 @@ fn soak() {
 fn a_nearly_full_disk_stops_new_work() {
     let w = World::new(vec![leader(json!([]))], "min_free_mb = 1000000000\n");
     w.say("hello");
-    w.wait("the reason", |s| s["project"].as_array().unwrap().iter().any(|p| p["leader_note"].as_str().unwrap().contains("ổ đĩa sắp đầy")));
+    w.wait("the reason", |s| s["chat"].as_array().unwrap().iter().any(|p| p["leader_note"].as_str().unwrap().contains("ổ đĩa sắp đầy")));
     assert!(w.get("/api/state")["run"].as_array().unwrap().is_empty());
 }
 
@@ -292,8 +284,8 @@ fn the_disk_of_the_project_counts() {
     w.project = w.act("project.add", json!({"path":small.join("r")})).unwrap()["id"].as_str().unwrap().into();
     w.say("hello");
     let id = w.project.clone();
-    let find = |s: &Value, id: &str| s["project"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap().clone();
-    w.wait("the reason", |s| find(s, &id)["leader_note"].as_str().unwrap().contains("ổ đĩa sắp đầy"));
+    let find = |s: &Value, id: &str| s["chat"].as_array().unwrap().iter().find(|c| c["project"] == id).cloned().unwrap_or_default();
+    w.wait("the reason", |s| find(s, &id)["leader_note"].as_str().unwrap_or("").contains("ổ đĩa sắp đầy"));
     w.project = own;
     w.say("hello");
     w.wait("an answer from the other project", |s| s["message"].as_array().unwrap().iter().any(|m| m["text"] == "Hello user."));

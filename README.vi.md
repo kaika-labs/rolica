@@ -21,6 +21,7 @@ Mỗi agent là một CLI chính chủ, chạy bằng tài khoản của bạn: 
 ## Làm được gì
 
 - **Làm ở đâu cũng được.** Trong dự án, trong thư mục thường, hoặc không cần dự án. Một nhiệm vụ có thể trải trên nhiều dự án, và nhiều nhiệm vụ chạy cùng lúc.
+- **Mỗi việc một cuộc trò chuyện.** Nhiều cuộc chạy song song trong một dự án. Ghim, đổi tên, tách bản sao, tìm, cất đi, và gửi kèm tệp.
 - **Vai trò ngày càng tốt hơn.** Có sẵn 17 vai trò. Trưởng nhóm tạo thêm khi việc cần, và nâng cấp chúng sau một nhiệm vụ không suôn sẻ.
 - **Hết hạn mức vẫn làm tiếp.** Việc được chuyển cho CLI khác, cùng vai trò, kèm ghi chú bàn giao.
 - **Một kho công cụ cho mọi CLI.** Cài skill, MCP server, plugin một lần, từ GitHub, npm, PyPI, web hoặc ổ đĩa.

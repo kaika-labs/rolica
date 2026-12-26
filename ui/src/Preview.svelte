@@ -50,7 +50,7 @@
   .paper :global(h2) { font-size: 1.3rem; margin-top: 1.8rem; }
   .paper :global(h3) { font-size: 1.1rem; margin-top: 1.3rem; }
   .pre { white-space: pre-wrap; }
-  pre { margin: 0; padding: 1rem 1.2rem; overflow-x: auto; font-size: 0.84rem; line-height: 1.65; }
+  pre { margin: 0; padding: 1rem 1.2rem; overflow-x: auto; font-size: var(--tiny); line-height: 1.65; }
   .pad { padding: 1rem 1.2rem; }
   .none { display: grid; justify-items: center; gap: 1rem; padding: 3.5rem 1rem; color: var(--soft); text-align: center; }
   a { text-decoration: none; }

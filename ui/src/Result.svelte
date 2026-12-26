@@ -1,7 +1,10 @@
 <script>
   import { untrack } from 'svelte'
   import Diff from './Diff.svelte'
+  import Grip from './Grip.svelte'
   import Icon from './Icon.svelte'
+  import { look } from './look.svelte.js'
+  import { pop } from './motion.js'
   import Md from './Md.svelte'
   import Preview from './Preview.svelte'
   import Said from './Said.svelte'
@@ -98,13 +101,13 @@
   const old = (c) => mission.parts.some((p) => p.project === c.project && p.broken_before.includes(c.command))
 </script>
 
-<dialog {@attach show} aria-label={tr`Result`} oncancel={(e) => (e.preventDefault(), onclose())}>
+<dialog {@attach show} transition:pop={{ y: 14, scale: 0.985 }} aria-label={tr`Result`} oncancel={(e) => (e.preventDefault(), onclose())}>
   <header>
     <div class="grow"><h1 class="cut">{mission.title}</h1><p style:color={missionState(mission).color}>{missionState(mission).text}</p></div>
     <button class="btn quiet" onclick={onclose}><Icon name="close" size={18} />{tr`Close`}</button>
   </header>
-  <div class="body">
-    <nav>
+  <div class="body" style:--nav={look.wide('result', '23rem')}>
+    <div class="left"><Grip name="result" min={14} max={60} label={tr`Width of the list`} /><nav>
       <Md text={mission.summary || mission.goal} />
       {#if mission.how_to_test}<h2>{tr`How to try it`}</h2><Md text={mission.how_to_test} />{/if}
       <h2>{files?.length ? tr`${files.length} {0:file|files}` : tr`Files`}</h2>
@@ -128,7 +131,7 @@
         <details><summary><i style:background={TASK[t.status].color}></i><span class="cut grow">{t.title}</span><small>{t.gate && t.status === 'done' ? tr`passed` : t.status === 'cancelled' ? tr`dropped` : ''}</small></summary>
           {#if t.status === 'cancelled'}<p class="soft">{t.waiting}</p>{:else if t.report}{#if t.report.summary_local}<p>{t.report.summary_local}</p>{/if}<Said text={t.report.summary} />{/if}</details>
       {/each}
-    </nav>
+    </nav></div>
     <main>
       {#if cut}<p class="warn"><Icon name="warn" size={18} />{tr`There are too many changes, so only the first part is shown.`}</p>{/if}
       {#if files === null}<p class="dim pad">{tr`Opening the result…`}</p>
@@ -178,8 +181,9 @@
   header { display: flex; align-items: center; gap: 1rem; padding: 0.8rem 0.8rem 0.8rem 1.6rem; border-bottom: 1px solid var(--line); flex: none; }
   h1 { font-weight: 700; font-size: 1.25rem; letter-spacing: -0.01em; }
   header p { font-size: 0.92rem; font-weight: 500; }
-  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: 23rem minmax(0, 1fr); }
-  nav { overflow-y: auto; padding: 1.2rem 1.6rem; border-right: 1px solid var(--line); overflow-wrap: anywhere; }
+  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: min(var(--nav), 60vw) minmax(0, 1fr); }
+  .left { position: relative; min-width: 0; min-height: 0; }
+  nav { height: 100%; overflow-y: auto; padding: 1.1rem 1.4rem; border-right: 1px solid var(--line); overflow-wrap: anywhere; }
   h2 { font-weight: 600; margin: 1.6rem 0 0.4rem; }
   h3 { color: var(--dim); font-size: 0.88rem; margin: 0.6rem 0 0.2rem; }
   b { font-weight: 600; }
@@ -187,7 +191,7 @@
   .f:hover { background: var(--raise); }
   .f.on { background: var(--lift); color: var(--text); }
   .f b { display: block; font-weight: 500; }
-  small { display: block; color: var(--dim); font-size: 0.85rem; }
+  small { display: block; color: var(--dim); font-size: var(--tiny); }
   main { background: var(--bg); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .fh { display: flex; align-items: center; gap: 0.7rem; padding: 0.6rem 1.2rem; flex: none; }
   .fh b { display: block; }
@@ -200,7 +204,7 @@
   details summary { list-style: none; display: flex; gap: 0.65rem; align-items: center; cursor: pointer; padding: 0.25rem 0; }
   details i { width: 0.55rem; height: 0.55rem; border-radius: 50%; flex: none; }
   details[open] { padding-bottom: 0.6rem; }
-  details pre { white-space: pre-wrap; max-height: 18rem; overflow: auto; background: var(--bg); padding: 0.6rem 0.75rem; border-radius: 0.6rem; font-size: 0.8rem; margin: 0.3rem 0; }
+  details pre { white-space: pre-wrap; max-height: 18rem; overflow: auto; background: var(--bg); padding: 0.6rem 0.75rem; border-radius: 0.6rem; font-size: var(--tiny); margin: 0.3rem 0; }
   footer { display: flex; align-items: center; flex-wrap: wrap; gap: 0.7rem; padding: 0.9rem 1.6rem; border-top: 1px solid var(--line2); flex: none; }
   .warn { display: flex; gap: 0.6rem; align-items: center; color: var(--you-text); background: var(--you-soft); padding: 0.5rem 1rem; border-radius: 0.6rem; }
   main .warn { margin: 0.8rem 1.2rem 0; }
@@ -208,6 +212,6 @@
   .got { display: flex; gap: 0.6rem; align-items: center; color: var(--ok); font-weight: 500; }
   .pad { padding: 1.2rem; }
   footer .field { min-width: 14rem; }
-  @container (max-width: 53.75rem) { dialog { width: 100vw; height: 100vh; border-radius: 0; border: 0; } .body { display: block; overflow-y: auto; } nav { border-right: 0; overflow: visible; } .see { overflow: visible; } }
+  @container (max-width: 53.75rem) { dialog { width: 100vw; height: 100vh; border-radius: 0; border: 0; } .body { display: block; overflow-y: auto; } nav { border-right: 0; overflow: visible; height: auto; } .left > :global(.grip) { display: none; } .see { overflow: visible; } }
   @container (max-width: 35rem) { footer { padding: 0.8rem 1.1rem; } footer > p { flex: 1 0 100%; } footer > :global(.btn) { flex: 1; } }
 </style>

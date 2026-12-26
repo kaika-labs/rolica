@@ -21,6 +21,7 @@ Each agent is an official CLI running on your own account: **Claude Code, Codex,
 ## What it does
 
 - **Works anywhere.** In a project, in an ordinary folder, or without any project. One mission can span several projects, and several missions run at the same time.
+- **A conversation for each piece of work.** Many go on side by side in one project. Pin, rename, copy, search or put them away, and send files along.
 - **Roles that improve.** 17 roles come with it. The leader creates new ones when the work needs them, and improves them after a mission that did not go smoothly.
 - **Carries on when a quota runs out.** The task goes to another CLI in the same role, with a handover note.
 - **One toolbox for every CLI.** Install skills, MCP servers and plugins once, from GitHub, npm, PyPI, the web or your disk.

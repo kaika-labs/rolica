@@ -35,9 +35,9 @@
 {/if}
 
 <style>
-  .time { padding: 0.1rem 1.2rem 0.9rem; }
+  .time { height: 100%; display: flex; flex-direction: column; padding: 0.7rem 1.2rem; }
   p { font-size: 0.88rem; margin-bottom: 0.3rem; }
-  .lanes { max-height: 12rem; overflow-y: auto; }
+  .lanes { flex: 1; min-height: 0; overflow-y: auto; }
   .lane { display: grid; grid-template-columns: 13rem 1fr; gap: 1rem; align-items: center; width: 100%; height: 1.75rem; font-size: 0.9rem; color: var(--soft); }
   .lane:hover { color: var(--text); }
   .track { position: relative; height: 0.75rem; border-radius: 0.4rem; background: var(--raise); overflow: hidden; }

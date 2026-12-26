@@ -56,7 +56,7 @@
   .open { border-color: var(--you); background: var(--you-soft); }
   b { font-weight: 600; }
   .head { display: grid; overflow-wrap: anywhere; }
-  small { display: block; color: var(--dim); font-size: 0.86rem; }
+  small { display: block; color: var(--dim); font-size: var(--tiny); }
   .open .head small { color: var(--you-text); font-weight: 600; }
   .goal { color: var(--soft); font-size: 0.95rem; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; max-height: 14rem; overflow-y: auto; }
   ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.15rem; }

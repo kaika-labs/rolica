@@ -93,18 +93,18 @@ impl Role {
     }
 
     pub fn check(&self) -> Result<()> {
-        ensure!(valid_name(&self.name), "role names use a-z, 0-9 and dashes, 2 to 40 characters");
-        ensure!(!self.title.trim().is_empty(), "a role needs a title");
-        ensure!(self.description.trim().len() >= 40, "describe when to use this role and when not to (at least 40 characters)");
+        ensure!(valid_name(&self.name), tr!("role names use a-z, 0-9 and dashes, at most 40 characters"));
+        ensure!(!self.title.trim().is_empty(), tr!("a role needs a title"));
+        ensure!(self.description.trim().len() >= 40, tr!("describe when to use this role and when not to (at least 40 characters)"));
         for s in SECTIONS {
-            ensure!(self.body.contains(s), "the role instructions need a \"{s}\" section");
+            ensure!(self.body.contains(s), tr!("the role instructions need a \"{0}\" section", s));
         }
-        ensure!(self.body.len() < 16_000, "keep role instructions under 16,000 characters");
-        ensure!(!(self.gate && self.access == Access::Write), "a reviewer must not have write access");
+        ensure!(self.body.len() < 16_000, tr!("keep role instructions under 16,000 characters"));
+        ensure!(!(self.gate && self.access == Access::Write), tr!("a reviewer must not have write access"));
         for r in self.tools.iter().chain(&self.deny) {
             crate::hooks::valid_rule(r)?;
         }
-        ensure!(["", "low", "medium", "high"].contains(&self.effort.as_str()), "effort is low, medium or high");
+        ensure!(["", "low", "medium", "high"].contains(&self.effort.as_str()), tr!("effort is low, medium or high"));
         Ok(())
     }
 
@@ -132,7 +132,7 @@ impl Role {
 }
 
 pub fn valid_name(n: &str) -> bool {
-    (2..=40).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !n.starts_with('-')
+    (1..=40).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !n.starts_with('-')
 }
 
 pub struct Library {
@@ -181,7 +181,7 @@ impl Library {
     }
 
     pub fn get(&self, name: &str) -> Result<Role> {
-        self.all().0.into_iter().find(|r| r.name == name).with_context(|| format!("no role named {name}"))
+        self.all().0.into_iter().find(|r| r.name == name).with_context(|| tr!("no role named {0}", name))
     }
 
     /// Save a role, keeping the previous version. The version number is assigned here.
@@ -189,10 +189,15 @@ impl Library {
         role.check()?;
         for (what, names) in [(What::Skill, &role.skills), (What::Mcp, &role.mcps), (What::Plugin, &role.plugins)] {
             if let Some(n) = names.iter().find(|n| !self.store.has(what, n)) {
-                bail!("the store has no {what} named {n}; available: {}", self.store.names(what).join(", "));
+                bail!(tr!("the store has no {0} named {1}; available: {2}", what, n, self.store.names(what).join(", ")));
             }
         }
         if let Ok(old) = self.get(&role.name) {
+            // Saved again without a change: no new version for that.
+            let same = Role { version: old.version, status: old.status.clone(), by: old.by.clone(), why: old.why.clone(), ..role.clone() };
+            if same.render()? == old.render()? {
+                return Ok(old);
+            }
             role.version = old.version + 1;
             let dir = self.paths.roles().join(".history");
             std::fs::create_dir_all(&dir)?;
@@ -291,10 +296,13 @@ mod tests {
         let mut r = l.get("dev").unwrap();
         r.name = "db-expert".into();
         assert_eq!(l.save(r.clone()).unwrap().version, 1);
+        assert_eq!(l.save(r.clone()).unwrap().version, 1, "nothing changed");
+        r.title = "Other".into();
         assert_eq!(l.save(r).unwrap().version, 2);
         assert_eq!(l.get("db-expert").unwrap().status, "library");
         assert_eq!(l.history("db-expert").iter().map(|r| r.version).collect::<Vec<_>>(), [1]);
         assert_eq!(l.revert("db-expert", 1).unwrap().version, 3);
+        assert_eq!(l.revert("db-expert", 1).unwrap().version, 3, "already there");
         l.remove("db-expert").unwrap();
         assert!(l.get("db-expert").is_err() && l.remove("dev").is_err());
     }

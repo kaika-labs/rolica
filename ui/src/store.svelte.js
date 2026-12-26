@@ -3,11 +3,12 @@ import { missionState, open } from './lib.js'
 import { look } from './look.svelte.js'
 import { said } from './said.svelte.js'
 
-const KINDS = ['project', 'mission', 'task', 'run', 'message', 'question', 'proposal', 'harness', 'note']
+const KINDS = ['project', 'chat', 'mission', 'task', 'run', 'message', 'question', 'proposal', 'harness', 'note']
 
 class Store {
   // Maps by id, replaced (not mutated) a few times a second, so a burst of events costs one update.
   project = $state.raw({})
+  chat = $state.raw({})
   mission = $state.raw({})
   task = $state.raw({})
   run = $state.raw({})
@@ -18,11 +19,11 @@ class Store {
   note = $state.raw({})
   roles = $state.raw([])
   meta = $state.raw({})
-  /** Per project: where the next page of older missions starts, or null when all are here. */
-  older = $state.raw({})
   ready = $state(false)
   online = $state(false)
   denied = $state('')
+  /** Nobody can see the window. */
+  hidden = $state(document.hidden)
   now = $state(Date.now())
   /** Text being written right now, per run. */
   live = $state.raw({})
@@ -35,23 +36,36 @@ class Store {
   first = $state(false)
   settings = $state.raw([])
 
-  view = $state({ page: 'home', project: 'desk', mission: '', task: '', review: '', revise: '' })
+  view = $state({ page: 'home', chat: '', mission: '', task: '', review: '', revise: '' })
   toasts = $state([])
+  /** The project the next new conversation belongs to. */
+  where = $state('desk')
+  /** Counts how often somebody asked for the field to write in. */
+  asked = $state(0)
+  /** What was written but not sent, per conversation. */
+  drafts = $state(JSON.parse(localStorage.getItem('drafts') ?? '{}'))
+  /** Files that go with it, some still on their way. */
+  bags = $state({})
+  /** The conversation that is being fetched. */
+  fetching = $state('')
+  /** Conversations deleted while this window is open. */
+  gone = $state.raw({})
 
   #queue = []
   #scheduled = false
   #syncing = false
   #again = false
   #skew = 0
-  /** Older pages the user asked for; a new snapshot does not hold them. */
-  #past = { mission: {}, task: {}, run: {}, note: {} }
+  /** What belongs to conversations that were opened; a snapshot only holds the latest of all. */
+  #past = { chat: {}, message: {}, mission: {}, task: {}, run: {}, note: {} }
+  #opened = new Set()
   #ws = null
 
   constructor() {
     setInterval(() => {
       if (!document.hidden) this.now = Date.now() + this.#skew
     }, 1000)
-    document.addEventListener('visibilitychange', () => this.#seen())
+    document.addEventListener('visibilitychange', () => ((this.hidden = document.hidden), this.#seen()))
     this.connect()
   }
   /** While somebody looks, quotas are read more often. */
@@ -69,15 +83,14 @@ class Store {
     if (!lang.all.length) await look.load().catch(() => {})
     this.#skew = new Date(s.now) - Date.now()
     for (const k of KINDS) this[k] = { ...this.#past[k], ...byId(s[k]) }
-    this.older = s.older
     // Roles are written in English; people see them in their own language.
     this.roles = s.roles.map((r) => ({ ...r, ...r.shown }))
     this.meta = s
     this.live = {}
-    if (!this.project[this.view.project] || this.project[this.view.project].archived) {
-      this.view.project = 'desk'
-      this.view.mission = ''
-    }
+    if (!this.project[this.where] || this.project[this.where].archived) this.where = 'desk'
+    // Anything may have happened to the others while nobody told this window.
+    this.#opened.clear()
+    if (this.view.chat) this.#fetch(this.view.chat)
     // Only somebody new is sent to the setup, so only they wait for what it finds.
     const looking = this.look()
     if (!Object.values(this.harness).some((h) => h.status === 'ok')) await looking
@@ -102,11 +115,16 @@ class Store {
   async look() {
     this.setup = await get('setup.status').catch(() => this.setup)
   }
-  /** What keeps the team from having any AI at all: nothing, a missing assistant or a missing sign-in. */
+  /** What keeps the team from having any AI at all: nothing, a missing assistant, a missing sign-in, or that the user switched it off. */
   get lacks() {
     const all = Object.values(this.harness).filter((h) => h.installed && h.status !== 'disabled')
     if (all.some((h) => ['ok', 'limited', 'checking'].includes(h.status))) return ''
-    return all.some((h) => h.status === 'login') ? 'login' : 'cli'
+    if (all.some((h) => h.status === 'login')) return 'login'
+    return Object.values(this.harness).some((h) => h.status === 'disabled') && !all.length ? 'off' : 'cli'
+  }
+  /** Where the user can do something about what is lacking. */
+  supply() {
+    this.lacks === 'off' ? this.go('accounts') : this.welcome()
   }
   welcome() {
     this.first = true
@@ -150,7 +168,12 @@ class Store {
       if (m.type === 'settings') return this.#settings().catch(() => {})
       if (m.type === 'setup') {
         if (this.setup) this.setup = { ...this.setup, pieces: this.setup.pieces.map((p) => (p.name === m.name ? { ...p, progress: m.progress } : p)) }
-        if (['done', 'failed'].includes(m.progress.stage)) this.look()
+        if (['done', 'failed'].includes(m.progress.stage)) this.look().then(() => {
+          const p = this.setup?.pieces.find((p) => p.name === m.name)
+          if (this.first || !p) return
+          if (m.progress.stage === 'failed') this.toast(`${p.title}: ${m.progress.error}`)
+          else this.toast(m.progress.same ? tr`${p.title} is already the newest version.` : tr`${p.title} is ready.`, false)
+        })
         return
       }
       this.#queue.push(m)
@@ -191,6 +214,12 @@ class Store {
         this.#notice(m.kind, old, m.data)
       } else if (m.type === 'deleted') {
         if (KINDS.includes(m.kind)) delete edit(m.kind)[m.id]
+        if (m.kind === 'chat') {
+          this.gone = { ...this.gone, [m.id]: true }
+          for (const k of ['message', 'mission', 'question', 'proposal', 'run']) for (const e of Object.values(this[k])) if (e.chat === m.id) delete edit(k)[e.id]
+          for (const k in this.#past) for (const e of Object.values(this.#past[k])) if (e.id === m.id || e.chat === m.id) delete this.#past[k][e.id]
+          if (this.view.chat === m.id) this.#leave()
+        }
       } else if (m.type === 'delta') {
         const l = edit('live')
         l[m.run] = ((l[m.run] ?? '') + m.text).slice(-6000)
@@ -209,25 +238,41 @@ class Store {
 
   #notice(kind, old, e) {
     if (kind === 'mission') {
-      if (!old && e.project === this.view.project && this.view.page === 'work' && !this.view.review) this.view.mission = e.id
-      if (old && old.status !== e.status && ['awaiting_approval', 'in_review'].includes(e.status)) this.#ring(missionState(e).text, e.title)
-      if (!old && e.status === 'awaiting_approval') this.#ring(tr`A new plan waits for approval`, e.title)
+      if (!old && e.chat === this.view.chat && this.view.page === 'work' && !this.view.review) this.view.mission = e.id
+      if (old && old.status !== e.status && ['awaiting_approval', 'in_review'].includes(e.status)) this.#ring(missionState(e).text, e.title, e)
+      if (!old && e.status === 'awaiting_approval') this.#ring(tr`A new plan waits for approval`, e.title, e)
     }
-    if (kind === 'question' && !old) this.#ring(tr`The leader asks you`, e.question)
+    if (kind === 'question' && !old) this.#ring(tr`The leader asks you`, e.question, e)
   }
-  #ring(title, body) {
+  #ring(title, body, of) {
     if (document.hidden && window.Notification?.permission === 'granted') {
       const n = new Notification(title, { body, icon: '/icon.svg' })
-      n.onclick = () => window.focus()
+      n.onclick = () => (window.focus(), this.openChat(of.chat))
     }
   }
 
   /** The desk first: the place for work that belongs to no project. */
   get projects() {
-    return Object.values(this.project).filter((p) => !p.archived).sort((a, b) => (b.kind === 'desk') - (a.kind === 'desk'))
+    return Object.values(this.project).filter((p) => !p.archived).sort((a, b) => (b.kind === 'desk') - (a.kind === 'desk') || !!b.pinned - !!a.pinned)
   }
-  missions(project) {
-    return Object.values(this.mission).filter((m) => !project || m.project === project).sort((a, b) => (a.created < b.created ? 1 : -1))
+  /** Conversations at hand, those of hidden projects left out. */
+  chats(project, by = look.sort) {
+    const order = by === 'name' ? (a, b) => a.title.localeCompare(b.title, lang.code) : (a, b) => (a[by] < b[by] ? 1 : -1)
+    return Object.values(this.chat).filter((c) => !c.archived && (!project || c.project === project) && !this.project[c.project]?.archived).sort(order)
+  }
+  /** For each conversation what stands out about it; worked out once for all of them. */
+  #states = $derived.by(() => {
+    const s = {}
+    for (const m of Object.values(this.mission)) if (open(m) && !m.paused && !missionState(m).yours) s[m.chat] = 'working'
+    for (const r of Object.values(this.run)) if (!r.task && r.status === 'running') s[r.chat] = 'working'
+    for (const y of this.yours()) s[y.chat] = 'yours'
+    return s
+  })
+  chatState(c) {
+    return this.#states[c.id] ?? (c.unread ? 'unread' : 'idle')
+  }
+  missions(project, chat) {
+    return Object.values(this.mission).filter((m) => (!project || m.project === project) && (!chat || m.chat === chat)).sort((a, b) => (a.created < b.created ? 1 : -1))
   }
   tasks(mission) {
     return Object.values(this.task).filter((t) => t.mission === mission)
@@ -235,21 +280,20 @@ class Store {
   runs(task) {
     return Object.values(this.run).filter((r) => r.task === task)
   }
-  leaderRun(project) {
-    return Object.values(this.run).findLast((r) => r.project === project && !r.task && r.status === 'running')
+  leaderRun(chat) {
+    return Object.values(this.run).findLast((r) => r.chat === chat && !r.task && r.status === 'running')
   }
   role(name) {
     return this.roles.find((r) => r.name === name)
   }
   /** Things only the user can move forward. */
-  yours(project) {
-    const mine = (e) => !project || e.project === project
+  yours() {
     return [
-      ...Object.values(this.question).filter((q) => mine(q) && q.answer == null).map((q) => ({ id: q.id, kind: 'question', project: q.project, text: q.question, at: q.at })),
+      ...Object.values(this.question).filter((q) => q.answer == null).map((q) => ({ id: q.id, kind: 'question', chat: q.chat, project: q.project, text: q.question, at: q.at })),
       ...Object.values(this.mission)
-        .filter((m) => mine(m) && (m.status === 'awaiting_approval' || (m.status === 'in_review' && !m.changes_requested)))
-        .map((m) => ({ id: m.id, kind: m.status, project: m.project, mission: m, text: m.title, at: m.updated })),
-      ...Object.values(this.proposal).filter((p) => mine(p) && p.status === 'open').map((p) => ({ id: p.id, kind: 'proposal', project: p.project, text: p.title, at: p.at })),
+        .filter((m) => m.status === 'awaiting_approval' || (m.status === 'in_review' && !m.changes_requested))
+        .map((m) => ({ id: m.id, kind: m.status, chat: m.chat, project: m.project, mission: m, text: m.title, at: m.updated })),
+      ...Object.values(this.proposal).filter((p) => p.status === 'open').map((p) => ({ id: p.id, kind: 'proposal', chat: p.chat, project: p.project, text: p.title, at: p.at })),
     ].filter((y) => !this.project[y.project]?.archived)
   }
 
@@ -257,29 +301,99 @@ class Store {
     this.view.page = page
     this.view.task = ''
   }
-  openProject(id, mission) {
+  #saving = 0
+  draft(id, text) {
+    this.drafts[id] = text
+    clearTimeout(this.#saving)
+    this.#saving = setTimeout(() => localStorage.setItem('drafts', JSON.stringify(Object.fromEntries(Object.entries(this.drafts).filter(([, t]) => t)))), 300)
+  }
+  /** Bring a file to Rolica; it goes along with the next message of `id`. */
+  bring(id, file) {
+    // Read back, because only what is read from the state is watched.
+    this.bags[id] ??= []
+    const all = this.bags[id]
+    const look = /^image\/(png|jpeg|gif|webp|avif)$/.test(file.type) ? URL.createObjectURL(file) : ''
+    all.push({ id: Math.random(), name: file.name, size: file.size, part: 0, path: '', error: '', look })
+    const mine = all.at(-1)
+    const x = new XMLHttpRequest()
+    x.upload.onprogress = (e) => e.lengthComputable && (mine.part = e.loaded / e.total)
+    x.onload = () => {
+      let r = {}
+      try {
+        r = JSON.parse(x.responseText)
+      } catch {}
+      if (x.status === 200) mine.path = r.path
+      else mine.error = r.error ?? tr`This file could not be copied`
+    }
+    // A folder ends up here as well: the browser cannot read it as one file.
+    x.onerror = () => (mine.error = tr`This file could not be copied`)
+    x.open('POST', `/api/attach?name=${encodeURIComponent(file.name)}`)
+    x.send(file)
+    mine.stop = () => x.abort()
+  }
+  unbring(id, f) {
+    f.stop?.()
+    if (f.look) URL.revokeObjectURL(f.look)
+    this.bags[id] = this.bags[id].filter((x) => x.id !== f.id)
+  }
+  /** To the conversation above or below in the sidebar. */
+  step(n) {
+    const rows = [...document.querySelectorAll('.rail [data-chat]')].map((r) => r.dataset.chat)
+    const all = rows.length ? rows : this.chats('', 'active').map((c) => c.id)
+    if (!all.length) return
+    const at = all.indexOf(this.view.page === 'work' ? this.view.chat : '')
+    this.openChat(all[at < 0 ? (n > 0 ? 0 : all.length - 1) : (at + n + all.length) % all.length])
+  }
+  /** To the field where a new conversation begins. */
+  begin(project) {
+    this.where = project ?? 'desk'
+    this.go('home')
+    this.asked++
+  }
+  search() {
+    this.go('talks')
+    this.asked++
+  }
+  /** `chat` is given for one that this window may not know yet. */
+  openChat(id, mission, chat) {
+    if (chat && !this.chat[id]) this.chat = { ...this.chat, [id]: chat }
     this.view.page = 'work'
     this.view.task = ''
-    this.view.project = id
-    this.view.mission = mission ?? this.missions(id).find(open)?.id ?? ''
+    this.view.chat = id
+    this.view.mission = mission ?? this.missions('', id).find(open)?.id ?? ''
+    this.#fetch(id)
   }
   openMission(id) {
     const m = this.mission[id]
-    if (m) this.openProject(m.project, id)
+    if (m) this.openChat(m.chat, id)
   }
-
-  /** Fetch missions until some appear that are not in the list yet. */
-  async olderMissions(project) {
-    let fresh = false
-    while (!fresh && this.older[project]) {
-      const r = await get('mission.older', { project, before: this.older[project] })
-      fresh = r.mission.some((m) => !this.mission[m.id])
+  #leave() {
+    this.view.chat = this.view.mission = this.view.task = this.view.review = ''
+    if (this.view.page === 'work') this.view.page = 'home'
+  }
+  /** All of a conversation, once; from then on its news arrive by themselves. */
+  async #fetch(id) {
+    if (this.#opened.has(id)) return
+    this.#opened.add(id)
+    this.fetching = id
+    try {
+      const r = await get('chat.show', { chat: id })
+      r.chat = [r.chat]
       for (const k in this.#past) {
         const page = byId(r[k])
-        this.#past[k] = { ...page, ...this.#past[k] }
-        this[k] = { ...page, ...this[k] }
+        Object.assign(this.#past[k], page)
+        // What this window has is newer than the answer, and messages stand in the order they were written.
+        const all = { ...page, ...this[k] }
+        this[k] = k === 'message' ? byId(Object.values(all).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) : all
       }
-      this.older = { ...this.older, [project]: r.older }
+      if (this.view.chat === id && !this.view.mission) this.view.mission = this.missions('', id).find(open)?.id ?? ''
+    } catch (e) {
+      this.#opened.delete(id)
+      if (this.view.chat !== id) return
+      this.toast(e.message)
+      this.#leave()
+    } finally {
+      if (this.fetching === id) this.fetching = ''
     }
   }
 
@@ -316,12 +430,19 @@ export async function get(action, args = {}) {
   return v
 }
 /** The same, with its error shown to the user. Resolves to false when it failed. */
+const going = new Set()
 export async function act(action, args) {
+  // A second press while the first is still at work means the same thing.
+  const key = `${action} ${JSON.stringify(args ?? {})}`
+  if (going.has(key)) return false
+  going.add(key)
   try {
     return (await get(action, args)) ?? true
   } catch (e) {
     store.toast(e.message)
     return false
+  } finally {
+    going.delete(key)
   }
 }
 

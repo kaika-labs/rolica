@@ -51,10 +51,10 @@
     if (!box.w) return { x: 0, y: 0, k: 1 }
     const pad = 28
     const h = Math.max(200, box.h - inset)
-    const w = store.view.task ? Math.max(300, box.w - Math.min(6.4 * look.size, box.w)) : box.w
+    const w = store.view.task ? Math.max(300, box.w - Math.min((look.panes.step ?? 40) * look.rem, box.w)) : box.w
     // While agents work their cards must be readable; a finished graph is better seen whole.
     const least = store.view.task || tasks.some((t) => ['running', 'integrating', 'blocked'].includes(t.status)) ? 0.72 : 0.5
-    const large = look.size / 100
+    const large = (0.92 * look.size) / 100
     const k = Math.min(1.08 * large, Math.max(least * large, Math.min((w - 2 * pad) / graph.width, (h - 2 * pad) / graph.height)))
     const place = (size, view, f) => (size * k + 2 * pad <= view ? (view - size * k) / 2 : Math.min(pad, Math.max(view - size * k - pad, view / 2 - f * k)))
     return { k, x: place(graph.width, w, focus[0]), y: place(graph.height, h, focus[1]) }
@@ -208,7 +208,7 @@
     return out
   })
   let ms = $derived(missionState(mission))
-  let leading = $derived(store.leaderRun(mission.project))
+  let leading = $derived(store.leaderRun(mission.chat))
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -281,7 +281,7 @@
   .pending .glow { background: var(--line); }
   .done .glow { background: color-mix(in srgb, var(--ok) 50%, var(--line)); }
   .blocked .glow { background: var(--bad); }
-  .sel .glow { background: var(--you); }
+  .sel .glow { background: var(--text); }
   /* Rotating a layer is done by the compositor, so many running nodes stay cheap. */
   .running .glow::before, .integrating .glow::before {
     content: ''; position: absolute; left: 50%; top: 50%; width: 320px; height: 320px; margin: -160px;

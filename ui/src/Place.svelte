@@ -31,8 +31,7 @@
   async function hide() {
     if (await act('project.edit', { project: project.id, archived: true })) {
       onclose()
-      store.go('home')
-      store.view.project = 'desk'
+      store.begin()
     }
   }
 </script>
@@ -50,7 +49,7 @@
           <label class="f">{tr`Shared folders`}<small>{tr`Folders outside Git that the team may read, for example node_modules`}</small><textarea class="field mono" rows="2" bind:value={links}></textarea></label>
         </div>
       </details>
-      <div class="row"><button class="btn main">{tr`Save`}</button><Sure onsure={hide} ask={tr`Press again to hide it from the list`}>{tr`Hide this project`}</Sure><span class="hint">{tr`Your files stay as they are.`}</span></div>
+      <div class="row"><button class="btn main">{tr`Save`}</button><Sure onsure={hide} ask={tr`Press again to hide it from the list`}>{tr`Hide this project`}</Sure><span class="hint">{tr`Your files stay as they are. You can show it again under All conversations.`}</span></div>
     </form>
     <h3>{tr`What the team remembers about this project`}</h3>
   {/if}

@@ -242,8 +242,13 @@ impl World {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+    /// Go on with the conversation that is under way; the first words begin one.
     pub fn say(&self, text: &str) {
-        self.act("chat.send", json!({"project":self.project,"text":text})).unwrap();
+        self.act("chat.send", json!({"project":self.project,"chat":"last","text":text})).unwrap();
+    }
+    /// Begin a conversation. Returns its id.
+    pub fn begin_chat(&self, text: &str) -> String {
+        self.act("chat.send", json!({"project":self.project,"text":text})).unwrap()["chat"].as_str().unwrap().into()
     }
     /// Ask for the plan and approve it. Returns the mission id.
     pub fn begin(&self) -> String {

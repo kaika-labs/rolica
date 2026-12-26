@@ -16,7 +16,7 @@
     const here = clis.filter((p) => p.state !== 'missing').map((p) => p.name)
     if (here.length && !picked.length && !started) picked = here
   })
-  const working = (p) => ['wait', 'download', 'install'].includes(p.progress?.stage)
+  const working = (p) => ['wait', 'check', 'download', 'install'].includes(p.progress?.stage)
   let wanted = $derived(pieces.filter((p) => p.kind !== 'cli' || picked.includes(p.name)))
   let todo = $derived(wanted.filter((p) => p.state === 'missing' || p.state === 'blocked'))
   let busy = $derived(pieces.some(working))
@@ -47,6 +47,7 @@
     const g = p.progress
     if (!g) return p.state === 'missing' ? tr`Not installed` : tr`Installed`
     if (g.stage === 'wait') return tr`Waiting for its turn`
+    if (g.stage === 'check') return tr`Looking for a new version`
     if (g.stage === 'download') return g.total ? `${size(g.done)} / ${size(g.total)}` : tr`Fetching`
     return { install: tr`Installing`, done: tr`Done`, failed: g.error }[g.stage]
   }
@@ -132,21 +133,21 @@
   header p { max-width: 38rem; color: var(--soft); font-size: 1.05rem; }
   ol { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem 1.8rem; padding: 0; margin: 0.7rem 0 0; color: var(--dim); font-weight: 500; }
   li { display: flex; align-items: center; gap: 0.55rem; }
-  li b { width: 1.65rem; height: 1.65rem; border-radius: 50%; display: grid; place-items: center; background: var(--lift); font-size: 0.86rem; }
+  li b { width: 1.65rem; height: 1.65rem; border-radius: 50%; display: grid; place-items: center; background: var(--lift); font-size: var(--tiny); }
   li.on { color: var(--text); }
-  li.on b { background: var(--you); color: var(--you-ink); }
+  li.on b { background: var(--run); color: var(--bg); }
   li.past b { background: var(--ok-soft); color: var(--ok); }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
   .grid.one { grid-template-columns: minmax(0, 28rem); justify-content: center; }
   .pick { display: flex; align-items: center; gap: 1rem; padding: 1.05rem 1.15rem; min-height: 5.6rem; transition: border-color 0.15s, background 0.15s; }
   button.pick:hover { border-color: var(--line2); }
-  .pick.on { border-color: var(--you); background: var(--you-soft); }
+  .pick.on { border-color: var(--run); background: var(--run-soft); }
   .mark { width: 2.7rem; height: 2.7rem; border-radius: 0.8rem; display: grid; place-items: center; font-weight: 700; font-size: 1.2rem; color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); flex: none; }
   b { font-weight: 600; }
   .pick b, .bar b { display: block; }
   small { display: block; color: var(--dim); font-size: 0.89rem; line-height: 1.45; }
   .pick > i { width: 1.6rem; height: 1.6rem; border-radius: 0.5rem; border: 2px solid var(--line2); display: grid; place-items: center; flex: none; }
-  .pick.on > i { background: var(--you); border-color: var(--you); color: var(--you-ink); }
+  .pick.on > i { background: var(--run); border-color: var(--run); color: var(--bg); }
   .ok { color: var(--ok); }
   footer { display: flex; justify-content: center; align-items: center; gap: 0.8rem; }
   .list { padding: 0.5rem 1.3rem; display: grid; }

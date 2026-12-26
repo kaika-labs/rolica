@@ -57,11 +57,26 @@
     list: 'M9 6h11M9 12h11M9 18h11M4.500 6h.1M4.500 12h.1M4.500 18h.1',
     refresh: 'M19.500 12a7.500 7.500 0 1 1-2.200-5.300L20 9.300M20 4v5.300h-5.300',
     up: 'M12 19V5M6 11l6-6 6 6',
+    dots: 'M5 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2zM12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2zM19 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2z',
+    pin: 'M9 4h6l-1 6 3 3.500H7L10 10zM12 13.500V20',
+    archive: 'M4 5h16v4H4zM5.500 9v10h13V9M10 13h4',
+    copy: 'M9 9h11v11H9zM15 9V4H4v11h5',
+    dot: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
+    sort: 'M4 7h16M7 12h10M10 17h4',
+    addfolder: 'M3.500 6h6l2 2.500h9V19h-17zM12 11v5M9.500 13.500h5',
+    blank: '',
+    side: 'M4 5h16v14H4zM9.500 5v14',
+    clip: 'M19 11.500l-7.300 7.300a4.700 4.700 0 0 1-6.600-6.600L12.700 4.600a3.100 3.100 0 0 1 4.400 4.400l-7.500 7.500a1.550 1.550 0 0 1-2.200-2.200l6.800-6.800',
+    down: 'M12 5v14M6 13l6 6 6-6',
+    sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 3v1.500M12 19.500V21M3 12h1.500M19.500 12H21M5.600 5.600l1.100 1.100M17.300 17.300l1.100 1.100M5.600 18.400l1.100-1.100M17.300 6.700l1.100-1.100',
+    moon: 'M19.500 14.500A8 8 0 0 1 9.500 4.500a8 8 0 1 0 10 10z',
+    keys: 'M3.500 7h17v10h-17zM7 10.500h.1M10.500 10.500h.1M14 10.500h.1M17.300 10.500h.1M8 14h8',
+    text: 'M5 7V5h14v2M12 5v14M9 19h6',
     warn: 'M12 4l9 16H3zM12 10v4.500M12 17.300v.2',
   }
 </script>
 
-<svg style:--z={size / 16} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<svg style:--z={size / 16} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <path d={P[name] ?? P.role} />
 </svg>
 

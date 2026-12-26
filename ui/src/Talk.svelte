@@ -16,7 +16,7 @@
 </div>
 
 <style>
-  .talk { max-height: 13rem; overflow-y: auto; padding: 0.3rem 1.2rem 0.9rem; display: grid; gap: 0.8rem; }
+  .talk { height: 100%; align-content: start; overflow-y: auto; padding: 0.8rem 1.2rem; display: grid; gap: 0.8rem; }
   p { display: flex; gap: 0.8rem; font-size: 0.94rem; line-height: 1.5; overflow-wrap: anywhere; animation: rise 0.3s var(--ease); }
   b { font-weight: 600; }
   small { color: var(--dim); }

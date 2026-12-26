@@ -60,8 +60,11 @@
   async function logout() {
     if (await act('store.logout', { name: i.name })) onchange()
   }
+  let updating = $state(false)
   async function update() {
+    updating = true
     const r = await act('store.update', { name: i.name, what: i.what })
+    updating = false
     if (!r) return
     if (r[0]?.error) store.toast(r[0].error)
     else store.toast(r[0]?.updated ? tr`Updated.` : tr`It is up to date.`, false)
@@ -120,7 +123,7 @@
   {/if}
   <div class="row wrap end">
     {#if skill?.own && !edit}<button class="btn" onclick={() => (edit = { name: i.name, about: skill.about ?? '', body: skill.body })}><Icon name="edit" size={17} />{tr`Edit`}</button>{/if}
-    {#if i.origin?.at && i.origin.source !== tr`written in Rolica`}<button class="btn quiet" onclick={update}><Icon name="refresh" size={17} />{tr`Update`}</button>{/if}
+    {#if i.origin?.at && i.origin.source !== tr`written in Rolica`}<button class="btn quiet" disabled={updating} onclick={update}><Icon name="refresh" size={17} />{updating ? tr`Updating…` : tr`Update`}</button>{/if}
     <Sure onsure={remove} ask={tr`Press again to remove`}><Icon name="trash" size={17} />{tr`Remove from the toolbox`}</Sure>
   </div>
 </Modal>
@@ -138,7 +141,7 @@
   .tools { display: grid; gap: 0.5rem; max-height: 20rem; overflow-y: auto; }
   .tools label { display: flex; gap: 0.7rem; align-items: start; cursor: pointer; }
   .tools input { width: 1.1rem; height: 1.1rem; margin-top: 0.25rem; accent-color: var(--run); flex: none; }
-  small { display: block; color: var(--dim); font-size: 0.87rem; line-height: 1.4; }
+  small { display: block; color: var(--dim); font-size: var(--tiny); line-height: 1.4; }
   summary { cursor: pointer; font-weight: 500; }
   .more { padding-top: 0.8rem; }
   .run { background: var(--bg); padding: 0.5rem 0.7rem; border-radius: 0.5rem; overflow-wrap: anywhere; }

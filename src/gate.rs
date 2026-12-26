@@ -90,7 +90,7 @@ pub fn fill(text: &str, values: &Values, more: &[(String, String)]) -> Result<St
         })
     });
     match missing {
-        Some(m) => bail!("the user has not given a value for {m} yet"),
+        Some(m) => bail!(tr!("the user has not given a value for {0} yet", m)),
         None => Ok(out.into_owned()),
     }
 }
@@ -270,11 +270,11 @@ impl Server {
                     Ok(Ok(r)) => r,
                     Ok(Err(_)) => {
                         tokio::time::sleep(Duration::from_millis(100)).await;
-                        bail!("the MCP server ended. {}", stderr.lock().unwrap().trim())
+                        bail!(tr!("the MCP server ended. {0}", stderr.lock().unwrap().trim()))
                     }
                     Err(_) => {
                         waiting.lock().unwrap().remove(&id);
-                        bail!("the MCP server did not answer within {} minutes", PATIENCE.as_secs() / 60)
+                        bail!(tr!("the MCP server did not answer within {0} minutes", PATIENCE.as_secs() / 60))
                     }
                 }
             }
@@ -321,7 +321,7 @@ impl Server {
                     continue;
                 }
                 if status == 401 {
-                    bail!("the user has to sign in to this MCP server first: in Rolica's store, or with `rolica mcp login {name}`");
+                    bail!(tr!("the user has to sign in to this MCP server first, in Rolica's toolbox: {0}", name));
                 }
                 let sid = r.headers().get("mcp-session-id").and_then(|s| s.to_str().ok()).map(String::from);
                 let stream = r.headers().get("content-type").and_then(|s| s.to_str().ok()).is_some_and(|t| t.starts_with("text/event-stream"));
@@ -331,14 +331,14 @@ impl Server {
                     if let Some(e) = serde_json::from_str::<Value>(&text).ok().filter(|e| e["error"]["code"].is_i64()) {
                         return Ok((Some(e), sid));
                     }
-                    bail!("the MCP server answered {status}: {}", clip(&text, 500));
+                    bail!(tr!("the MCP server answered {0}: {1}", status, clip(&text, 500)));
                 }
                 if want.is_null() || status == 202 {
                     return Ok((None, sid));
                 }
                 if !stream {
                     let text = r.body_mut().with_config().limit(64 << 20).read_to_string()?;
-                    return Ok((Some(serde_json::from_str(&text).context("the MCP server's answer is not JSON")?), sid));
+                    return Ok((Some(serde_json::from_str(&text).context(tr!("the MCP server's answer is not JSON"))?), sid));
                 }
                 let mut data = String::new();
                 for line in std::io::BufReader::new(r.into_body().into_reader()).lines() {
@@ -353,7 +353,7 @@ impl Server {
                         }
                     }
                 }
-                bail!("the MCP server closed the stream before answering");
+                bail!(tr!("the MCP server closed the stream before answering"));
             }
         })
         .await??;

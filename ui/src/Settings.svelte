@@ -24,7 +24,7 @@
   // The accounts have a page of their own, and `notify` a switch above.
   // Most machines can hold the team back; only where they cannot is this a question.
   const SCREEN = ['language', 'text_size', 'font', 'auto_translate', 'notify']
-  const FIRST = [...(store.meta.sandboxed ? [] : ['allow_unsandboxed']), 'max_agents', 'learn_roles', 'quota_reserve_percent', 'official_only', 'home_folder']
+  const FIRST = [...(store.meta.sandboxed ? [] : ['allow_unsandboxed']), 'max_agents', 'archive_when_taken', 'archive_after_days', 'learn_roles', 'quota_reserve_percent', 'official_only', 'home_folder']
   let main = $derived(FIRST.map((k) => store.settings.find((s) => s.key === k)).filter(Boolean))
   let rest = $derived(store.settings.filter((s) => !FIRST.includes(s.key) && !SCREEN.includes(s.key) && !s.key.startsWith('harness.')).sort((a, b) => !a.about - !b.about))
   const set = (s, v) => act('settings.set', { key: s.key, value: v }).then((r) => r?.restart && store.toast(tr`This takes effect when Rolica is opened again.`, false))
@@ -114,7 +114,7 @@
   .size .btn { min-width: 2.6rem; justify-content: center; }
   .font { width: min(100%, 20rem); }
   .pick div button { white-space: nowrap; padding: 0.45rem clamp(0.7rem, 2vw, 1.1rem); font-weight: 500; color: var(--soft); }
-  .pick .on { background: var(--you-soft); color: var(--text); font-weight: 600; }
+  .pick .on { background: var(--lift); color: var(--text); font-weight: 600; }
   .line { grid-template-columns: 1fr 15rem; align-items: center; gap: 1.2rem; font-weight: 500; overflow-wrap: anywhere; }
   .rules { margin: 0.6rem 0; }
   summary { padding: 0.4rem 0; cursor: pointer; color: var(--soft); font-weight: 500; }

@@ -190,7 +190,7 @@ impl Engine {
                 "The check `{0}` failed before the team changed anything. The team goes on and does not hold old failures against a task. New failures still send it back, and where old and new cannot be told apart the checker decides.",
                 bad.command
             );
-            self.say(&m.project, &m.id, "system", "notice", &text, Value::Null)?;
+            self.say(&m.chat, &m.id, "system", "notice", &text, Value::Null)?;
         }
         Ok(())
     }

@@ -3,6 +3,7 @@
 mod lang;
 mod actions;
 mod api;
+mod chats;
 mod checks;
 mod clis;
 mod config;

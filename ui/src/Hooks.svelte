@@ -8,6 +8,8 @@
   let hooks = $state.raw([])
   let events = $state.raw([])
   let form = $state(null)
+  /** The name of the one that is being changed. */
+  let was = $state('')
   let does = $state('text')
   let result = $state.raw(null)
   const load = () => get('hook.list').then((r) => ((hooks = r.hooks), (events = r.events)), (e) => store.toast(e.message))
@@ -17,14 +19,20 @@
   function edit(h) {
     form = { on: 'mission.review', name: '', run: '', url: '', text: '', tool: '', role: '', project: '', cli: '', timeout: 30, off: false, ...h }
     does = h?.run ? 'run' : h?.url ? 'url' : h?.text ? 'text' : 'run'
+    was = h?.name ?? ''
     result = null
   }
   async function save(e) {
     e.preventDefault()
     const h = { ...form }
     for (const k of ['run', 'url', 'text']) if (k !== does) h[k] = ''
-    if (!h.name) h.name = `${about(h.on)} (${hooks.length + 1})`
+    const taken = (n) => n !== was && hooks.some((x) => x.name === n)
+    h.name = h.name.trim()
+    if (!h.name) for (let i = 1; !h.name || taken(h.name); i++) h.name = i > 1 ? `${about(h.on)} (${i})` : about(h.on)
+    if (taken(h.name)) return store.toast(tr`There is already one called “${h.name}”. Please choose another name.`)
     if (await act('hook.save', h)) {
+      // They are known by their names, so one with a new name would stand beside the old one.
+      if (was && was !== h.name) await act('hook.remove', { name: was })
       form = null
       load()
     }

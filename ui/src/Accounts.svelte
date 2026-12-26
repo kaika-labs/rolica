@@ -10,8 +10,8 @@
   let tools = $derived(pieces.filter((p) => p.kind !== 'cli'))
   let off = $derived(Object.values(store.harness).filter((h) => h.status === 'disabled'))
   let checking = $state(false)
-  const working = (p) => ['wait', 'download', 'install'].includes(p.progress?.stage)
-  const say = (g) => (g.stage === 'download' && g.total ? tr`Fetching ${Math.round((100 * g.done) / g.total)}% of ${size(g.total)}` : { wait: tr`Waiting for its turn`, download: tr`Fetching`, install: tr`Installing` }[g.stage])
+  const working = (p) => ['wait', 'check', 'download', 'install'].includes(p.progress?.stage)
+  const say = (g) => (g.stage === 'download' && g.total ? tr`Fetching ${Math.round((100 * g.done) / g.total)}% of ${size(g.total)}` : { wait: tr`Waiting for its turn`, check: tr`Looking for a new version`, download: tr`Fetching`, install: tr`Installing` }[g.stage])
   const install = (n) => act('setup.install', { names: [n] })
   async function check() {
     checking = true
@@ -41,6 +41,7 @@
             {:else if p.state === 'missing'}{p.about}
             {:else}{tr`Version ${p.version}${p.origin === 'official' ? tr`, genuine from ${p.from}` : p.origin === 'checking' ? tr`, checking where it comes from` : ''}`}{/if}
           </small></div>
+        {#if p.update && !working(p) && ['ready', 'login'].includes(p.state)}<button class="btn small" onclick={() => install(p.name)}><Icon name="save" size={16} />{tr`Update to ${p.newest}`}</button>{/if}
         {#if working(p)}<i class="spin"></i>
         {:else if p.state === 'missing'}<button class="btn main" onclick={() => install(p.name)}>{tr`Install`}</button>
         {:else if p.state === 'login'}<button class="btn main" onclick={() => act('setup.login', { name: p.name })}><Icon name="key" size={17} />{tr`Sign in`}</button>
@@ -69,7 +70,7 @@
             <label class="f">{tr`Usual AI model`}<select class="field" value={store.setting(`harness.${p.name}.model`) ?? ''} onchange={(e) => set(p.name, 'model', e.target.value)}><option value="">{tr`The maker's own choice`}</option>{#each h.models as m}<option>{m}</option>{/each}{#if store.setting(`harness.${p.name}.model`) && !h.models.includes(store.setting(`harness.${p.name}.model`))}<option>{store.setting(`harness.${p.name}.model`)}</option>{/if}</select></label>
             <label class="switch"><input type="checkbox" checked={store.setting(`harness.${p.name}.on_request`)} onchange={(e) => set(p.name, 'on_request', e.target.checked)} /><span>{tr`Keep this account back`}<br /><small class="hint">{tr`Only for work that names ${x.name} in the plan, never as a stand-in for another account. Good for an account with few turns.`}</small></span></label>
             <label class="f">{tr`People who may use it at the same time`}<input class="field" type="number" min="1" max="32" value={store.setting(`harness.${p.name}.max_parallel`)} onchange={(e) => +e.target.value && set(p.name, 'max_parallel', +e.target.value)} /></label>
-            <div class="row wrap"><button class="btn small" onclick={() => install(p.name)}><Icon name="refresh" size={16} />{tr`Fetch the new version`}</button><button class="btn small quiet" onclick={() => act('setup.login', { name: p.name })}>{tr`Change account`}</button>{#if h.kept === 'rolica'}<Sure cls="btn small quiet" ask={tr`Press again to sign out`} onsure={() => act('cli.forget', { name: p.name })}>{tr`Sign out`}</Sure>{/if}<button class="btn small quiet" onclick={() => set(p.name, 'enabled', false)}>{tr`Do not use for now`}</button></div>
+            <div class="row wrap">{#if p.newest && !p.update}<span class="new"><Icon name="check" size={16} />{tr`This is the newest version`}</span>{:else}<button class="btn small" disabled={working(p)} onclick={() => install(p.name)}><Icon name="refresh" size={16} />{tr`Look for a new version and install it`}</button>{/if}<button class="btn small quiet" onclick={() => act('setup.login', { name: p.name })}>{tr`Change account`}</button>{#if h.kept === 'rolica'}<Sure cls="btn small quiet" ask={tr`Press again to sign out`} onsure={() => act('cli.forget', { name: p.name })}>{tr`Sign out`}</Sure>{/if}<button class="btn small quiet" onclick={() => set(p.name, 'enabled', false)}>{tr`Do not use for now`}</button></div>
           </div>
         </details>
       {/if}
@@ -87,6 +88,7 @@
 </div></div>
 
 <style>
+  .new { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--ok); font-weight: 500; margin-right: 0.4rem; }
   .lead { color: var(--soft); max-width: 46rem; margin: 0.4rem 0 1.5rem; }
   section { padding: 1.1rem 1.3rem; margin-bottom: 0.8rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; }
   section.gone { background: none; }

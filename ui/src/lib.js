@@ -17,7 +17,7 @@ export const plain = (s) => (s ?? '').replace(/[*#`>|]/g, '').replace(/\s+/g, ' 
 
 export const HARNESS = {
   claude: { name: 'Claude', maker: 'Anthropic', get account() { return tr`Claude account` }, color: 'light-dark(#a8431e, #f0936d)', mark: 'C' },
-  codex: { name: 'Codex', maker: 'OpenAI', get account() { return tr`ChatGPT account` }, color: 'light-dark(#1f7a55, #8fd3b0)', mark: 'X' },
+  codex: { name: 'Codex', maker: 'OpenAI', get account() { return tr`ChatGPT account` }, color: 'light-dark(#1c7350, #8fd3b0)', mark: 'X' },
   copilot: { name: 'GitHub Copilot', maker: 'GitHub', get account() { return tr`GitHub account` }, color: 'light-dark(#7446c9, #bfa5f5)', mark: 'P' },
   opencode: { name: 'OpenCode', maker: 'OpenCode', get account() { return tr`can be tried without an account` }, color: 'light-dark(#5e625c, #d5cfc4)', mark: 'O' },
   agy: { name: 'Antigravity', maker: 'Google', get account() { return tr`Google account` }, color: 'light-dark(#2563c0, #86b7f7)', mark: 'A' },
@@ -170,3 +170,6 @@ export function parseDiff(text) {
   }
   return files
 }
+
+/** Keys as they are written on this computer's keyboard. */
+export const keys = (s) => (/Mac/.test(navigator.platform) ? s.replaceAll('Ctrl', '⌘').replaceAll('Alt', '⌥') : s)

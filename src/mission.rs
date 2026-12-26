@@ -142,11 +142,8 @@ impl Engine {
             checks: vec![],
             setup: vec![],
             links: vec![],
-            leader: LeaderMode::Builtin,
-            leader_seen: None,
-            leader_session: None,
-            leader_note: String::new(),
             archived: false,
+            pinned: false,
         };
         if kind != Kind::Git {
             let lock = self.repo_lock(&p.id);
@@ -209,7 +206,7 @@ impl Engine {
         let mut keys: HashSet<&str> = existing.iter().map(|t| t.key.as_str()).collect();
         let mut kinds = vec![];
         for s in specs {
-            ensure!(crate::roles::valid_name(&s.key), "task key \"{}\": use a-z, 0-9 and dashes, 2 to 40 characters", s.key);
+            ensure!(crate::roles::valid_name(&s.key), "task key \"{}\": use a-z, 0-9 and dashes, at most 40 characters", s.key);
             ensure!(keys.insert(&s.key), "task key \"{}\" is used twice", s.key);
             ensure!(!s.title.trim().is_empty(), "task {} needs a title", s.key);
             ensure!(s.brief.trim().len() >= 40, "the brief of {} is too short to work from on its own", s.key);
@@ -387,7 +384,15 @@ impl Engine {
         })
     }
 
-    pub async fn propose_plan(&self, p: &Project, mission: Option<&str>, title: &str, goal: &str, specs: Vec<TaskSpec>) -> Result<Mission> {
+    pub async fn propose_plan(
+        &self,
+        p: &Project,
+        chat: &str,
+        mission: Option<&str>,
+        title: &str,
+        goal: &str,
+        specs: Vec<TaskSpec>,
+    ) -> Result<Mission> {
         ensure!(!title.trim().is_empty() && goal.trim().len() >= 20, "give the mission a title and a goal that states what the user asked for");
         let kinds = self.validate(p, &specs, &[]).await?;
         let grants = Self::asks(p, &kinds);
@@ -398,10 +403,11 @@ impl Engine {
         }
         // Approving and scheduling wait until the new plan is complete.
         let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(self.db.get::<Chat>(chat)?.archived.is_none(), "the user has put this conversation away");
         let m = match mission {
             Some(id) => {
                 let m = self.db.get::<Mission>(id)?;
-                ensure!(m.project == p.id, "that mission belongs to another project");
+                ensure!(m.chat == chat, "that mission belongs to another conversation");
                 ensure!(
                     m.status == MissionStatus::AwaitingApproval,
                     "that plan was already decided; use add_tasks for a running mission or propose a new one"
@@ -419,9 +425,18 @@ impl Engine {
                 })?
             }
             None => {
+                // The leader says in few words what it is about, which is a better title than how it was asked for.
+                if !self.db.list::<Mission>(&p.id, "")?.iter().any(|m| m.chat == chat) {
+                    self.db.update::<Chat>(chat, |c| {
+                        if !c.named {
+                            c.title = title.trim().into();
+                        }
+                    })?;
+                }
                 let m = Mission {
                     id,
                     project: p.id.clone(),
+                    chat: chat.into(),
                     title: title.trim().into(),
                     goal: goal.trim().into(),
                     status: MissionStatus::AwaitingApproval,
@@ -451,13 +466,13 @@ impl Engine {
         for (s, k) in specs.into_iter().zip(kinds) {
             self.db.put(&self.make_task(&m, s, k))?;
         }
-        self.say(&p.id, &m.id, "leader", "plan", &m.title, json!({"mission":m.id,"version":m.plan_version}))?;
+        self.say(chat, &m.id, "leader", "plan", &m.title, json!({"mission":m.id,"version":m.plan_version}))?;
         self.tell_hooks("mission.proposed", &m);
         Ok(m)
     }
 
     fn tell_hooks(&self, event: &'static str, m: &Mission) {
-        self.announce(event, &m.project, json!({"id":m.id,"title":m.title,"goal":m.goal,"summary":m.summary}));
+        self.announce(event, &m.project, json!({"id":m.id,"chat":m.chat,"title":m.title,"goal":m.goal,"summary":m.summary}));
     }
 
     pub async fn approve_plan(&self, id: &str, version: u32) -> Result<()> {
@@ -487,7 +502,7 @@ impl Engine {
             }
         })?;
         ensure!(!stale, tr!("the leader has just changed the plan; please look at the new version"));
-        self.say(&m.project, id, "system", "notice", &tr!("You approved \"{0}\". The team starts.", m.title), Value::Null)?;
+        self.say(&m.chat, id, "system", "notice", &tr!("You approved \"{0}\". The team starts.", m.title), Value::Null)?;
         self.tell_hooks("mission.approved", &m);
         self.poke();
         Ok(())
@@ -505,10 +520,10 @@ impl Engine {
                 m.status = MissionStatus::Rejected;
                 m.finished = Some(now());
             })?;
-            return self.say(&m.project, id, "system", "notice", &tr!("You turned down the plan \"{0}\".", m.title), Value::Null);
+            return self.say(&m.chat, id, "system", "notice", &tr!("You turned down the plan \"{0}\".", m.title), Value::Null);
         }
-        self.say(&m.project, id, "user", "text", reason, Value::Null)?;
-        self.tell_leader(&m.project, id, format!("The user wants changes to the plan \"{}\" (mission_id {id}) before approving it:\n{reason}\nRevise it with propose_plan and the same mission_id.", m.title))
+        self.say(&m.chat, id, "user", "text", reason, Value::Null)?;
+        self.tell_leader(&m.chat, id, format!("The user wants changes to the plan \"{}\" (mission_id {id}) before approving it:\n{reason}\nRevise it with propose_plan and the same mission_id.", m.title))
     }
 
     /// Choose who does a task: another role, CLI or model. Also possible while the plan waits.
@@ -632,10 +647,10 @@ impl Engine {
     pub fn retry_task(&self, t: &Task, guidance: &str) -> Result<()> {
         let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
         let m = self.db.get::<Mission>(&t.mission)?;
-        ensure!(m.status.is_open() && m.approved_version > 0 && m.status != MissionStatus::Merging, "that mission is not active");
-        ensure!(m.wrap_ready.is_some() || m.status != MissionStatus::WrappingUp, "the final checks are running; wait for their result");
-        ensure!(!matches!(t.status, TaskStatus::Running | TaskStatus::Integrating), "the task is running; use message_task");
-        ensure!(!self.live.lock().unwrap().values().any(|l| l.task == t.id), "its last run is still ending; try again in a few seconds");
+        ensure!(m.status.is_open() && m.approved_version > 0 && m.status != MissionStatus::Merging, tr!("that mission is not active"));
+        ensure!(m.wrap_ready.is_some() || m.status != MissionStatus::WrappingUp, tr!("the final checks are running; wait for their result"));
+        ensure!(!matches!(t.status, TaskStatus::Running | TaskStatus::Integrating), tr!("the task is running; use message_task"));
+        ensure!(!self.live.lock().unwrap().values().any(|l| l.task == t.id), tr!("its last run is still ending; try again in a few seconds"));
         self.db.update::<Task>(&t.id, |t| {
             t.status = TaskStatus::Pending;
             t.attempts = 0;
@@ -689,14 +704,20 @@ impl Engine {
     }
 
     pub fn message_task(&self, t: &Task, text: &str) -> Result<&'static str> {
-        if t.status == TaskStatus::Running {
+        {
+            // It may be starting at this moment, with the brief as it was.
+            let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
+            if self.db.get::<Task>(&t.id)?.status == TaskStatus::Pending {
+                self.db.update::<Task>(&t.id, |t| t.brief.push_str(&format!("\n\n**Update from the leader:** {text}")))?;
+                return Ok("Added to the brief.");
+            }
+        }
+        if self.db.get::<Task>(&t.id)?.status == TaskStatus::Running {
             let m = self.db.get::<Mission>(&t.mission)?;
             self.tell(&m, crate::team::LEADER, &t.key, text, false, "")?;
             return Ok("The agent will read this with the result of its next step, or when its current turn ends.");
         }
-        ensure!(t.status == TaskStatus::Pending, "the task is not waiting or running; use retry_task");
-        self.db.update::<Task>(&t.id, |t| t.brief.push_str(&format!("\n\n**Update from the leader:** {text}")))?;
-        Ok("Added to the brief.")
+        bail!("the task is not waiting or running; use retry_task")
     }
 
     // ---- finishing ----------------------------------------------------------
@@ -774,10 +795,10 @@ impl Engine {
         }))
     }
 
-    pub(crate) fn tick_wrap_up(self: &Arc<Self>, p: &Project, m: &Mission) -> Result<()> {
+    pub(crate) fn tick_wrap_up(self: &Arc<Self>, m: &Mission) -> Result<()> {
         let Some(ready) = m.wrap_ready else {
             if self.wrapping.lock().unwrap().insert(m.id.clone()) {
-                let (me, p, m) = (self.clone(), p.clone(), m.clone());
+                let (me, m) = (self.clone(), m.clone());
                 tokio::spawn(async move {
                     if let Err(e) = me.wrap_up(&m).await {
                         tracing::error!("wrap up {}: {e:#}", m.id);
@@ -802,7 +823,7 @@ impl Engine {
                             }
                         });
                         if current {
-                            let _ = me.tell_leader(&p.id, &m.id, format!("Finishing mission \"{}\" (mission_id {}) ran into a problem, so the combined result is untested: {e:#}\nUse retry_task or add_tasks to go on; the final checks run again afterwards.", m.title, m.id));
+                            let _ = me.tell_leader(&m.chat, &m.id, format!("Finishing mission \"{}\" (mission_id {}) ran into a problem, so the combined result is untested: {e:#}\nUse retry_task or add_tasks to go on; the final checks run again afterwards.", m.title, m.id));
                         }
                     }
                     me.wrapping.lock().unwrap().remove(&m.id);
@@ -813,9 +834,9 @@ impl Engine {
         };
         // The leader normally submits. Finished work must not wait on a leader that forgot or cannot run.
         let waited = now().duration_since(ready).as_mins();
-        let heard = !self.db.list::<Inbox>(&p.id, "")?.iter().any(|i| i.mission == m.id || i.mission.is_empty());
-        let busy = self.live.lock().unwrap().values().any(|l| l.project == p.id && l.task.is_empty());
-        let builtin = p.leader == LeaderMode::Builtin;
+        let heard = !self.inbox_of(&m.chat)?.iter().any(|i| i.mission == m.id || i.mission.is_empty());
+        let busy = self.live.lock().unwrap().values().any(|l| l.chat == m.chat && l.task.is_empty());
+        let builtin = self.db.get::<Chat>(&m.chat)?.leader == LeaderMode::Builtin;
         if m.checks.iter().all(|c| c.ok)
             && ((builtin && heard && !busy && waited >= 1) || waited >= 15)
             && self.wrapping.lock().unwrap().insert(m.id.clone())
@@ -964,7 +985,7 @@ impl Engine {
             return Ok(());
         }
         let about = format!("All tasks of \"{}\" (mission_id {}) are done", m.title, m.id);
-        let tell = |text: String| self.tell_leader(&m.project, &m.id, text);
+        let tell = |text: String| self.tell_leader(&m.chat, &m.id, text);
         if let Some(c) = &bad
             && m.was_broken(c)
         {
@@ -1032,7 +1053,7 @@ impl Engine {
         })?;
         ensure!(current, "the mission changed in the meantime; look at mission_status");
         if first {
-            self.say(&m.project, id, "leader", "review", summary.trim(), json!({"mission":id}))?;
+            self.say(&m.chat, id, "leader", "review", summary.trim(), json!({"mission":id}))?;
             self.tell_hooks("mission.review", &self.db.get::<Mission>(id)?);
         }
         Ok(())
@@ -1053,6 +1074,11 @@ impl Engine {
         }
         let s = s.trim().to_string();
         ensure!(!s.is_empty(), tr!("please write what should change"));
+        // Pressed twice: the leader has it already.
+        let last = self.db.newest::<Message>(&m.project, 200)?.into_iter().rfind(|x| x.chat == m.chat && x.from == "user");
+        if m.changes_requested && last.is_some_and(|x| x.text == s && x.data["review"] == json!(id)) {
+            return Ok(());
+        }
         let mut late = false;
         self.db.update::<Mission>(id, |m| {
             late = m.status != MissionStatus::InReview; // the merge button was pressed too
@@ -1063,8 +1089,8 @@ impl Engine {
             }
         })?;
         ensure!(!late, tr!("this mission can no longer be changed here"));
-        self.say(&m.project, id, "user", "text", &s, json!({"review":id}))?;
-        self.tell_leader(&m.project, id, format!("The user reviewed \"{}\" (mission_id {id}) and asks for changes:\n{s}\nUse retry_task or add_tasks on this mission. If a point needs an answer rather than work, answer it.", m.title))
+        self.say(&m.chat, id, "user", "text", &s, json!({"review":id}))?;
+        self.tell_leader(&m.chat, id, format!("The user reviewed \"{}\" (mission_id {id}) and asks for changes:\n{s}\nUse retry_task or add_tasks on this mission. If a point needs an answer rather than work, answer it.", m.title))
     }
 
     /// Nobody else touches these projects until the guards are dropped. Always in the same order, so that two never wait for each other.
@@ -1110,13 +1136,17 @@ impl Engine {
         }
         // From here on every way out sets another state.
         let mut ok = false;
-        self.db.update::<Mission>(id, |m| {
-            ok = m.status == MissionStatus::InReview && m.review == version;
-            if ok {
-                m.status = MissionStatus::Merging;
-                m.note.clear();
-            }
-        })?;
+        {
+            // The leader may be adding tasks at this moment.
+            let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
+            self.db.update::<Mission>(id, |m| {
+                ok = m.status == MissionStatus::InReview && m.review == version;
+                if ok {
+                    m.status = MissionStatus::Merging;
+                    m.note.clear();
+                }
+            })?;
+        }
         ensure!(ok, tr!("the mission has changed since you opened it; please look again"));
         if !moved.is_empty() {
             let what: Vec<String> = moved
@@ -1182,7 +1212,7 @@ impl Engine {
             true => tr!("Took \"{0}\". No file has changed.", m.title),
             false => tr!("The result of \"{0}\" is now in {1}.", m.title, where_to.join(", ")),
         };
-        self.say(&m.project, id, "system", "notice", &text, Value::Null)?;
+        self.say(&m.chat, id, "system", "notice", &text, Value::Null)?;
         self.drop_questions(&m)?;
         if let Err(e) = self.drop_worktrees(&m, &[]).await {
             tracing::warn!("clean up {id}: {e:#}");
@@ -1218,9 +1248,9 @@ impl Engine {
         self.db.update::<Mission>(id, |m| m.undone = Some(now()))?;
         self.tell_hooks("mission.undone", &m);
         let names: Vec<&str> = back.iter().map(|(p, _)| p.name.as_str()).collect();
-        self.say(&m.project, id, "system", "notice", &tr!("Undid \"{0}\" in {1}.", m.title, names.join(", ")), Value::Null)?;
+        self.say(&m.chat, id, "system", "notice", &tr!("Undid \"{0}\" in {1}.", m.title, names.join(", ")), Value::Null)?;
         self.tell_leader(
-            &m.project,
+            &m.chat,
             "",
             format!(
                 "For your information: the user took the result of \"{}\" (mission_id {id}) back out. Do nothing about it unless they ask.",
@@ -1231,7 +1261,7 @@ impl Engine {
 
     /// `values` are the keys and settings that something to install needs.
     /// Ask the user for a change to shared assets. It takes the place of an open proposal for the same thing.
-    pub fn propose(&self, project: &str, kind: &str, title: String, body: String, reason: String) -> Result<()> {
+    pub fn propose(&self, chat: &str, kind: &str, title: String, body: String, reason: String) -> Result<()> {
         let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
         let about = |title: &str, body: &str| match kind {
             "update_role" => crate::roles::Role::parse(body).map(|r| r.name).unwrap_or_default(),
@@ -1242,8 +1272,9 @@ impl Engine {
         for o in self.db.list::<Proposal>("", "")?.iter().filter(|o| o.status == "open" && o.kind == kind && about(&o.title, &o.body) == this) {
             self.db.update::<Proposal>(&o.id, |o| o.status = "replaced".into())?;
         }
-        let (project, kind, status) = (project.into(), kind.into(), "open".into());
-        self.db.put(&Proposal { id: new_id("prp"), project, kind, title, body, reason, status, at: now() })
+        let (project, chat) = self.db.find::<Chat>(chat)?.map_or_else(Default::default, |c| (c.project, c.id));
+        let (kind, status) = (kind.into(), "open".into());
+        self.db.put(&Proposal { id: new_id("prp"), project, chat, kind, title, body, reason, status, at: now() })
     }
 
     pub fn decide_proposal(&self, id: &str, accept: bool, values: &crate::store::Values) -> Result<()> {
@@ -1283,11 +1314,7 @@ impl Engine {
         self.db.update::<Proposal>(id, |p| p.status = if accept { "accepted" } else { "declined" }.into())?;
         if p.kind == "install" || p.kind == "update_role" {
             let what = if p.kind == "install" { "install" } else { "change the role" };
-            self.tell_leader(
-                &p.project,
-                "",
-                format!("The user {} your proposal to {what} {}.", if accept { "accepted" } else { "declined" }, p.title),
-            )?;
+            self.tell_leader(&p.chat, "", format!("The user {} your proposal to {what} {}.", if accept { "accepted" } else { "declined" }, p.title))?;
         }
         self.db.publish(json!({"type":"roles"}));
         Ok(())
@@ -1354,7 +1381,7 @@ impl Engine {
         }
         let branches: Vec<&str> = m.parts.iter().filter(|p| kept.contains(&p.project)).map(|p| p.branch.as_str()).collect();
         let tail = if kept.is_empty() { String::new() } else { tr!(" What was done is still on the branch {0}.", branches.join(", ")) };
-        self.say(&m.project, id, "system", "notice", &tr!("Cancelled \"{0}\".{1}", m.title, tail), Value::Null)
+        self.say(&m.chat, id, "system", "notice", &tr!("Cancelled \"{0}\".{1}", m.title, tail), Value::Null)
     }
 
     /// Questions about a mission that is over need no answer any more.
@@ -1373,22 +1400,13 @@ impl Engine {
         let q = self.db.get::<Question>(id)?;
         ensure!(q.answer.is_none(), tr!("this question has been answered already"));
         self.db.update::<Question>(id, |q| q.answer = Some(text.trim().into()))?;
-        self.tell_leader(&q.project, &q.mission, format!("The user answered your question \"{}\":\n{}", q.question, text.trim()))
+        self.tell_leader(&q.chat, &q.mission, format!("The user answered your question \"{}\":\n{}", q.question, text.trim()))
     }
 
     /// Agents run where the system holds them back, or where the user said that they may anyway.
     pub fn may_run(&self) -> Result<()> {
         ensure!(self.strength.writes || self.cfg.allow_unsandboxed, crate::sandbox::REFUSED);
         Ok(())
-    }
-
-    pub fn user_says(&self, project: &str, text: &str) -> Result<()> {
-        ensure!(!text.trim().is_empty(), tr!("the message is empty"));
-        self.may_run()?;
-        self.project(project)?;
-        self.say(project, "", "user", "text", text.trim(), Value::Null)?;
-        self.leader_retry.lock().unwrap().remove(project);
-        self.tell_leader(project, "", format!("Message from the user:\n{}", text.trim()))
     }
 
     /// Everything about a mission a leader needs, in one text.

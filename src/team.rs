@@ -62,7 +62,7 @@ impl Engine {
         self.db.put(&n)?;
         if to == LEADER {
             self.tell_leader(
-                &m.project,
+                &m.chat,
                 &m.id,
                 format!("The agent of task `{from}` (mission_id {}) writes to you:\n{}\nUse message_task if it needs an answer.", m.id, n.text),
             )?;

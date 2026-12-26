@@ -87,6 +87,7 @@
   }
   async function write(e) {
     e.preventDefault()
+    if (kit.items.some((i) => i.what === 'skill' && i.name === skill.name)) return store.toast(tr`There is already one called “${skill.name}”. Please choose another name.`)
     if (await act('skill.save', skill)) {
       writing = false
       skill = { name: '', about: '', body: '' }
@@ -165,7 +166,7 @@
 
 <style>
   .find { display: flex; align-items: center; gap: 0.8rem; margin: 1.5rem 0 0.5rem; background: var(--panel); border: 1.5px solid var(--line2); border-radius: 1.1rem; padding: 0.4rem 0.45rem 0.4rem 1.1rem; color: var(--dim); }
-  .find:focus-within { border-color: var(--you); }
+  .find:focus-within { border-color: var(--run); }
   .find input { flex: 1; min-width: 0; border: 0; outline: none; background: none; font-size: 1.05rem; color: var(--text); min-height: 2.6rem; }
   .h { margin-top: 2rem; }
   .page .h h2 { margin: 0; }
@@ -175,7 +176,7 @@
   .it:hover { border-color: var(--line2); }
   .ic { width: 2.6rem; height: 2.6rem; border-radius: 0.8rem; background: var(--raise); color: var(--soft); display: grid; place-items: center; flex: none; }
   b { font-weight: 600; display: block; }
-  small { display: block; color: var(--dim); font-size: 0.87rem; line-height: 1.45; }
+  small { display: block; color: var(--dim); font-size: var(--tiny); line-height: 1.45; }
   .two { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--soft); }
   .you { color: var(--you-text); font-weight: 600; }
   .list { margin-top: 0.7rem; padding: 0.3rem 1.1rem; transition: opacity 0.2s; }
@@ -186,9 +187,9 @@
   .bad { display: flex; gap: 0.6rem; color: var(--bad); margin-top: 0.7rem; }
   .pad { padding: 1rem 0; }
   .offer { padding: 0.9rem 1.1rem; display: grid; gap: 0.6rem; overflow-wrap: anywhere; }
-  .offer input[type='checkbox'] { width: 1.2rem; height: 1.2rem; accent-color: var(--you); }
+  .offer input[type='checkbox'] { width: 1.2rem; height: 1.2rem; accent-color: var(--run); }
   .offer label.row { cursor: pointer; }
-  details code { display: block; font-size: 0.82rem; color: var(--soft); margin-top: 0.3rem; }
+  details code { display: block; font-size: var(--tiny); color: var(--soft); margin-top: 0.3rem; }
   summary { cursor: pointer; font-size: 0.92rem; color: var(--soft); }
   .hint :global(svg) { display: inline-block; vertical-align: -0.15rem; }
 </style>

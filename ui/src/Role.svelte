@@ -119,12 +119,12 @@
   .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.6rem; }
   .three label { padding: 0.8rem 0.9rem; cursor: pointer; display: grid; gap: 0.15rem; align-content: start; }
   .three input { position: absolute; opacity: 0; }
-  .three .on { border-color: var(--you); background: var(--you-soft); }
-  .three label:focus-within { outline: 3px solid color-mix(in srgb, var(--you) 60%, transparent); }
+  .three .on { border-color: var(--run); background: var(--run-soft); }
+  .three label:focus-within { outline: 3px solid color-mix(in srgb, var(--run) 60%, transparent); }
   b { font-weight: 600; }
-  small { color: var(--dim); font-size: 0.87rem; line-height: 1.4; }
+  small { color: var(--dim); font-size: var(--tiny); line-height: 1.4; }
   .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
-  .chips .on { background: var(--you-soft); border-color: var(--you); }
+  .chips .on { background: var(--run-soft); border-color: var(--run); }
   summary { cursor: pointer; font-weight: 600; }
   .more { padding-top: 0.9rem; }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }

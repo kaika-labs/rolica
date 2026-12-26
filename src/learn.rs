@@ -76,7 +76,7 @@ impl Engine {
             return Ok(());
         }
         self.tell_leader(
-            &m.project,
+            &m.chat,
             "",
             format!(
                 "The mission \"{}\" is over. Look back at it once, for the sake of the next one. What went wrong on the way:\n{s}\n\

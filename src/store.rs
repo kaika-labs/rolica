@@ -160,6 +160,9 @@ pub struct Found {
     pub offers: Vec<Offer>,
     /// For a source that is itself a list of others.
     pub list: Vec<Entry>,
+    /// The version, or what stands for one where there is none.
+    #[serde(skip)]
+    mark: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -714,21 +717,71 @@ fn parse(src: &str, home: &Path) -> Result<Source> {
 }
 
 /// Fetch a repository as plain files. Its hooks, filters and submodules stay asleep.
+fn git(args: &[&str]) -> Result<String> {
+    let mut c = Command::new("git");
+    c.args(["-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false", "-c", "protocol.ext.allow=never", "-c", "core.fsmonitor=false"]);
+    c.args(["-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false", "-c", "core.longpaths=true"]);
+    c.args(args).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").env("GIT_LFS_SKIP_SMUDGE", "1").stdin(std::process::Stdio::null());
+    os::detach(&mut c);
+    let o = c.output().context(tr!("Git is needed to fetch this repository"))?;
+    let said = String::from_utf8_lossy(&o.stderr);
+    let offline =
+        ["Could not resolve host", "Failed to connect", "Couldn't connect", "Could not connect", "Connection timed out", "Network is unreachable"];
+    ensure!(o.status.success() || !offline.iter().any(|w| said.contains(w)), "{}", crate::plain::OFFLINE);
+    ensure!(o.status.success(), "{}", said.trim());
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+fn is_commit(at: &str) -> bool {
+    at.len() >= 40 && at.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// What a repository has now, without fetching it. None if it does not say.
+fn head(url: &str, at: &str) -> Option<String> {
+    if is_commit(at) {
+        return Some(at.to_lowercase());
+    }
+    if at.starts_with('-') || url.starts_with('-') {
+        return None;
+    }
+    // A branch comes before a tag of the same name, as with `clone`. The second line of a tag names its commit.
+    let names =
+        if at.is_empty() { vec!["HEAD".into()] } else { vec![format!("refs/heads/{at}"), format!("refs/tags/{at}^{{}}"), format!("refs/tags/{at}")] };
+    let mut args = vec!["ls-remote", "--", url];
+    args.extend(names.iter().map(String::as_str));
+    let said = git(&args).ok()?;
+    names.iter().find_map(|n| said.lines().find_map(|l| l.split_once('\t').filter(|(_, r)| r == n).map(|(h, _)| h.to_string())))
+}
+
+/// Tells whether two copies hold the same, for sources that have no versions.
+fn mark(tree: &Path, offers: &[Offer]) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    fn below(d: &Path, root: &Path, out: &mut Vec<String>) -> Result<()> {
+        // What is only a configuration has no files at all.
+        if d == root && !d.exists() {
+            return Ok(());
+        }
+        for e in std::fs::read_dir(d)? {
+            let e = e?;
+            let (p, t) = (e.path(), e.file_type()?);
+            if t.is_dir() && e.file_name() != ".git" {
+                below(&p, root, out)?;
+            } else if t.is_file() {
+                out.push(format!("{} {}", p.strip_prefix(root)?.display(), fetch::sums(&p)?.sha256));
+            }
+        }
+        Ok(())
+    }
+    let mut all = vec![];
+    below(tree, tree, &mut all)?;
+    all.extend(offers.iter().filter_map(|o| o.def.as_ref().map(|d| format!("{} {}", o.name, json!(d)))));
+    all.sort();
+    Ok(hex::encode(Sha256::digest(all.join("\n")))[..12].into())
+}
+
 fn clone(url: &str, at: &str, to: &Path) -> Result<String> {
-    let git = |args: &[&str]| -> Result<String> {
-        let mut c = Command::new("git");
-        c.args(["-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false", "-c", "protocol.ext.allow=never", "-c", "core.fsmonitor=false"]);
-        c.args(["-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false", "-c", "core.longpaths=true"]);
-        c.args(args).env("GIT_TERMINAL_PROMPT", "0").env("GIT_LFS_SKIP_SMUDGE", "1").stdin(std::process::Stdio::null());
-        os::detach(&mut c);
-        let o = c.output().context(tr!("Git is needed to fetch this repository"))?;
-        ensure!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr).trim());
-        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-    };
     let dir = to.to_string_lossy();
     ensure!(!at.starts_with('-') && !url.starts_with('-'), tr!("not a valid source"));
-    let commit = at.len() >= 40 && at.bytes().all(|b| b.is_ascii_hexdigit());
-    if commit {
+    if is_commit(at) {
         git(&["init", "-q", &dir])?;
         git(&["-C", &dir, "fetch", "-q", "--depth", "1", "--no-tags", url, at])?;
         git(&["-C", &dir, "checkout", "-q", "--detach", "FETCH_HEAD"])?;
@@ -986,8 +1039,9 @@ impl Store {
                 std::fs::write(dir.join("source"), source.trim())?;
                 let keep: Vec<Kept> =
                     offers.iter().map(|o| (o.what, o.name.clone(), o.needs.clone(), o.path.clone(), o.def.clone(), o.secrets.clone())).collect();
-                os::write_private(&dir.join("offers.json"), &serde_json::to_vec(&(&version, keep))?)?;
-                Ok(Found { id, source: source.trim().into(), version, offers, list })
+                let mark = if version.is_empty() { mark(&dir.join("files"), &offers)? } else { version.clone() };
+                os::write_private(&dir.join("offers.json"), &serde_json::to_vec(&(&mark, keep))?)?;
+                Ok(Found { id, source: source.trim().into(), version, offers, list, mark })
             }
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -1242,31 +1296,78 @@ impl Store {
         ensure!((50..60_000).contains(&body.trim().len()), tr!("the text of the skill is too short or too long"));
         let d = self.paths.skills().join(name);
         let f = d.join("SKILL.md");
+        let text = format!("---\nname: {name}\ndescription: {}\n---\n\n{}\n", about.trim().replace(['\n', '\r'], " "), body.trim());
         if let Ok(old) = std::fs::read_to_string(&f) {
+            if old == text {
+                return Ok(());
+            }
             let h = self.paths.skills().join(".history");
             std::fs::create_dir_all(&h)?;
             std::fs::write(h.join(format!("{name}-{}.md", now().as_second())), old)?;
         }
         std::fs::create_dir_all(&d)?;
-        std::fs::write(&f, format!("---\nname: {name}\ndescription: {}\n---\n\n{}\n", about.trim().replace(['\n', '\r'], " "), body.trim()))?;
+        std::fs::write(&f, text)?;
         self.record(What::Skill, name, Some(Origin { source: OWN.into(), version: String::new(), at: Some(now()), by: by.into() }))
     }
 
-    /// Fetch again from where it came. Tells whether anything changed.
-    pub fn update(&self, what: What, name: &str) -> Result<bool> {
-        let o = self
-            .records()
-            .get(&what.to_string())
-            .and_then(|m| m.get(name))
-            .cloned()
-            .with_context(|| tr!("it is not known where {0} came from", name))?;
-        let f = self.look(&o.source)?;
-        if !f.version.is_empty() && f.version == o.version {
-            let _ = std::fs::remove_dir_all(self.stage().join(&f.id));
-            return Ok(false);
+    /// Bring things up to date from where they came. Tells for each whether anything changed.
+    /// What comes from one place is fetched once, and not at all if the place says that nothing is new.
+    pub fn update(&self, all: &[(What, String)]) -> Vec<(What, String, Result<bool>)> {
+        let known = self.records();
+        let mut out = vec![];
+        // Apart by who added them, so that this stays as it was.
+        let mut places: BTreeMap<(String, String), Vec<_>> = BTreeMap::new();
+        for (w, n) in all {
+            match known.get(&w.to_string()).and_then(|m| m.get(n)) {
+                Some(o) if o.at.is_some() && o.source != OWN => {
+                    places.entry((o.source.clone(), o.by.clone())).or_default().push((*w, n.clone(), o.clone()))
+                }
+                _ => out.push((*w, n.clone(), Err(anyhow::anyhow!(tr!("it is not known where {0} came from", n))))),
+            }
         }
-        self.take(&f.id, &[format!("{what}:{name}")], &Values::new(), &o.by, false)?;
-        Ok(true)
+        for ((source, by), mut old) in places {
+            if let Ok(Source::Git { url, at, .. }) = parse(&source, &self.paths.home)
+                && let Some(now) = head(&url, &at)
+            {
+                old.retain(|(w, n, o)| {
+                    let same = !o.version.is_empty() && now.starts_with(&o.version);
+                    if same {
+                        out.push((*w, n.clone(), Ok(false)));
+                    }
+                    !same
+                });
+            }
+            if old.is_empty() {
+                continue;
+            }
+            let f = match self.look(&source) {
+                Ok(f) => f,
+                Err(e) => {
+                    let why = plain::error(&e);
+                    out.extend(old.into_iter().map(|(w, n, _)| (w, n, Err(anyhow::anyhow!(why.clone())))));
+                    continue;
+                }
+            };
+            let mut new = vec![];
+            for (w, n, o) in old {
+                if f.mark == o.version {
+                    out.push((w, n, Ok(false)));
+                } else if !f.offers.iter().any(|o| o.what == w && o.name == n) {
+                    let gone = tr!("{0} is no longer where it came from; what you have stays as it is", n);
+                    out.push((w, n, Err(anyhow::anyhow!(gone))));
+                } else {
+                    new.push((w, n));
+                }
+            }
+            if new.is_empty() {
+                let _ = std::fs::remove_dir_all(self.stage().join(&f.id));
+                continue;
+            }
+            let names: Vec<String> = new.iter().map(|(w, n)| format!("{w}:{n}")).collect();
+            let why = self.take(&f.id, &names, &Values::new(), &by, false).err().map(|e| plain::error(&e));
+            out.extend(new.into_iter().map(|(w, n)| (w, n, why.clone().map_or(Ok(true), |e| Err(anyhow::anyhow!(e))))));
+        }
+        out
     }
 
     // ---- finding
@@ -1679,6 +1780,47 @@ mod tests {
         let f = s.look(t.path().join("src2/alone").to_str().unwrap()).unwrap();
         assert!(lang::local(&s.take(&f.id, &[], &Values::new(), "user", false).unwrap_err().to_string()).contains("nguồn khác"));
         s.take(&f.id, &[], &Values::new(), "user", true).unwrap();
+    }
+
+    /// Asking twice for what is new brings it once.
+    #[test]
+    fn updates_come_once() {
+        let (t, s) = store();
+        let src = t.path().join("src");
+        let write = |p: &str, text: &str| {
+            std::fs::create_dir_all(src.join(p).parent().unwrap()).unwrap();
+            std::fs::write(src.join(p), text).unwrap();
+        };
+        write("one/SKILL.md", "---\nname: one\ndescription: First\n---\nx");
+        write("two/SKILL.md", "---\nname: two\ndescription: Second\n---\nx");
+        let run = |args: &[&str]| git(&[&["-C", src.to_str().unwrap(), "-c", "user.name=a", "-c", "user.email=a@b"], args].concat()).unwrap();
+        run(&["init", "-q"]);
+        let commit = || (run(&["add", "-A"]), run(&["commit", "-qm", "x"]));
+        commit();
+        let all = [(What::Skill, "one".to_string()), (What::Skill, "two".to_string())];
+        let news = || {
+            let mut v: Vec<_> = s.update(&all).into_iter().map(|(_, n, r)| (n, r.map_err(|e| e.to_string()))).collect();
+            v.sort();
+            v
+        };
+        let both = |new: bool| vec![("one".to_string(), Ok(new)), ("two".to_string(), Ok(new))];
+        let text = || std::fs::read_to_string(s.paths.skills().join("one/SKILL.md")).unwrap();
+        // From a folder, which has no versions, and from a repository, which has.
+        for source in [src.to_string_lossy().into_owned(), format!("file://{}", src.display())] {
+            s.take(&s.look(&source).unwrap().id, &[], &Values::new(), "user", true).unwrap();
+            assert_eq!(news(), both(false), "{source}");
+            write("one/SKILL.md", &format!("---\nname: one\ndescription: First\n---\n{source}"));
+            commit();
+            assert_eq!(news(), both(true));
+            assert!(text().ends_with(&source));
+            assert_eq!(news(), both(false));
+        }
+        std::fs::remove_dir_all(src.join("two")).unwrap();
+        write("one/SKILL.md", "---\nname: one\ndescription: First\n---\nlast");
+        commit();
+        let v = news();
+        assert!(v[0].1 == Ok(true) && v[1].1.is_err() && s.paths.skills().join("two").exists());
+        assert_eq!(std::fs::read_dir(s.stage()).unwrap().count(), 0, "nothing is left behind");
     }
 
     #[test]
