@@ -9,7 +9,9 @@ use crate::{
     engine::Engine,
     harness::clip,
     hooks::{EVENTS, Hook},
+    mission::Who,
     model::*,
+    models::{Level, Pick},
     oauth, os,
     roles::Role,
     sandbox,
@@ -64,6 +66,8 @@ const PROJECT_ALL: Arg = may("project", Text, tr!("Name, id or folder of the pro
 const CHAT: Arg = must("chat", tr!("Conversation: its id or title, or `last`"));
 const IN_CHAT: Arg = may("chat", Text, tr!("Conversation: its id or title; the last one if left out"));
 const MISSION: Arg = must("id", tr!("Id of the mission, or `last` for the newest one"));
+const EFFORT: &str = tr!("How hard to think: none, minimal, low, medium, high, xhigh, max or ultra; not every model has all of them");
+const ULTRACODE: &str = tr!("Claude Code splits the work among many helpers of its own; uses far more of the quota");
 const ROLE: Arg = must("name", tr!("Name of the role"));
 
 pub const ACTIONS: &[Action] = &[
@@ -168,11 +172,20 @@ pub const ACTIONS: &[Action] = &[
     act("mission.cancel", tr!("Cancel the mission"), &[MISSION]),
     act(
         "mission.assign",
-        tr!("Choose who does a task: role, CLI, model"),
-        &[MISSION, must("task", tr!("Key of the task")), may("role", Text, tr!("Role")), may("cli", Text, "CLI"), may("model", Text, "Model")],
+        tr!("Choose who does a task: role, difficulty, CLI, model, thinking level"),
+        &[
+            MISSION,
+            must("task", tr!("Key of the task")),
+            may("role", Text, tr!("Role")),
+            may("difficulty", Text, tr!("How difficult it is: easy, normal, hard or hardest")),
+            may("cli", Text, "CLI"),
+            may("model", Text, "Model"),
+            may("effort", Text, EFFORT),
+            may("ultracode", Flag, ULTRACODE),
+        ],
     ),
     act("task.diff", tr!("Changes made by a task"), &[must("id", tr!("Id of the task"))]),
-    act("task.retry", tr!("Do a task again with new guidance"), &[must("id", tr!("Id of the task")), may("text", Text, tr!("Guidance"))]),
+    act("task.retry", tr!("Do a task again with new guidance"), &[must("id", tr!("Id of the task")), may("text", Text, tr!("Guidance")), may("difficulty", Text, tr!("How difficult it is: easy, normal, hard or hardest"))]),
     act("run.log", tr!("The record of one agent run"), &[must("id", tr!("Id of the run")), may("before", Number, tr!("Before this line"))]),
     act("run.stop", tr!("Stop an agent; its task is handed out again"), &[must("id", tr!("Id of the run"))]),
     act("role.list", tr!("The roles and how well each one does"), &[]),
@@ -189,7 +202,9 @@ pub const ACTIONS: &[Action] = &[
             may("body", Text, tr!("Instructions with ## Mission, ## Method, ## Quality bar, ## Limits; or a whole role file")),
             may("harnesses", List, tr!("CLIs in order of preference")),
             may("models", Pairs, tr!("Model for each CLI: claude=opus")),
-            may("effort", Text, tr!("low, medium or high")),
+            may("effort", Text, EFFORT),
+            may("efforts", Pairs, tr!("Thinking level for each CLI: claude=high")),
+            may("difficulty", Text, tr!("How difficult its work usually is: easy, normal, hard or hardest")),
             may("skills", List, "Skill"),
             may("mcps", List, "MCP server"),
             may("plugins", List, "Plugin"),
@@ -272,6 +287,14 @@ pub const ACTIONS: &[Action] = &[
     act("hook.remove", tr!("Delete a hook"), &[must("name", tr!("Name"))]),
     act("hook.test", tr!("Try a hook with sample data"), &[must("name", tr!("Name"))]),
     act("cli.list", tr!("The CLIs, their remaining quota and models"), &[]),
+    act(
+        "cli.models",
+        tr!("The models of a CLI, and which of them the team uses for easy, normal, hard and hardest work"),
+        &[
+            must("name", tr!("Name of the CLI")),
+            may("picks", List, tr!("The new list, for example \"hard opus high\": difficulty, model, thinking level; an empty one goes back to the suggestion")),
+        ],
+    ),
     act("cli.check", tr!("Check the CLIs and quotas again now"), &[]),
     act("cli.retry", tr!("Use a CLI again that is set aside"), &[must("name", tr!("Name of the CLI"))]),
     act("cli.forget", tr!("Take the login of a CLI away from Rolica"), &[must("name", tr!("Name of the CLI"))]),
@@ -376,7 +399,8 @@ impl Engine {
 
 fn work(e: &Engine, m: &Mission) -> Result<Value> {
     let (tasks, runs) = (e.db.list::<Task>(&m.project, &m.id)?, e.db.list::<Run>(&m.project, &m.id)?);
-    Ok(json!({"mission":m,"task":tasks,"run":runs,"note":e.notes(&m.id, &m.project)}))
+    let who = e.who(m, &tasks);
+    Ok(json!({"mission":m,"task":tasks,"run":runs,"note":e.notes(&m.id, &m.project),"who":who}))
 }
 
 /// Work that takes long or waits for others, off the threads that serve everybody.
@@ -585,7 +609,15 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             ok()
         }
         "mission.assign" => {
-            Ok(json!(e.assign(&e.find_mission(a.text("id")?)?.id, a.text("task")?, a.opt("role"), args["cli"].as_str(), args["model"].as_str())?))
+            let who = Who {
+                role: a.opt("role"),
+                cli: args["cli"].as_str(),
+                model: args["model"].as_str(),
+                effort: args["effort"].as_str(),
+                difficulty: a.opt("difficulty").map(Level::parse).transpose()?,
+                ultracode: a.flag("ultracode"),
+            };
+            Ok(json!(e.assign(&e.find_mission(a.text("id")?)?.id, a.text("task")?, who)?))
         }
         "task.diff" => {
             let t = e.db.get::<Task>(a.text("id")?)?;
@@ -594,7 +626,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         "task.retry" => {
             let said = e.in_english(a.opt("text").unwrap_or("")).await;
             let said = if said.is_empty() { said } else { format!("(from the user) {said}") };
-            e.retry_task(&e.db.get::<Task>(a.text("id")?)?, &said)?;
+            e.retry_task(&e.db.get::<Task>(a.text("id")?)?, &said, a.opt("difficulty").map(Level::parse).transpose()?)?;
             ok()
         }
         "run.log" => Ok(json!({"entries":e.db.logs(a.text("id")?, a.number("before").unwrap_or(i64::MAX), 300)?})),
@@ -640,6 +672,16 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                     a.pairs("models").into_iter().filter(|(_, v)| !v.is_empty()).collect()
                 },
                 effort: text("effort", &had.effort),
+                efforts: if args["efforts"].is_null() {
+                    had.efforts.clone()
+                } else {
+                    a.pairs("efforts").into_iter().filter(|(_, v)| !v.is_empty()).collect()
+                },
+                difficulty: match args["difficulty"].as_str().map(str::trim) {
+                    Some("") => None,
+                    Some(d) => Some(Level::parse(d)?),
+                    None => had.difficulty,
+                },
                 skills: list("skills", &had.skills),
                 mcps: list("mcps", &had.mcps),
                 plugins: list("plugins", &had.plugins),
@@ -818,6 +860,26 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             let used = e.used_tokens()?;
             Ok(json!(e.db.list::<HarnessState>("", "")?.into_iter().map(|h| json!({"cli":h,"tokens":used.get(&h.name)})).collect::<Vec<_>>()))
         }
+        "cli.models" => {
+            let name = a.text("name")?;
+            let cfg = e.cfg.harness.get(name).with_context(|| tr!("there is no CLI called {0}", name))?;
+            if let Some(lines) = a.list("picks") {
+                let picks: Vec<Pick> = lines.iter().map(|l| Pick::parse(l)).collect::<Result<_>>()?;
+                // What was on the list already may stay, whatever became of it since.
+                for p in picks.iter().filter(|p| !cfg.picks.iter().any(|h| h.model == p.model)) {
+                    e.can_be_chosen(name, &p.model, &p.effort, p.ultracode)?;
+                }
+                for p in picks.iter().filter(|p| p.ultracode) {
+                    e.can_be_chosen(name, &p.model, &p.effort, true)?;
+                }
+                change_settings(e, &format!("harness.{name}.picks"), &if picks.is_empty() { Value::Null } else { json!(picks) })?;
+                e.renew_picks(name)?;
+                e.poke();
+            }
+            let st = e.cli(name);
+            let picks: Vec<String> = e.picks(&st).iter().map(Pick::line).collect();
+            Ok(json!({"cli":st,"picks":picks}))
+        }
         "cli.check" => {
             tokio::join!(e.probe_all(), e.look_for_news(true));
             e.poke();
@@ -859,28 +921,20 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         "settings.show" => settings(e),
         "settings.set" => {
             let key = a.text("key")?;
-            let file = e.paths.config.join("config.toml");
             // From the terminal everything arrives as text.
             let value = match &args["value"] {
                 Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!(s)),
                 v => v.clone(),
             };
-            let text = std::fs::read_to_string(&file)?;
-            let new = config::change(&text, key, &value).or_else(|er| match &args["value"] {
-                Value::String(s) if !value.is_string() => config::change(&text, key, &json!(s)),
+            let restart = change_settings(e, key, &value).or_else(|er| match &args["value"] {
+                Value::String(s) if !value.is_string() => change_settings(e, key, &json!(s)),
                 _ => Err(er),
             })?;
-            let mut cfg = config::Config::parse(&new)?;
-            crate::lang::set(&cfg.language);
-            let restart = cfg.port != e.cfg.port;
-            cfg.port = e.cfg.port;
-            config::write_private(&file, new.as_bytes())?;
-            e.cfg.replace(cfg);
-            if key.starts_with("harness.") {
-                e.probe_all().await;
+            if let Some((name, what)) = key.strip_prefix("harness.").and_then(|k| k.split_once('.')) {
+                // Which models are used is no question to the CLIs.
+                if ["model", "picks"].contains(&what) { e.renew_picks(name)? } else { e.probe_all().await }
             }
             e.poke();
-            e.db.publish(json!({"type":"settings"}));
             Ok(json!({"ok":true,"restart":restart}))
         }
         "settings.fonts" => {
@@ -909,6 +963,20 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         }
         _ => bail!(tr!("there is no action {0}", name)),
     }
+}
+
+/// Write one setting down and use it. Says whether Rolica has to start again for it.
+fn change_settings(e: &Arc<Engine>, key: &str, value: &Value) -> Result<bool> {
+    let file = e.paths.config.join("config.toml");
+    let new = config::change(&std::fs::read_to_string(&file)?, key, value)?;
+    let mut cfg = config::Config::parse(&new)?;
+    crate::lang::set(&cfg.language);
+    let restart = cfg.port != e.cfg.port;
+    cfg.port = e.cfg.port;
+    config::write_private(&file, new.as_bytes())?;
+    e.cfg.replace(cfg);
+    e.db.publish(json!({"type":"settings"}));
+    Ok(restart)
 }
 
 /// Folders to choose from; hidden ones only confuse.
@@ -952,6 +1020,7 @@ const KNOWN: &[(&str, &str)] = &[
     ("leader_harnesses", tr!("AI for the leader, in order of preference")),
     ("enabled", tr!("In use")),
     ("model", tr!("Usual model")),
+    ("picks", tr!("Models for easy, normal, hard and hardest work, a line each: hard opus high")),
     ("max_parallel", tr!("Agents at the same time on this CLI")),
     ("on_request", tr!("Keep back: only for tasks that name this CLI")),
     ("max_access", tr!("Most it may do: read, verify or write")),

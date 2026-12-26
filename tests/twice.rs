@@ -42,6 +42,9 @@ fn everything_can_be_pressed_twice() {
     same("mission.pause", json!({"id":m}));
     same("mission.resume", json!({"id":m}));
     same("mission.assign", json!({"id":m,"task":"one","role":"dev"}));
+    same("mission.assign", json!({"id":m,"task":"one","difficulty":"hard"}));
+    same("mission.assign", json!({"id":m,"task":"one","cli":"fake1","model":"deep","effort":"high"}));
+    same("mission.assign", json!({"id":m,"task":"one","cli":""}));
     once("mission.approve", json!({"id":m,"version":1}));
     let ready = |s: &Value| mine(s, &c)["status"] == "in_review" && mine(s, &c)["changes_requested"] == false;
     let s = w.wait("the result", ready);
@@ -133,6 +136,9 @@ fn everything_can_be_pressed_twice() {
 
     let _ = two("cli.list", json!({})).1.unwrap();
     let _ = two("cli.check", json!({})).1.unwrap();
+    same("cli.models", json!({"name":"fake1"}));
+    same("cli.models", json!({"name":"fake1","picks":["hard deep high"]}));
+    same("cli.models", json!({"name":"fake1","picks":[]}));
     same("cli.retry", json!({"name":"claude"}));
     same("cli.forget", json!({"name":"claude"}));
     same("setup.install", json!({"names":["git"]}));

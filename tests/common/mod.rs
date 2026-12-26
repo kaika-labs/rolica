@@ -38,7 +38,7 @@ pub fn pass() -> Value {
     report(json!({"verdict":"pass"}))
 }
 pub fn task(key: &str, role: &str, deps: &[&str], files: &[&str]) -> Value {
-    json!({"key":key,"title":format!("Task {key}"),"role":role,"brief":format!("KEY={key} Do the thing this test describes, nothing else."),"depends_on":deps,"files":files})
+    json!({"key":key,"title":format!("Task {key}"),"role":role,"brief":format!("KEY={key} Do the thing this test describes, nothing else."),"depends_on":deps,"files":files,"difficulty":"normal"})
 }
 /// A leader that turns the first user message into this plan and submits when told to.
 pub fn leader(tasks: Value) -> Vec<Value> {
@@ -243,6 +243,22 @@ impl World {
         }
     }
     /// Go on with the conversation that is under way; the first words begin one.
+    /// Use a tool of the leader from outside, which takes the lead.
+    pub fn lead(&self, name: &str, args: Value) -> Result<String, String> {
+        let token = read(self.path().join("rolica/data/leader.token"));
+        let call = |name: &str, args: Value| -> Value {
+            let r = Self::agent()
+                .post(format!("{}/mcp", self.url))
+                .header("authorization", format!("Bearer {token}"))
+                .header("x-rolica-cwd", self.repo().to_str().unwrap())
+                .send_json(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}));
+            r.unwrap().body_mut().read_json::<Value>().unwrap()["result"].clone()
+        };
+        call("take_lead", json!({}));
+        let v = call(name, args);
+        let text = v["content"][0]["text"].as_str().unwrap_or("").to_string();
+        if v["isError"] == true { Err(text) } else { Ok(text) }
+    }
     pub fn say(&self, text: &str) {
         self.act("chat.send", json!({"project":self.project,"chat":"last","text":text})).unwrap();
     }

@@ -44,7 +44,7 @@ async function world(name, config, files = {}) {
 // The team works in English, and says next to it what the user reads.
 const report = (r) => ({ mcp: ['submit_report', { status: 'done', ...r }] })
 const both = (key, en, vi) => ({ [key]: en, [`${key}_local`]: vi })
-const task = (key, title, about, role, depends_on, files) => ({ key, ...both('title', ...title), about_local: about, role, depends_on, files, brief: 'Do exactly what the user wants, in a warm tone.' })
+const task = (key, title, about, role, depends_on, files) => ({ key, ...both('title', ...title), about_local: about, role, depends_on, files, difficulty: key === 'write' ? 'normal' : 'easy', brief: 'Do exactly what the user wants, in a warm tone.' })
 const LETTER = '# Thư mời họp phụ huynh\n\nKính gửi quý phụ huynh,\n\nTrân trọng kính mời quý phụ huynh tới dự buổi họp vào **8 giờ sáng Chủ nhật**.\n'
 const TEAM = [
   { match: 'Translate each string into', steps: [{ words: { 'The letter of half a page is written, with the day, the time and the room.': 'Đã viết lá thư mời nửa trang, có ngày giờ và phòng họp.' } }] },

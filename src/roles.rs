@@ -1,6 +1,7 @@
 //! Role library: Markdown files with a TOML header, reusable across projects.
 use crate::{
     config::{Access, Paths, write_private},
+    models::{EFFORTS, Level},
     store::{Store, What},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -30,6 +31,12 @@ pub struct Role {
     /// Model per CLI.
     #[serde(default)]
     pub models: BTreeMap<String, String>,
+    /// How hard to think per CLI, where that differs from `effort`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub efforts: BTreeMap<String, String>,
+    /// How difficult its work usually is, which chooses the model where nothing else does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<Level>,
     #[serde(default)]
     pub skills: Vec<String>,
     #[serde(default)]
@@ -43,7 +50,7 @@ pub struct Role {
     /// Tools it may never use.
     #[serde(default)]
     pub deny: Vec<String>,
-    /// How hard the model should think: low | medium | high; empty leaves it to the CLI.
+    /// How hard the model should think, see `models::EFFORTS`; empty leaves it to the difficulty.
     #[serde(default)]
     pub effort: String,
     /// Paths this role may change; empty means the whole project.
@@ -104,7 +111,9 @@ impl Role {
         for r in self.tools.iter().chain(&self.deny) {
             crate::hooks::valid_rule(r)?;
         }
-        ensure!(["", "low", "medium", "high"].contains(&self.effort.as_str()), tr!("effort is low, medium or high"));
+        for e in self.efforts.values().chain([&self.effort]).filter(|e| !e.is_empty()) {
+            ensure!(EFFORTS.contains(&e.as_str()), tr!("how hard to think is one of {0}", EFFORTS.join(", ")));
+        }
         Ok(())
     }
 

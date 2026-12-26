@@ -2,8 +2,7 @@
 name = "architect"
 title = "Architect"
 description = "Designs changes that span several parts: how they connect, data, order of migration, the price of each option. Use when several people must agree first. Not for small fixes."
-[models]
-claude = "opus"
+difficulty = "hard"
 +++
 
 ## Mission

@@ -135,6 +135,7 @@ fn the_record_is_true() {
         json!({"match":"Update the project context","steps":[report(json!({}))]}),
     ]);
     let w = World::new(vec![rules], "");
+    w.act("cli.models", json!({"name":"fake1","picks":["normal house","normal gone","normal other"]})).unwrap();
     w.begin();
     w.review();
     let s = w.get("/api/state");
@@ -152,6 +153,126 @@ fn the_record_is_true() {
         .map(|r| w.act("run.log", json!({"id":r["id"]})).unwrap().to_string())
         .collect::<String>();
     assert!(lead.contains("Worked on by: fake1, model house (not fake1 gone"), "{lead}");
+}
+
+/// The leader rates the work and the user's list says what that means on each CLI. Moving to another CLI keeps the
+/// difficulty and nothing of the first one's models. What a model lacks is told, never left out in silence.
+#[test]
+fn difficulty_chooses_the_model() {
+    let rated = |key: &str, role: &str, deps: &[&str], d: &str| {
+        let mut t = task(key, role, deps, &[]);
+        t["difficulty"] = json!(d);
+        t
+    };
+    let plan = json!([rated("one", "dev", &[], "easy"), rated("two", "dev", &["one"], "hard"), rated("check", "verifier", &["one", "two"], "normal")]);
+    let write = |k: &str| json!({"match":format!("KEY={k} "),"steps":[{"write":[format!("{k}.txt"), k]}, report(json!({}))]});
+    let mut first = leader(plan);
+    first.extend([write("one"), json!({"match":"KEY=two ","steps":[{"error":"You've hit your session limit, resets in 2h"}]})]);
+    let mut second = leader(json!([]));
+    second.extend([write("two"), json!({"match":"KEY=check","steps":[pass()]})]);
+    let w = World::new(vec![first, second], "");
+    w.act("cli.models", json!({"name":"fake1","picks":["easy other low","hard deep xhigh"]})).unwrap();
+    w.act("cli.models", json!({"name":"fake2","picks":["easy house","normal other medium","hard deep max"]})).unwrap();
+    w.say("plan it");
+    let s = w.wait("a plan", |s| s["mission"][0]["status"] == "awaiting_approval");
+    let id = s["mission"][0]["id"].clone();
+    let who = w.act("mission.show", json!({"id":id})).unwrap()["who"].clone();
+    let of = |k: &str| {
+        let x = &who[World::task(&s, k)["id"].as_str().unwrap()];
+        format!("{} {} {} {}", x["cli"], x["model"], x["effort"], x["difficulty"]).replace('"', "")
+    };
+    assert_eq!((of("one"), of("two")), ("fake1 other low easy".into(), "fake1 deep high hard".into()));
+    w.act("mission.approve", json!({"id":id})).unwrap();
+    w.review();
+    let s = w.get("/api/state");
+    let ran = |k: &str, n: usize| {
+        let r = &World::runs(&s, k)[n];
+        format!("{} {} {} {}", r["harness"], r["used_model"], r["effort"], r["used_effort"]).replace('"', "")
+    };
+    assert_eq!((ran("one", 0), ran("two", 0)), ("fake1 other low low".into(), "fake1 deep high high".into()));
+    assert_eq!((ran("two", 1), ran("check", 0)), ("fake2 deep max max".into(), "fake2 other medium medium".into()));
+    assert_eq!(World::task(&s, "two")["difficulty"], "hard");
+    let first = &World::runs(&s, "two")[0];
+    assert_eq!(first["wanted_effort"], "xhigh");
+    let log = w.act("run.log", json!({"id":first["id"]})).unwrap().to_string();
+    let told = |t: &str| s["message"].as_array().unwrap().iter().filter(|m| m["text"].as_str().unwrap().contains(t)).count();
+    assert!(log.contains("deep không có mức suy nghĩ"), "{log}");
+    assert_eq!(told("deep không có mức suy nghĩ"), 1, "once is enough");
+}
+
+/// The leader keeps to the user's list and has to rate every task. The user may choose anything, before and after.
+#[test]
+fn only_what_the_user_allows() {
+    let w = World::new(vec![leader(json!([task("one", "dev", &[], &[]), task("check", "verifier", &["one"], &[])]))], "");
+    w.act("cli.models", json!({"name":"fake1","picks":["easy other low","hard deep high"]})).unwrap();
+    w.say("plan it");
+    let s = w.wait("a plan", |s| s["mission"][0]["status"] == "awaiting_approval");
+    let id = s["mission"][0]["id"].clone();
+    let refused = |change: &dyn Fn(&mut Value)| {
+        let mut t = task("one", "dev", &[], &[]);
+        t["unchecked"] = json!(true);
+        change(&mut t);
+        w.lead("propose_plan", json!({"title":"T","goal":"A goal that is long enough","tasks":[t]})).unwrap_err()
+    };
+    let e = refused(&|t| t["difficulty"] = Value::Null);
+    assert!(e.contains("difficulty"), "{e}");
+    let e = refused(&|t| (t["cli"], t["model"]) = (json!("fake1"), json!("house")));
+    assert!(e.contains("house") && e.contains("easy: `other`, effort low; hard: `deep`, effort high"), "{e}");
+    let e = refused(&|t| (t["cli"], t["model"], t["effort"]) = (json!("fake1"), json!("deep"), json!("max")));
+    assert!(e.contains("effort max"), "{e}");
+    let e = refused(&|t| t["model"] = json!("deep"));
+    assert!(e.contains("name the CLI"), "{e}");
+
+    let assign = |more: Value| {
+        let mut a = json!({"id":id,"task":"one"});
+        a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        w.act("mission.assign", a)
+    };
+    let who = || {
+        let v = w.act("mission.show", json!({"id":id})).unwrap();
+        let one = v["task"].as_array().unwrap().iter().find(|t| t["key"] == "one").unwrap()["id"].as_str().unwrap().to_string();
+        let x = &v["who"][one];
+        format!("{} {} {} {}", x["cli"], x["model"], x["effort"], x["difficulty"]).replace('"', "")
+    };
+    // Between two lines the stronger one counts.
+    assert_eq!(who(), "fake1 deep high normal");
+    for _ in 0..2 {
+        assign(json!({"difficulty":"easy"})).unwrap();
+        assert_eq!(who(), "fake1 other low easy");
+    }
+    assign(json!({"cli":"fake1","model":"house"})).unwrap();
+    assert_eq!(who(), "fake1 house  easy");
+    assign(json!({"cli":"fake1","model":"deep","effort":"max"})).unwrap();
+    assert_eq!(who(), "fake1 deep max easy");
+    assign(json!({"cli":""})).unwrap();
+    assert_eq!(who(), "fake1 other low easy");
+    assert!(assign(json!({"cli":"fake1","model":"deep","effort":"loud"})).unwrap_err().contains("một trong"));
+    assert!(assign(json!({"cli":"fake1","model":"deep","ultracode":true})).unwrap_err().contains("ultracode"));
+    // An empty list goes back to the suggestion, and the second time is like the first.
+    for _ in 0..2 {
+        let v = w.act("cli.models", json!({"name":"fake1","picks":[]})).unwrap();
+        assert_eq!((v["cli"]["own_picks"].clone(), v["picks"][0].clone()), (json!(false), json!("normal -")));
+    }
+}
+
+/// What the user chose is gone: they are told, the work goes on with something close, and their setting stays.
+#[test]
+fn a_model_that_is_gone() {
+    let mut rules = leader(json!([task("one", "dev", &[], &[]), task("check", "verifier", &["one"], &[])]));
+    rules.extend([json!({"match":"KEY=one","steps":[{"write":["one.txt","1"]}, report(json!({}))]}), json!({"match":"KEY=check","steps":[pass()]})]);
+    let w = World::new(vec![rules], "");
+    // Nobody knows yet which models there are, so nothing can be said against this one.
+    w.act("cli.models", json!({"name":"fake1","picks":["normal vanished high","hard deep high"]})).unwrap();
+    w.begin();
+    w.review();
+    let s = w.get("/api/state");
+    let r = World::runs(&s, "one")[0].clone();
+    assert_eq!((r["model"].clone(), r["used_model"].clone()), (json!("deep"), json!("deep")));
+    let told = s["message"].as_array().unwrap().iter().filter(|m| m["text"].as_str().unwrap().contains("không còn vanished")).count();
+    assert_eq!(told, 1, "{}", s["message"]);
+    let h = &s["harness"][0];
+    assert_eq!((h["picks"][0]["model"].clone(), h["picks"][0]["standing"].clone(), h["picks"][0]["instead"].clone()), (json!("vanished"), json!("gone"), json!("deep")));
+    assert!(std::fs::read_to_string(w.path().join("rolica/config/config.toml")).unwrap().contains("normal vanished high"));
 }
 
 /// The user may want no check; the plan then says so, and more of the like needs a new plan.
@@ -641,6 +762,15 @@ fn everything_from_the_terminal() {
     data(&["rules", "set", "Always answer in Vietnamese."]);
     assert!(data(&["rules", "show"]).to_string().contains("Vietnamese"));
 
+    // Models by difficulty.
+    let lines = ["--picks", "easy other low", "--picks", "hard deep high"];
+    assert_eq!(data(&[&["cli", "models", "fake1"][..], &lines].concat())["picks"], json!(["easy other low", "hard deep high"]));
+    let (_, shown, _) = cli(&["cli", "models", "fake1"]);
+    assert!(shown.contains("Khó") && shown.contains("deep, cao") && shown.contains("--picks \"hard deep high\""), "{shown}");
+    let (ok, _, e) = cli(&["cli", "models", "fake1", "--picks", "hard deep loud"]);
+    assert!(!ok && e.contains("xhigh"), "{e}");
+    assert_eq!(data(&["cli", "models", "fake1"])["picks"].as_array().unwrap().len(), 2, "a mistake changes nothing");
+
     // The leader asks for a server; the user decides.
     data(&["chat", "send", "get tools"]);
     let s = w.wait("a request to install", |s| !s["proposal"].as_array().unwrap().is_empty());
@@ -656,7 +786,9 @@ fn everything_from_the_terminal() {
     data(&["chat", "send", "plan"]);
     w.wait("a plan", |s| s["mission"][0]["status"] == "awaiting_approval");
     let (ok, shown, _) = cli(&["mission", "show", "last"]);
-    assert!(ok && shown.contains("Test mission"), "{shown}");
+    assert!(ok && shown.contains("Test mission") && shown.contains("Vừa") && shown.contains("deep, cao"), "{shown}");
+    data(&["mission", "assign", "last", "page", "--difficulty", "easy"]);
+    assert!(cli(&["mission", "show", "last"]).1.contains("Dễ · fake1 · other, thấp"));
     data(&["mission", "approve", "last"]);
     w.review();
     assert!(data(&["mission", "diff", "last"]).to_string().contains("Hello page"));

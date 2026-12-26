@@ -98,13 +98,14 @@ impl Engine {
             false => vec![],
         };
         let harness = match self
-            .pick_harness(p, order, self.cfg.leader_harnesses.first().map(String::as_str), Access::Read, &avoid, &|h| self.role_model(&role, h))
+            .pick_harness(p, order, self.cfg.leader_harnesses.first().map(String::as_str), Access::Read, &avoid, &|h| self.role_choice(&role, h, role.difficulty.unwrap_or_default()).model)
         {
             Ok(h) => h,
             Err(idle) => return note(&tr!("The leader could not start: {0}", idle.why)),
         };
         note("")?;
         let session = c.leader_session.clone().filter(|s| s.harness == harness).map(|s| s.session).unwrap_or_default();
+        let choice = self.role_choice(&role, &harness, role.difficulty.unwrap_or_default());
         let run = Run {
             id: new_id("run"),
             project: p.id.clone(),
@@ -113,8 +114,12 @@ impl Engine {
             task: String::new(),
             role: "leader".into(),
             role_version: role.version,
-            model: self.role_model(&role, &harness),
+            model: choice.model.clone(),
             used_model: String::new(),
+            effort: choice.effort.clone(),
+            wanted_effort: choice.wanted.clone(),
+            used_effort: String::new(),
+            ultracode: false,
             harness: harness.clone(),
             status: RunStatus::Running,
             session,
@@ -129,6 +134,7 @@ impl Engine {
             reported: false,
         };
         self.db.put(&run)?;
+        self.tell_choice(&run, &choice)?;
         let (ctl, rx) = mpsc::unbounded_channel();
         self.live
             .lock()
@@ -313,6 +319,9 @@ impl Engine {
             }
             End::Failed(e) => {
                 self.redeliver(&run.id)?;
+                if self.model_failed(run, e)? {
+                    return Ok(());
+                }
                 // A leader runs nothing that takes long, so silence is the CLI's own trouble.
                 if e.contains(harness::SILENT) {
                     self.mark_harness(&run.harness, "limited", tr!("no answer"), None)?;

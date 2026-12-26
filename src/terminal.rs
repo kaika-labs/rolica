@@ -404,11 +404,59 @@ fn cli_lines(all: &[Value]) {
     table(&rows);
 }
 
-fn mission(m: &Value, tasks: &[Value]) {
+/// "Opus 5.6, high, ultracode": a model and how hard it thinks.
+fn with_what(x: &Value) -> String {
+    let title = [t(x, "title"), t(x, "model")].into_iter().find(|s| !s.is_empty()).unwrap_or(tr!("the maker's own choice"));
+    let effort = crate::choose::effort_title(t(x, "effort"));
+    let ultracode = if x["ultracode"] == json!(true) { "ultracode" } else { "" };
+    [title, &effort, ultracode].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+/// What a CLI offers, and what the user lets the team use of it.
+fn cli_models(v: &Value) {
+    let st: crate::model::HarnessState = serde_json::from_value(v["cli"].clone()).unwrap_or_default();
+    println!("{}\n", tr!("What {0} works with", crate::setup::title(&st.name)));
+    let of = |l: crate::models::Level| st.picks.iter().filter(move |r| r.level == l);
+    let mut rows = vec![];
+    for l in [crate::models::Level::Easy, crate::models::Level::Normal, crate::models::Level::Hard, crate::models::Level::Hardest] {
+        for r in of(l) {
+            let note = match r.standing {
+                crate::models::Standing::Ok => String::new(),
+                crate::models::Standing::Unproven => tr!("not confirmed yet").into(),
+                crate::models::Standing::Gone if r.instead.is_empty() => tr!("not offered any more").into(),
+                crate::models::Standing::Gone => tr!("not offered any more; {0} works in its place", r.instead),
+            };
+            rows.push(vec![l.title().to_string(), with_what(&json!(r)), note]);
+        }
+    }
+    table(&rows);
+    if !st.own_picks {
+        say!("\nThis is a suggestion; you have not chosen anything yet.");
+    }
+    say!("\nWhat it offers:");
+    let rows: Vec<Vec<String>> = st
+        .models
+        .iter()
+        .map(|o| {
+            let levels: Vec<String> = o.efforts.iter().map(|e| if *e == o.effort { tr!("{0} (usual)", e) } else { e.clone() }).collect();
+            let levels = if o.open { tr!("does not tell its thinking levels").into() } else { levels.join(" ") };
+            vec![o.id.clone(), if o.latest { tr!("always the newest, now {0}", o.title()) } else { o.title() }, levels]
+        })
+        .collect();
+    table(&rows);
+    let now: Vec<String> = v["picks"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|p| format!("--picks \"{p}\"")).collect();
+    say!("\nTo change it, name all lines: rolica cli models {0} {1}\nDifficulties: easy, normal, hard, hardest. A - leaves the model to the maker.", st.name, now.join(" "));
+}
+
+fn mission(m: &Value, tasks: &[Value], who: &Value) {
     println!("{}  [{}]  {}", t(m, "title"), word(t(m, "status")), t(m, "id"));
     println!("{}\n", t(m, "goal"));
     for x in tasks {
-        let who = [t(x, "role"), t(x, "cli"), t(x, "model")].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+        let w = &who[t(x, "id")];
+        let cli = [t(w, "cli"), t(x, "cli")].into_iter().find(|c| !c.is_empty()).map(crate::setup::title).unwrap_or_default();
+        let level = crate::models::Level::parse(t(w, "difficulty")).map(|l| l.title().to_string()).unwrap_or_default();
+        let who = [t(x, "role").to_string(), level, cli.to_string(), if w.is_null() { String::new() } else { with_what(w) }];
+        let who = who.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         println!("  {} {}  ({who}, {})", if t(x, "status") == "done" { "✓" } else { "·" }, t(x, "title"), word(t(x, "status")));
         if !t(x, "about").is_empty() {
             println!("      {}", t(x, "about"));
@@ -511,7 +559,8 @@ fn show(name: &str, v: &Value) {
             }
         }
         "chat.edit" | "chat.fork" | "chat.restore" => chats(std::slice::from_ref(v)),
-        "mission.show" => mission(&v["mission"], v["task"].as_array().map_or(&[], Vec::as_slice)),
+        "mission.show" => mission(&v["mission"], v["task"].as_array().map_or(&[], Vec::as_slice), &v["who"]),
+        "cli.models" => cli_models(v),
         "mission.diff" => {
             for p in v["parts"].as_array().into_iter().flatten() {
                 println!("# {}\n{}", t(p, "name"), t(p, "diff"));
@@ -912,7 +961,7 @@ fn talk(paths: &Paths, project: Option<String>, chat: Option<String>) -> Result<
                 strings(&q["options"]).iter().enumerate().for_each(|(i, o)| println!("  {}. {o}", i + 1));
             } else {
                 let w = c.act("mission.show", json!({"id":what}))?;
-                mission(&w["mission"], w["task"].as_array().map_or(&[], Vec::as_slice));
+                mission(&w["mission"], w["task"].as_array().map_or(&[], Vec::as_slice), &w["who"]);
                 println!(
                     "\n{}",
                     if kind == "in_review" {
