@@ -1,5 +1,8 @@
 //! Everything Rolica stores. Records are plain JSON so new fields only need a default.
-use crate::config::Access;
+use crate::{
+    config::Access,
+    models::{Level, Offer, Row},
+};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -287,6 +290,17 @@ pub struct Task {
     pub cli: String,
     #[serde(default)]
     pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    /// Only the user turns this on.
+    #[serde(default)]
+    pub ultracode: bool,
+    /// How difficult the leader or the user thinks it is. Tasks from before it was asked have none.
+    #[serde(default)]
+    pub difficulty: Option<Level>,
+    /// The user chose CLI, model or effort, so nobody else changes that.
+    #[serde(default)]
+    pub chosen: bool,
     pub brief: String,
     /// The brief in one sentence in the user's language; empty when that is English.
     #[serde(default)]
@@ -442,6 +456,17 @@ pub struct Run {
     /// The model the CLI says it really used; empty when it does not tell.
     #[serde(default)]
     pub used_model: String,
+    /// How hard it was told to think.
+    #[serde(default)]
+    pub effort: String,
+    /// What was wanted, when this model does not have that level.
+    #[serde(default)]
+    pub wanted_effort: String,
+    /// What the CLI says it really does.
+    #[serde(default)]
+    pub used_effort: String,
+    #[serde(default)]
+    pub ultracode: bool,
     pub status: RunStatus,
     #[serde(default)]
     pub session: String,
@@ -582,9 +607,33 @@ pub struct HarnessState {
     /// When the windows were read.
     #[serde(default)]
     pub measured: Option<Time>,
-    /// Models it offers, by the name it wants to be given.
+    /// What it offers now.
+    #[serde(default, deserialize_with = "crate::models::offers")]
+    pub models: Vec<Offer>,
+    /// Whether `models` came from the CLI itself.
     #[serde(default)]
-    pub models: Vec<String>,
+    pub listed: bool,
+    /// What it offered once and does not any more.
+    #[serde(default)]
+    pub once: Vec<Offer>,
+    /// It also takes names that are not on its list.
+    #[serde(default)]
+    pub free: bool,
+    /// Such names that worked.
+    #[serde(default)]
+    pub proven: Vec<String>,
+    /// Models that the maker turned down when they were used.
+    #[serde(default)]
+    pub bad: Vec<String>,
+    /// What the user was already told about models of theirs that cannot be used as they are.
+    #[serde(default)]
+    pub told: Vec<String>,
+    /// Which models the team uses for work of which difficulty, for people to read.
+    #[serde(default)]
+    pub picks: Vec<Row>,
+    /// The user made that list; otherwise it suggested itself.
+    #[serde(default)]
+    pub own_picks: bool,
     /// Models on the CLI's own list that a session did not have after all.
     #[serde(default)]
     pub refused: Vec<String>,
@@ -602,6 +651,21 @@ pub struct HarnessState {
     /// Who has its login: rolica (encrypted), file (the CLI itself, unencrypted), system (some other way).
     #[serde(default)]
     pub kept: String,
+    /// Whose account it is and of what kind, for people to read. Empty when the CLI does not tell.
+    #[serde(default)]
+    pub account: String,
+    /// It costs money for each use, so there is no number of turns that could run out.
+    #[serde(default)]
+    pub per_use: bool,
+    /// When its maker last told which models there are.
+    #[serde(default)]
+    pub listed_at: Option<Time>,
+    /// When a model was last turned down. Tomorrow it may work.
+    #[serde(default)]
+    pub bad_at: Option<Time>,
+    /// Parts of it that have no turns left while the others go on.
+    #[serde(default)]
+    pub empty: Vec<Empty>,
     /// Kept back by the user for tasks that name it.
     #[serde(default)]
     pub on_request: bool,
@@ -614,10 +678,21 @@ pub struct QuotaWindow {
     pub resets: Option<Time>,
 }
 
+/// OpenCode works with several accounts at once. When one is used up, the models of the others still work.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Empty {
+    /// free, or a provider as in `opencode-go/`.
+    pub purse: String,
+    pub until: Option<Time>,
+    pub detail: String,
+    /// The model that works when nobody chooses one is paid with this.
+    pub usual: bool,
+}
+
 impl QuotaWindow {
     /// Some windows are about one model only, such as `seven_day_opus`.
     pub fn counts_for(&self, model: &str) -> bool {
-        let one = ["seven_day_", "five_hour_"].iter().find_map(|p| self.name.strip_prefix(p));
+        let one = ["seven_day_", "five_hour_", "month_"].iter().find_map(|p| self.name.strip_prefix(p));
         one.is_none_or(|one| model.to_lowercase().contains(&one.to_lowercase()))
     }
 }

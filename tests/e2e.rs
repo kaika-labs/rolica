@@ -875,10 +875,10 @@ fn cancel_during_checks() {
 #[test]
 fn no_project_and_several() {
     let plan = json!([
-        {"key":"api","title":"Api","role":"dev","brief":"KEY=api Do the thing this test describes, nothing else.","project":"repo"},
-        {"key":"web","title":"Web","role":"dev","brief":"KEY=web Do the thing this test describes, nothing else.","project":"Trang web"},
-        {"key":"notes","title":"Notes","role":"dev","brief":"KEY=notes Do the thing this test describes, nothing else.","reach":[{"path":"~/Downloads","write":true}]},
-        {"key":"check","title":"Check","role":"verifier","brief":"KEY=check Do the thing this test describes, nothing else.","depends_on":["api","web","notes"]},
+        {"key":"api","difficulty":"normal","title":"Api","role":"dev","brief":"KEY=api Do the thing this test describes, nothing else.","project":"repo"},
+        {"key":"web","difficulty":"normal","title":"Web","role":"dev","brief":"KEY=web Do the thing this test describes, nothing else.","project":"Trang web"},
+        {"key":"notes","difficulty":"normal","title":"Notes","role":"dev","brief":"KEY=notes Do the thing this test describes, nothing else.","reach":[{"path":"~/Downloads","write":true}]},
+        {"key":"check","difficulty":"normal","title":"Check","role":"verifier","brief":"KEY=check Do the thing this test describes, nothing else.","depends_on":["api","web","notes"]},
     ]);
     let w = World::new(
         vec![

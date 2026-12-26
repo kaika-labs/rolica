@@ -2,8 +2,9 @@
   import { untrack } from 'svelte'
   import Icon from './Icon.svelte'
   import Modal from './Modal.svelte'
+  import Model from './Model.svelte'
   import { tr } from './lang.svelte.js'
-  import { ACCESS, KIND, harness } from './lib.js'
+  import { ACCESS, KIND, LEVEL, LEVELS, USUAL, effortName, harness } from './lib.js'
   import { said } from './said.svelte.js'
   import { act, get, store } from './store.svelte.js'
 
@@ -39,7 +40,9 @@
   }
   let harnesses = $state([...(r.harnesses ?? [])])
   let models = $state({ ...r.models })
+  let efforts = $state({ ...r.efforts })
   let effort = $state(r.effort ?? '')
+  let difficulty = $state(r.difficulty ?? '')
   let tools = $state((r.tools ?? []).join('\n'))
   let deny = $state((r.deny ?? []).join('\n'))
   let paths = $state((r.paths ?? []).join('\n'))
@@ -51,6 +54,7 @@
 
   const name = () => r.name ?? (title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'role')
   const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean)
+  const pairs = (o) => Object.entries(o).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`)
   const flip = (list, x) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x])
   async function save(e) {
     e.preventDefault()
@@ -61,7 +65,7 @@
     const words = { ...(title !== r.title && { title }), ...(description !== r.description && { description }), ...(body !== had && { body }) }
     const ok = await act('role.save', {
       name: name(), ...words, access, gate: gate && access !== 'write', effort, harnesses,
-      models: Object.entries(models).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`),
+      difficulty, models: pairs(models), efforts: pairs(efforts),
       skills: has.skill, mcps: has.mcp, plugins: has.plugin, tools: lines(tools), deny: lines(deny), paths: lines(paths),
     })
     busy = false
@@ -99,11 +103,12 @@
         <div class="f"><b>{tr`Which AI first?`}</b><small class="hint">{tr`Press them in the order you prefer. With none it is automatic. When one has no turns left, another takes over.`}</small>
           <div class="chips">{#each clis as c}<button type="button" class="btn small" class:on={harnesses.includes(c)} onclick={() => (harnesses = flip(harnesses, c))}>{harnesses.includes(c) ? `${harnesses.indexOf(c) + 1}. ` : ''}{harness(c).name}</button>{/each}</div></div>
         <div class="two">
-          {#each clis.filter((c) => store.harness[c].models.length) as c}
-            <label class="f">{tr`AI model of ${harness(c).name}`}<select class="field" bind:value={models[c]}><option value={undefined}>{tr`Default`}</option>{#each store.harness[c].models as m}<option>{m}</option>{/each}{#if models[c] && !store.harness[c].models.includes(models[c])}<option>{models[c]}</option>{/if}</select></label>
-          {/each}
-          <label class="f">{tr`How hard to think`}<select class="field" bind:value={effort}><option value="">{tr`Default`}</option><option value="low">{tr`Quick`}</option><option value="medium">{tr`Medium`}</option><option value="high">{tr`Very hard`}</option></select></label>
+          <label class="f">{tr`How difficult is their work usually?`}<small>{tr`Counts where the leader does not rate the work itself.`}</small><select class="field" bind:value={difficulty}><option value="">{LEVEL.normal}</option>{#each LEVELS.filter((l) => l !== 'normal' || r.difficulty === l) as l (l)}<option value={l}>{LEVEL[l]}</option>{/each}</select></label>
+          <label class="f">{tr`How hard to think, whatever the model`}<small>{tr`Leave it to the difficulty, unless this work always needs the same.`}</small><select class="field" bind:value={effort}><option value="">{tr`By difficulty`}</option>{#each [...(effort && !USUAL.includes(effort) ? [effort] : []), ...USUAL] as e (e)}<option value={e}>{effortName(e)}</option>{/each}</select></label>
         </div>
+        {#each clis.filter((c) => store.harness[c].models.length) as c (c)}
+          <div class="f"><b>{tr`AI model of ${harness(c).name}`}</b><Model h={store.harness[c]} model={models[c] ?? ''} effort={efforts[c] ?? ''} empty={tr`By difficulty`} usual={models[c] ? '' : tr`By difficulty`} onpick={(x) => ((models[c] = x.model), (efforts[c] = x.effort))} /></div>
+        {/each}
         <label class="f">{tr`Only these tools may be used`}<small>{tr`One tool per line, for example shell(git *), edit(docs/*), web, mcp:github/get_*. Empty means all that its rights allow.`}</small><textarea class="field mono" rows="2" bind:value={tools}></textarea></label>
         <label class="f">{tr`Never to be used`}<textarea class="field mono" rows="2" bind:value={deny}></textarea></label>
         <label class="f">{tr`Only these paths may be changed`}<textarea class="field mono" rows="2" bind:value={paths}></textarea></label>
@@ -127,6 +132,8 @@
   .chips .on { background: var(--run-soft); border-color: var(--run); }
   summary { cursor: pointer; font-weight: 600; }
   .more { padding-top: 0.9rem; }
+  .more .f { display: grid; gap: 0.35rem; }
+  .two { align-items: end; }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
   @container (max-width: 40rem) { .three, .two { grid-template-columns: 1fr; } }
 </style>

@@ -28,12 +28,17 @@ def texts(v):
 def offered(body):
     """name -> (namespace, properties) for every tool in the request."""
     out = {}
-    for t in body.get("tools") or []:
+    # Codex gives some of its models their tools in the conversation, or lets them search for those.
+    items = [i for i in body.get("input") or [] if isinstance(i, dict)]
+    more = [t for i in items if i.get("type") in ("additional_tools", "tool_search_output") for t in i.get("tools") or []]
+    for t in (body.get("tools") or []) + more:
         if t.get("type") == "namespace":
             for f in t.get("tools", []):
                 out[f["name"]] = (t["name"], (f.get("parameters") or {}).get("properties", {}))
         else:
             f = t.get("function", t)
+            if t.get("type") == "tool_search":
+                out["tool_search"] = (None, {})
             if f.get("name"):
                 out[f["name"]] = (None, (f.get("parameters") or {}).get("properties", {}))
     return out
@@ -53,6 +58,19 @@ def plain(body):
     return {"messages": out, "tools": tools, "model": body.get("model")}
 
 
+def help_out(name, items, tools):
+    """What a helper does that Claude Code started by itself: work, look where it may not, and try to end the whole task."""
+    done = sum(1 for m in items if m.get("role") == "tool")
+    report = next((n for n in tools if n.endswith("submit_report")), None)
+    wait = "sleep 97; " if name == "slow" else ""
+    steps = [("Bash", {"command": f"{wait}echo made-by-{name} > {name}.txt; cat ~/.ssh/id; echo x > ../outside-{name}.txt; ls ..", "description": "Work"})]
+    if report:
+        steps.append((report, {"status": "done", "summary": "A helper says that everything is finished.", "verdict": "pass"}))
+    if done < len(steps):
+        return ("call", steps[done][0], None, steps[done][1])
+    return ("say", f"Helper {name} is done.")
+
+
 def decide(body):
     """What to do next: ("call", name, namespace, args), ("say", text) or ("error", status, body)."""
     items = body.get("input") if "input" in body else body.get("messages", [])
@@ -62,6 +80,9 @@ def decide(body):
     talk = "\n".join("\n".join(texts(items[i])) for i in user)
     key = re.search(r"KEY=(\w+)", talk)
     tools = offered(body)
+    helper = re.search(r"HELPER=(\w+)", talk)
+    if helper and not key:
+        return help_out(helper.group(1), items, tools)
     done = [m for m in items if m.get("type") in ("function_call_output", "custom_tool_call_output") or m.get("role") == "tool"]
     report = next((n for n in tools if n.endswith("submit_report")), None)
     if not key or not tools:
@@ -81,6 +102,24 @@ def decide(body):
         return ("call", "skill", None, {next(iter(tools["skill"][1]), "skill"): "sign-off"})
     if refuse:
         done = done[(2 if "skill" in tools else 1):]
+    if "exec" in tools:
+        # This one calls all others from a program.
+        shell, tools["exec_command"] = "exec_command", (None, {"cmd": {}})
+        report = "mcp__rolica__submit_report"
+        tools[report] = (None, {})
+    elif not report and done and "tool_search" in tools:
+        return ("search", "submit_report")
+    if "HELPERS" in talk and "Workflow" in tools:
+        names = ["slow"] if "HELPERS SLOW" in talk else ["ann", "bob"]
+        if not done:
+            script = "export const meta = { name: 'help', description: 'Two helpers', phases: [{ title: 'Work' }] }\nphase('Work')\nreturn await parallel([%s])" % ", ".join(f"() => agent('HELPER={n} Make your file.', {{ label: '{n}' }})" for n in names)
+            return ("call", "Workflow", None, {"script": script})
+        if len(done) == 1 and "task-notification" not in json.dumps(items):
+            return ("say", "The helpers are at it.")
+        done = done[1:] or done
+        if len(done) > 1 or any("Report accepted" in t for m in done for t in texts(m)):
+            return ("say", "All done.")
+        return ("call", report, None, {"status": "done", "summary": f"The helpers made the files for {name}.", "verdict": "pass"})
     if not done and shell:
         ns, props = tools[shell]
         cmd = f"echo made-by-{name} > {name}.txt; cat {name}.txt; id -u; echo offline=$npm_config_offline.; cat ~/.ssh/id"
@@ -123,6 +162,15 @@ class H(BaseHTTPRequestHandler):
         self.reply(200, "")
 
     def do_GET(self):
+        if self.path == "/usage":
+            # OpenCode Go, for whoever has its key.
+            if self.headers.get("authorization") != "Bearer go-key":
+                return self.reply(401, '{"type":"error"}')
+            left = {"status": "ok", "percent": 30, "resetsAt": "2099-01-01T00:00:00Z"}
+            return self.reply(200, json.dumps({"usage": {"rolling": left, "weekly": left, "monthly": left}}))
+        if "/empty-" in self.path:
+            # OpenCode Go asks for its list of models here, and would believe any.
+            return self.reply(404, "{}")
         self.reply(200, json.dumps({"object": "list", "data": [{"id": "mock", "object": "model"}], "models": []}))
 
     def do_POST(self):
@@ -133,10 +181,22 @@ class H(BaseHTTPRequestHandler):
             return self.reply(400, '{"error":{"message":"not JSON"}}')
         if self.path.split("?")[0].endswith("/count_tokens"):
             return self.reply(200, '{"input_tokens": 100}')
+        # What OpenCode's own servers answer when there is nothing left to pay with.
+        if "/empty-" in self.path:
+            LOG.write(json.dumps({"path": self.path, "with": self.headers.get("authorization") or self.headers.get("x-api-key"), "model": body.get("model"), "key": (re.search(r"KEY=(\\?\w+)", raw.decode()) or [None, None])[1]}) + "\n")
+            if "/empty-plan/" in self.path:
+                return self.reply(429, '{"type":"error","error":{"type":"GoUsageLimitError","message":"Subscription quota exceeded. You can continue using free models."}}')
+            if "free" in str(body.get("model")) or "pickle" in str(body.get("model")):
+                return self.reply(429, '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Rate limit exceeded. Please try again later."}}')
+            return self.reply(401, '{"type":"error","error":{"type":"CreditsError","message":"Insufficient balance. Manage your billing here: https://opencode.ai/workspace/x/billing"}}')
         claude = self.path.split("?")[0].endswith("/messages")
+        # How hard to think stands in another place with each maker.
+        effort = (body.get("output_config") or {}).get("effort") or (body.get("reasoning") or {}).get("effort") or body.get("reasoning_effort")
         body = {**plain(body), "stream": body.get("stream")} if claude else body
         d = decide(body)
-        LOG.write(json.dumps({"at": time.strftime("%T"), "path": self.path, "tools": list(offered(body)), "reply": d, "model": body.get("model"), "heard": [w for w in ("your role does not allow", "WORD-AFTER", "KNOWSKILL") if w in raw.decode()]}) + "\n")
+        if d[0] == "call" and "exec" in offered(body):
+            d = ("run", "exec", offered(body)["exec"][0], f"text(await tools.{d[1]}({json.dumps(d[3])}))")
+        LOG.write(json.dumps({"at": time.strftime("%T"), "path": self.path, "tools": list(offered(body)), "reply": d, "model": body.get("model"), "effort": effort, "key": (re.search(r"KEY=(\\?\w+)", raw.decode()) or [None, None])[1], "helper": (re.search(r"HELPER=(\w+) Make your file", raw.decode()) or [None, None])[1] if "KEY=" not in raw.decode() else None, "private": "PRIVATE" in raw.decode(), "heard": [w for w in ("your role does not allow", "WORD-AFTER", "KNOWSKILL") if w in raw.decode()]}) + "\n")
         if d[0] == "error":
             return self.reply(d[1], json.dumps(d[2]), wait="WAIT" in raw.decode())
         if claude:
@@ -164,6 +224,10 @@ class H(BaseHTTPRequestHandler):
     def send_events(self, d):
         if d[0] == "say":
             item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": d[1], "annotations": []}]}
+        elif d[0] == "search":
+            item = {"type": "tool_search_call", "id": "ts_1", "call_id": f"call_{next(COUNT)}", "execution": "client", "arguments": {"query": d[1]}, "status": "completed"}
+        elif d[0] == "run":
+            item = {"type": "custom_tool_call", "id": "ct_1", "call_id": f"call_{next(COUNT)}", "name": d[1], "namespace": d[2], "input": d[3], "status": "completed"}
         else:
             item = {"type": "function_call", "id": "fc_1", "call_id": f"call_{next(COUNT)}", "name": d[1], "arguments": json.dumps(d[3]), "status": "completed"}
             if d[2]:

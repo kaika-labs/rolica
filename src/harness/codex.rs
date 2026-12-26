@@ -172,6 +172,9 @@ pub(super) async fn drive(
             if let Some(m) = m["result"]["model"].as_str().filter(|m| !m.is_empty()) {
                 let _ = ev.send(Event::Model(m.into()));
             }
+            if let Some(e) = m["result"]["reasoningEffort"].as_str() {
+                let _ = ev.send(Event::Effort(e.into()));
+            }
             turn!(spec.prompt);
             continue;
         }

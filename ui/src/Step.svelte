@@ -7,9 +7,10 @@
   import { look } from './look.svelte.js'
   import { slip } from './motion.js'
   import Md from './Md.svelte'
+  import Model from './Model.svelte'
   import Said from './Said.svelte'
   import { tr } from './lang.svelte.js'
-  import { ACCESS, RUN, TASK, clock, count, harness, parseDiff, span } from './lib.js'
+  import { ACCESS, LEVEL, LEVELS, RUN, TASK, clock, count, effortName, harness, parseDiff, span, title, withWhat } from './lib.js'
   import { act, get, store } from './store.svelte.js'
 
   let task = $derived(store.task[store.view.task])
@@ -67,9 +68,18 @@
   let movable = $derived(task && ['pending', 'blocked'].includes(task.status) && mission && !['merged', 'rejected', 'cancelled'].includes(mission.status))
   let fits = $derived(task ? store.roles.filter((r) => r.access === task.access && r.gate === task.gate && !['leader', 'context-keeper'].includes(r.name)) : [])
   let clis = $derived(task ? Object.values(store.harness).filter((h) => h.installed && !(h.max_access === 'read' && task.access !== 'read') && !(h.max_access === 'verify' && task.access === 'write')) : [])
-  let models = $derived(task?.cli ? (store.harness[task.cli]?.models ?? []) : [])
+  /** What it comes to as things stand; the leader or the user may have chosen, or the difficulty did. */
+  let who = $derived(task && store.who[task.id])
+  $effect(() => {
+    if (movable) store.askWho(mission.id)
+  })
+  let cli = $derived(task?.cli || who?.cli || '')
+  /** Counts what was refused, so that the fields go back to what is true. */
+  let refused = $state(0)
   let help = $state('')
-  const assign = (x) => act('mission.assign', { id: mission.id, task: task.key, ...x })
+  async function assign(x) {
+    if (!(await act('mission.assign', { id: mission.id, task: task.key, ...x }))) refused++
+  }
   async function retry() {
     if (await act('task.retry', { id: task.id, text: help })) help = ''
   }
@@ -99,11 +109,17 @@
       </form>
     {/if}
     {#if movable}
-      <div class="who">
+      {#key refused}<div class="who">
         <label>{tr`Who does it`}<select class="field" value={task.role} onchange={(e) => assign({ role: e.target.value })}>{#each fits as r (r.name)}<option value={r.name}>{r.title}</option>{/each}{#if !fits.some((r) => r.name === task.role)}<option value={task.role}>{task.role}</option>{/if}</select></label>
-        <label>{tr`Uses the AI`}<select class="field" value={task.cli} onchange={(e) => assign({ cli: e.target.value, model: '' })}><option value="">{tr`Automatic`}</option>{#each clis as h (h.name)}<option value={h.name}>{harness(h.name).name}</option>{/each}</select></label>
-        {#if models.length}<label>{tr`AI model`}<select class="field" value={task.model} onchange={(e) => assign({ model: e.target.value })}><option value="">{tr`Automatic`}</option>{#each models as m}<option>{m}</option>{/each}</select></label>{/if}
-      </div>
+        <label>{tr`How difficult it is`}<select class="field" value={who?.difficulty ?? task.difficulty ?? 'normal'} onchange={(e) => assign({ difficulty: e.target.value })}>{#each LEVELS as l (l)}<option value={l}>{LEVEL[l]}</option>{/each}</select></label>
+        <label>{tr`Uses the AI`}<select class="field" value={task.cli} onchange={(e) => assign({ cli: e.target.value })}><option value="">{who?.cli ? tr`${harness(who.cli).name} (automatic)` : tr`Automatic`}</option>{#each clis as h (h.name)}<option value={h.name}>{harness(h.name).name}</option>{/each}</select></label>
+        {#if store.harness[cli]}
+          {@const own = task.model || task.effort || task.ultracode}
+          <div class="all"><Model h={store.harness[cli]} model={task.model} effort={task.effort ?? ''} ultracode={!!task.ultracode} swarm empty={own || !who ? tr`By difficulty` : tr`${who.title || tr`the maker's own choice`} (by difficulty)`} usual={task.model ? '' : !task.effort && who?.effort ? tr`${effortName(who.effort)} (by difficulty)` : tr`By difficulty`} onpick={(x) => assign({ cli, ...x })} /></div>
+          {#if who?.missing}<p class="all lost">{tr`${who.missing} is not offered any more, so ${who.title || tr`the maker's own choice`} works in its place.`}</p>{/if}
+          {#if who?.wanted}<p class="all lost">{who.effort ? tr`This model cannot think at the level “${effortName(who.wanted)}”, so it works at “${effortName(who.effort)}”.` : tr`This model cannot be told how hard to think.`}</p>{/if}
+        {/if}
+      </div>{/key}
     {/if}
     {#if runs.length}
       <div class="runs">
@@ -180,7 +196,7 @@
         <span>{span((run.ended ? new Date(run.ended) : store.now) - new Date(run.started))}</span>
         <span>{tr`${run.usage.tool_calls} {0:step|steps}`}</span>
         {#if run.usage.input_tokens + run.usage.output_tokens}<span title={tr`A token is the unit in which AI makers count text: ${count(run.usage.input_tokens)} read, ${count(run.usage.output_tokens)} written, ${count(run.usage.cached_tokens)} used again`}>{count(run.usage.input_tokens + run.usage.output_tokens)} token</span>{/if}
-        <span>{harness(run.harness).name}{run.used_model || run.model ? `, ${run.used_model || run.model}` : ''}</span>
+        <span>{[harness(run.harness).name, withWhat(title(store.harness[run.harness], run.used_model || run.model), run.used_effort || run.effort, run.ultracode)].filter(Boolean).join(', ')}</span>
       </footer>
     {/if}
   </aside>
@@ -195,7 +211,9 @@
   .stuck { margin: 0 1.2rem 0.8rem; padding: 0.9rem 1rem; border-radius: 0.8rem; background: var(--bad-soft); display: grid; gap: 0.7rem; overflow-wrap: anywhere; font-size: 0.95rem; }
   .who { display: flex; flex-wrap: wrap; gap: 0.7rem; padding: 0 1.2rem 0.8rem; }
   .who label { flex: 1; min-width: 9rem; display: grid; gap: 0.2rem; font-size: var(--tiny); color: var(--dim); }
-  .who select { color: var(--text); font-size: 0.95rem; }
+  .who .all { flex: 1 1 100%; min-width: 0; }
+  .who .lost { color: var(--you-text); font-size: var(--tiny); }
+  .who select { text-overflow: ellipsis; color: var(--text); font-size: 0.95rem; }
   .runs { display: flex; flex-wrap: wrap; gap: 0.35rem; padding: 0 1.2rem 0.6rem; }
   .runs button { display: flex; align-items: center; gap: 0.45rem; font-size: var(--tiny); padding: 0.15rem 0.7rem; border-radius: 0.5rem; border: 1px solid var(--line); color: var(--soft); }
   .runs button.on { border-color: var(--line2); background: var(--raise); color: var(--text); }

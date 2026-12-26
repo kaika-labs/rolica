@@ -6,7 +6,7 @@
   import Role from './Role.svelte'
   import Sure from './Sure.svelte'
   import { tr } from './lang.svelte.js'
-  import { ACCESS, count, harness, span } from './lib.js'
+  import { ACCESS, LEVEL, count, effortName, harness, span, title, withWhat } from './lib.js'
   import { act, get, store } from './store.svelte.js'
 
   let stats = $state.raw({})
@@ -36,6 +36,12 @@
       wish = ''
       store.openChat(r.chat)
     }
+  }
+  /** The models the role names itself, which count before the user's list. */
+  const own = (r) => {
+    const all = [...new Set([...Object.keys(r.models), ...Object.keys(r.efforts ?? {})])].map((k) => `${harness(k).name}: ${withWhat(title(store.harness[k], r.models[k]), r.efforts?.[k])}`)
+    if (r.effort) all.push(tr`thinks: ${effortName(r.effort)}`)
+    return all.length ? ` (${all.join('; ')})` : ''
   }
   const rate = (s) => (s?.judged ? tr`${Math.round((100 * s.first_pass) / s.judged)}% right the first time` : '')
   async function revert(r) {
@@ -81,7 +87,8 @@
     {#if role.why}<p class="why"><Icon name="skill" size={18} />{role.version > 1 ? (role.by === 'leader' ? tr`Last changed by the leader` : tr`Last change`) : tr`Why this role exists`}: {role.why}</p>{/if}
     <dl>
       <dt>{tr`Rights`}</dt><dd>{ACCESS[role.access][1]}{role.gate ? tr`. May ask for work to be done again` : ''}</dd>
-      <dt>{tr`Uses the AI`}</dt><dd>{role.harnesses.map((h) => harness(h).name).join(tr`, then `) || tr`Chosen by the turns that are left`}{Object.keys(role.models).length ? ` (${Object.entries(role.models).map(([k, v]) => `${harness(k).name}: ${v}`).join(', ')})` : ''}</dd>
+      <dt>{tr`Uses the AI`}</dt><dd>{role.harnesses.map((h) => harness(h).name).join(tr`, then `) || tr`Chosen by the turns that are left`}{own(role)}</dd>
+      {#if role.difficulty}<dt>{tr`Difficulty`}</dt><dd>{LEVEL[role.difficulty]}</dd>{/if}
       {#if role.skills.length}<dt>{tr`Skills`}</dt><dd>{role.skills.join(', ')}</dd>{/if}
       {#if role.mcps.length}<dt>{tr`Connections`}</dt><dd>{role.mcps.join(', ')}</dd>{/if}
       {#if role.plugins.length}<dt>{tr`Extensions`}</dt><dd>{role.plugins.join(', ')}</dd>{/if}

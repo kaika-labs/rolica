@@ -30,6 +30,13 @@ pub fn json(url: &str) -> Result<Value> {
     serde_json::from_str(&text(url)?).with_context(|| tr!("{0} did not answer with JSON", url))
 }
 
+/// Ask a maker about an account, with the key that it gave out for this account.
+pub fn json_as(url: &str, key: &str) -> Result<Value> {
+    let mut r = agent().get(url).header("authorization", &format!("Bearer {key}")).call().with_context(|| tr!("fetching {0}", url))?;
+    let text = r.body_mut().with_config().limit(1 << 20).read_to_string().with_context(|| tr!("fetching {0}", url))?;
+    serde_json::from_str(&text).with_context(|| tr!("{0} did not answer with JSON", url))
+}
+
 /// Sums of a file as hex.
 pub struct Sums {
     pub sha256: String,

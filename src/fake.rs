@@ -9,6 +9,20 @@ use std::{
     time::Duration,
 };
 
+/// One of the models on the list is gone, as happens with real ones. How hard the others can think shows only once
+/// they are chosen, as OpenCode has it.
+fn options(model: &str, effort: &str) -> Value {
+    let named = |l: &[&str]| l.iter().map(|m| json!({"value":m,"name":m})).collect::<Vec<_>>();
+    let mut out = vec![json!({"id":"model","category":"model","currentValue":model,"options":named(&["house", "other", "deep", "gone"])})];
+    let levels: &[&str] = match model {
+        "other" => &["default", "low", "medium"],
+        "deep" => &["low", "high", "max"],
+        _ => return json!(out),
+    };
+    out.push(json!({"id":"effort","category":"thought_level","currentValue":effort,"options":named(levels)}));
+    json!(out)
+}
+
 /// The script is `[{"match": REGEX, "times": N, "steps": [...]}]`. The first rule
 /// that matches the prompt and is not used up decides what this turn does.
 pub fn run(script: &Path) -> Result<()> {
@@ -25,6 +39,7 @@ pub fn run(script: &Path) -> Result<()> {
     let rules: Vec<Value> = serde_json::from_slice(&std::fs::read(script).context("script")?)?;
     let mut mcp = Value::Null;
     let mut heard = String::new();
+    let (mut model, mut effort) = ("house".to_string(), String::new());
     let mut lines = std::io::stdin().lock().lines();
     while let Some(line) = lines.next() {
         let m: Value = serde_json::from_str(&line?)?;
@@ -32,11 +47,17 @@ pub fn run(script: &Path) -> Result<()> {
             "initialize" => json!({"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}}}),
             "session/new" => {
                 mcp = m["params"]["mcpServers"].clone();
-                // One of the models on the list is gone, as happens with real ones.
-                let models = ["house", "other", "gone"].map(|m| json!({"value":m,"name":m}));
-                json!({"sessionId":format!("fake-{}", std::process::id()),"configOptions":[{"id":"model","category":"model","currentValue":"house","options":models}]})
+                json!({"sessionId":format!("fake-{}", std::process::id()),"configOptions":options(&model, &effort)})
             }
-            "session/set_config_option" if m["params"]["value"] != "gone" => json!({}),
+            "session/set_config_option" if m["params"]["value"] != "gone" => {
+                let v = m["params"]["value"].as_str().unwrap_or("").to_string();
+                match m["params"]["configId"].as_str() {
+                    Some("model") => (model, effort) = (v, "low".into()),
+                    _ => effort = v,
+                }
+                // Not every agent says what its options are after a change.
+                if model == "house" { json!({}) } else { json!({"configOptions":options(&model, &effort)}) }
+            }
             "session/prompt" => {
                 let p = m["params"]["prompt"][0]["text"].as_str().unwrap_or("");
                 heard.push_str(p);

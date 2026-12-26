@@ -73,7 +73,7 @@ Sau đó bạn nhận được **kế hoạch**: gồm những việc gì, ai l�
 
 Bạn có ba lựa chọn: **Đồng ý, bắt đầu**, **Muốn đổi** (nói điều cần đổi để trưởng nhóm sửa kế hoạch), hoặc **Bỏ**. Đội chỉ làm trong phạm vi bạn đã đồng ý. Trưởng nhóm có thể thêm vài việc về sau, nhưng không thêm được quyền.
 
-Trước khi đồng ý, bạn có thể bấm vào một việc để chọn *Người làm*: vai trò, CLI và model.
+Trước khi đồng ý, bạn có thể bấm vào một việc để chọn *Người làm*: vai trò, độ khó, CLI, mô hình cùng phiên bản, và mức suy nghĩ. Thẻ kế hoạch hiện những điều này ở từng việc.
 
 Trong terminal:
 
@@ -85,6 +85,8 @@ rolica mission show last
 rolica mission approve last
 rolica mission reject last "Ngắn hơn, bỏ người soát thứ hai"
 rolica mission assign last MÃ_VIỆC --cli codex --role writer
+rolica mission assign last MÃ_VIỆC --difficulty hard
+rolica mission assign last MÃ_VIỆC --cli claude --model claude-opus-5-5 --effort xhigh
 ```
 
 `last` là nhiệm vụ mới nhất. `rolica mission show` in ra các mã mà những lệnh khác cần.
@@ -221,23 +223,64 @@ Trang **Tài khoản AI** cho biết từng CLI đã sẵn sàng chưa, còn bao
 
 **Khi hết hạn mức**, việc dang dở được chuyển cho CLI khác, cùng vai trò, kèm ghi chú đã làm đến đâu. Nếu không còn CLI nào, việc chờ và tự chạy tiếp khi hạn mức mở lại.
 
+**Có hay không có tài khoản, dùng gói hay trả theo lượng dùng.** Trang này ghi rõ mỗi CLI đang dùng loại tài khoản nào, nếu CLI có cho biết:
+
+| CLI | Các cách dùng |
+|---|---|
+| OpenCode | Không cần tài khoản, bằng các mô hình miễn phí. OpenCode Go, gói theo tháng. OpenCode Zen, dùng bao nhiêu trả bấy nhiêu. Tài khoản OpenCode Console qua trình duyệt. Hoặc khoá hay đăng nhập của nhà cung cấp khác |
+| Claude Code | Gói Claude, đăng nhập riêng của công ty (SSO), hoặc Anthropic Console, dùng bao nhiêu trả bấy nhiêu. Chưa đăng nhập thì không dùng được |
+| Codex | Tài khoản ChatGPT, miễn phí hoặc có gói, hoặc khoá API của OpenAI, dùng bao nhiêu trả bấy nhiêu |
+| GitHub Copilot | Tài khoản GitHub, với Copilot miễn phí hoặc trả phí |
+| Antigravity | Tài khoản Google, miễn phí hoặc có gói |
+
+Nút *Đăng nhập* và *Đổi tài khoản* cho bạn chọn khi có nhiều cách. Trong terminal, ghi cách đó sau tên: `rolica login opencode go`. Tài khoản trả theo lượng dùng thì không có số lượt nên không hiện số nào; khi hết tiền, việc chuyển sang CLI khác.
+
+**OpenCode dùng được nhiều loại cùng lúc.** Mỗi mô hình ghi rõ là *miễn phí*, *có trong gói* hay *trả tiền theo lần dùng*. Khi phần miễn phí hoặc gói hết lượt thì chỉ phần đó nghỉ, phần khác vẫn làm việc. Rolica không bao giờ tự gợi ý mô hình tốn tiền theo lần dùng; nó chỉ được dùng khi bạn đưa vào danh sách hoặc chọn cho một việc.
+
 Với mỗi tài khoản, bạn chọn được:
 
 - *Để dành tài khoản này*: chỉ dùng cho việc ghi đích danh nó trong kế hoạch, không dùng để thay tài khoản khác. Hợp với tài khoản ít lượt.
 - *Tạm không dùng*
-- *Mô hình AI mặc định*
+- *Mô hình AI theo độ khó*: xem [bên dưới](#mô-hình-phiên-bản-và-mức-suy-nghĩ)
 - *Số người cùng dùng một lúc*
 
 ```bash
 rolica cli list
 rolica cli check                                        # hỏi lại hãng ngay
 rolica cli retry claude                                 # dùng lại CLI đang bị tạm nghỉ
+rolica login claude console                             # đăng nhập cách khác: plan, sso, console
+rolica login codex key                                  # plan, code, key
+rolica login opencode go                                # go, zen, console, other
 rolica cli forget codex                                 # Rolica không giữ đăng nhập của nó nữa
 rolica settings set harness.codex.on_request true       # để dành
 rolica settings set harness.copilot.enabled false
-rolica settings set harness.claude.model opus
 rolica settings set harness.claude.max_parallel 2
 rolica settings set harness.agy.max_access read         # chỉ đọc và kiểm tra
+```
+
+### Mô hình, phiên bản và mức suy nghĩ
+
+Trưởng nhóm chấm mỗi việc là *dễ*, *vừa*, *khó* hoặc *khó nhất*. Mỗi CLI có một danh sách cho biết mô hình nào làm việc ở độ khó đó và suy nghĩ kỹ đến đâu. Khi bạn chưa sửa dòng nào, Rolica gợi ý sẵn danh sách; mô hình mặc định bạn đặt trước đây vẫn được giữ cho việc vừa.
+
+Mỗi dòng gồm mô hình, phiên bản và mức suy nghĩ. Rolica hỏi chính CLI xem có những gì, và chỉ hiện các mức mà phiên bản đó có.
+
+**Danh sách luôn là bản mới nhất.** Các hãng thêm và bỏ mô hình liên tục. Rolica hỏi lại vài phút một lần, mỗi khi bạn mở phần chọn mô hình, và hỏi ngay khi một mô hình bị từ chối. Bên dưới danh sách có ghi lần hỏi gần nhất. Riêng Claude Code mang danh sách theo chương trình, nên mô hình mới có thể cần bản Claude Code mới; Rolica báo khi có bản mới.
+
+- **Phiên bản.** Với Claude, bạn chọn được *Luôn mới nhất* (có ghi đang là bản nào) hoặc một bản cố định. Các CLI khác chỉ có bản cố định.
+- **Bản không có trong danh sách.** Với Claude và Codex, chọn *Bản khác, tự gõ tên…* rồi gõ tên. Bản đó mang chữ *chưa xác nhận* cho đến khi có người trong đội chạy được bằng nó.
+- **Hai dòng cùng độ khó.** Dòng sau làm thay khi dòng trước hết lượt.
+- **Bản bạn chọn không còn nữa.** Bạn được báo, một bản cùng dòng làm thay, và lựa chọn của bạn giữ nguyên.
+- **Mức mà mô hình không có.** Rolica dùng mức gần nhất và báo cho bạn.
+
+Trưởng nhóm chỉ dùng được những gì có trong danh sách của bạn. Riêng bạn chọn được bất kỳ mô hình nào cho một việc trước khi đồng ý kế hoạch, và đặt được mô hình hoặc mức riêng cho một vai trò ở trang *Đội ngũ*.
+
+**Ultracode** là một nút bật cho các mô hình Claude mới. Khi bật, Claude Code tự lên kế hoạch rồi cho nhiều trợ lý con làm cùng lúc. Kết quả rất kỹ nhưng hết lượt nhanh hơn nhiều lần, nên nó tắt sẵn cho đến khi bạn bật ở một dòng hoặc cho một việc. Các trợ lý con vẫn ở trong giới hạn của việc đó, và khi bạn dừng việc thì chúng cũng dừng.
+
+```bash
+rolica cli models claude                                # có những gì, và ai làm việc nào
+rolica cli models claude --picks "easy haiku low" --picks "normal opus" --picks "hard claude-opus-5-5 high" --picks "hardest opus max"
+rolica cli models claude --picks "hard opus high ultracode"   # một dòng này làm mọi việc
+rolica cli models claude --picks ""                     # trở lại gợi ý
 ```
 
 **Bản mới.** Rolica hỏi hãng vài giờ một lần. Có bản mới thì hiện nút *Cập nhật lên …*; đang là bản mới nhất thì không tải lại gì. `rolica setup install claude` làm việc đó trong terminal, và `rolica cli check` hỏi ngay.
@@ -270,7 +313,8 @@ Một vai trò gồm những gì:
 | `access` | `read`: chỉ xem. `verify`: chạy thử trong một bản sao rồi bỏ. `write`: được sửa tệp |
 | `gate` | Chấm việc của người khác và được trả lại |
 | `harnesses` | Các CLI theo thứ tự ưu tiên. Khi chúng hết hạn mức thì CLI khác làm thay |
-| `models`, `effort` | Model cho từng CLI; mức suy nghĩ `low`, `medium` hoặc `high` |
+| `difficulty` | Việc của vai trò này thường khó đến đâu: `easy` (dễ), `normal` (vừa), `hard` (khó), `hardest` (khó nhất). Dùng khi trưởng nhóm không chấm độ khó |
+| `models`, `efforts`, `effort` | Chỉ ghi khi vai trò này luôn cần đúng như vậy: mô hình cho từng CLI, mức suy nghĩ cho từng CLI hoặc cho tất cả |
 | `skills`, `mcps`, `plugins` | Những gì được dùng từ kho công cụ |
 | `tools` | Chỉ được dùng các công cụ này |
 | `deny` | Không được dùng các công cụ này |
@@ -281,7 +325,8 @@ Một vai trò gồm những gì:
 ```bash
 rolica role list
 rolica role show writer
-rolica role save writer --models claude=opus --deny web
+rolica role save writer --difficulty hard --deny web
+rolica role save writer --models claude=opus --efforts claude=high
 rolica role history writer
 rolica role revert writer 1
 rolica role remove nguoi-soan-giao-an
@@ -554,7 +599,7 @@ rolica settings set marketplaces '["anthropics/skills","nhom-toi/skills"]'
 | `allow_unsandboxed` | `false` | Vẫn làm khi máy không giới hạn được agent. **Kém an toàn hơn** |
 | `key_in_file` | `false` | Giữ khoá của kho đăng nhập trong tệp. **Kém an toàn hơn** |
 | `port` | `4747` | Cổng của giao diện, có tác dụng sau khi mở lại |
-| `harness.TÊN.…` | | `enabled`, `model`, `max_parallel`, `on_request`, `max_access` và các mục khác cho từng CLI |
+| `harness.TÊN.…` | | `enabled`, `picks`, `model`, `max_parallel`, `on_request`, `max_access` và các mục khác cho từng CLI |
 
 ## An toàn
 

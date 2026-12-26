@@ -321,6 +321,11 @@ async fn claude_hook(State(e): S, Path(event): Path<String>, h: HeaderMap, Json(
     let mut out = json!({"hookEventName":event});
     if event == "PreToolUse" {
         if served {
+            // Helpers have the same connections as the agent that they work for, but not its place in the team.
+            if b["agent_id"].is_string() && u.tool == "mcp:rolica/submit_report" {
+                out["permissionDecision"] = json!("deny");
+                out["permissionDecisionReason"] = json!("Only the agent that you work for hands in the report. Give your result back to it.");
+            }
         } else if let Some(why) = e.may_use_tool(&kit, &u).await {
             let _ = e.db.log(&kit.run, "notice", &tr!("refused: {0}: {1}", u.plain(&kit.cwd), why), Value::Null);
             out["permissionDecision"] = json!("deny");

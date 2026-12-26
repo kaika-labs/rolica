@@ -8,6 +8,7 @@ use crate::{
     lang,
     mission::{TaskSpec, word},
     model::*,
+    models::Level,
     roles::Role,
     translate::check_english,
 };
@@ -94,10 +95,12 @@ fn all_tools(scope: &Scope) -> Vec<Value> {
         "acceptance":list("Facts that can be checked when the task is done"),
         "project":s("Name or id of another project, or the absolute path of a folder, that this task works in. Leave out for the current one"),
         "reach":{"type":"array","description":"Folders of the user's computer the agent works in directly, without a copy and without undo. Only when the task is about those very files, such as sorting the Downloads folder; the user sees and approves each","items":{"type":"object","properties":{"path":s("Absolute path, or ~/..."),"write":{"type":"boolean","description":"May it change things there?"}},"required":["path"]}},
+        "difficulty":{"type":"string","enum":["easy","normal","hard","hardest"],"description":"How difficult this work is. It decides which model does it and how hard that thinks, from the user's own list for each CLI. easy: routine with one obvious way. normal: ordinary work with a clear goal. hard: needs judgement, design, or an unknown cause to be found. hardest: a mistake is very expensive or strong models have failed at it"},
         "cli":s("Preferred CLI for this task. Leave out to use the role's own order"),
-        "model":s("Model of that CLI, as project_overview lists them. Leave out for the role's usual one"),
+        "model":s("Only with `cli`, and only one of the models that project_overview lists for it. Leave out to let the difficulty decide, which is nearly always right"),
+        "effort":s("Only together with `model`: the effort of that line in the list. Leave out otherwise"),
         "unchecked":{"type":"boolean","description":"Only when the user said that nobody needs to check this work: it then needs no gate task. The user sees this in the plan"}
-    },"required":["key","title","role","brief"]});
+    },"required":["key","title","role","brief","difficulty"]});
     let tasks = json!({"type":"array","items":task});
     match scope {
         Scope::User => vec![],
@@ -154,8 +157,8 @@ fn all_tools(scope: &Scope) -> Vec<Value> {
                         "gate":{"type":"boolean","description":"It judges other tasks and returns a verdict"},
                         "instructions":s("Markdown with the sections ## Mission, ## Method, ## Quality bar and ## Limits"),
                         "harnesses":list("CLIs in order of preference; empty for any"),
-                        "models":{"type":"object","description":"Model for each CLI, for example {\"claude\":\"opus\"}. Strong models for judgement and design, quick ones for routine","additionalProperties":{"type":"string"}},
-                        "effort":{"type":"string","enum":["low","medium","high"],"description":"How hard the model should think"},
+                        "difficulty":{"type":"string","enum":["easy","normal","hard","hardest"],"description":"How difficult the work of this role usually is. Each task has its own; this is for work that nobody rated"},
+                        "models":{"type":"object","description":"Only when this role must always have the same model: a model for each CLI, from the lists in project_overview, for example {\"claude\":\"opus\"}. It then ignores the difficulty of the task. Usually leave it out","additionalProperties":{"type":"string"}},
                         "skills":list("Skills from the store"),"mcps":list("MCP servers from the store"),"plugins":list("Plugins from the store"),
                         "tools":list("The only tools it may use besides reading, for example shell(git *), edit(docs/*), web, mcp:github/get_*. Leave empty for all that its access permits"),
                         "deny":list("Tools it may never use, in the same notation, for example shell(git push *) or web"),
@@ -217,7 +220,8 @@ fn all_tools(scope: &Scope) -> Vec<Value> {
                 tool(
                     "retry_task",
                     "Run a finished or blocked task again with new guidance. Reviews of it are repeated. New commits of the base branch are brought in first, so files the user committed meanwhile are there.",
-                    json!({"mission_id":mission,"task":s("Task key"),"guidance":s("What to do differently")}),
+                    json!({"mission_id":mission,"task":s("Task key"),"guidance":s("What to do differently"),
+                        "difficulty":{"type":"string","enum":["easy","normal","hard","hardest"],"description":"Only when it turned out to be harder or easier than planned: another model then works on it"}}),
                     &["mission_id", "task", "guidance"],
                 ),
                 tool(
@@ -480,7 +484,7 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
                 plugins: list("plugins", &had.plugins),
                 tools: list("tools", &had.tools),
                 deny: list("deny", &had.deny),
-                effort: text("effort", &had.effort),
+                difficulty: a["difficulty"].as_str().map(Level::parse).transpose()?.or(had.difficulty),
                 paths: list("paths", &had.paths),
                 body: text("instructions", &had.body),
                 by: "leader".into(),
@@ -495,6 +499,9 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
             let shown = lang::both(&role.title, &e.for_user(&role.title));
             if let Some(h) = role.harnesses.iter().chain(role.models.keys()).find(|h| !e.cfg.harness.contains_key(*h)) {
                 bail!("no CLI named {h}; available: {}", none(&e.cfg.harness.keys().cloned().collect::<Vec<_>>()));
+            }
+            for (cli, model) in role.models.iter().filter(|(c, m)| old.as_ref().and_then(|o| o.models.get(*c)) != Some(m)) {
+                e.on_the_list(cli, model, "")?;
             }
             let more = old.as_ref().map(|o| role.widens(o)).unwrap_or_default();
             if !more.is_empty() {
@@ -624,7 +631,7 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
         "add_tasks" => format!("Added: {}", e.add_tasks(&p, &mission()?.id, specs()?).await?.join(", ")),
         "retry_task" => {
             check_english("the guidance", arg(a, "guidance")?)?;
-            e.retry_task(&task()?, arg(a, "guidance")?)?;
+            e.retry_task(&task()?, arg(a, "guidance")?, a["difficulty"].as_str().map(Level::parse).transpose()?)?;
             "It will run again.".into()
         }
         "cancel_task" => {
@@ -815,13 +822,13 @@ async fn overview(e: &Engine, p: &Project, c: Option<&Chat>) -> Result<String> {
     for h in e.db.list::<HarnessState>("", "")?.iter().filter(|h| h.installed && h.status != "disabled") {
         let q: Vec<String> = h.windows.iter().map(|w| format!("{} {:.0}% used", w.name, w.used_percent)).collect();
         s.push_str(&format!(
-            "- {}: {}, up to {} access{}{}{}\n",
+            "- {}: {}, up to {} access{}{}\n  Models by difficulty, as the user wants it: {}\n",
             h.name,
             h.status,
             word(&h.max_access),
             if h.on_request { ", kept back by the user: name it in a task only when the user asks for this CLI" } else { "" },
             if q.is_empty() { String::new() } else { format!(", {}", q.join(", ")) },
-            if h.models.is_empty() { String::new() } else { format!("; models: {}", clip(&h.models.join(", "), 500)) }
+            e.picks_for_leader(h)
         ));
     }
     let notes = context::load(&e.repo(p), &format!("refs/heads/{}", p.base_branch)).await.unwrap_or_default();

@@ -6,6 +6,7 @@ use crate::{
     engine::{Engine, authors, slug},
     harness::clip,
     model::*,
+    models::{EFFORTS, Level},
     os, prompts,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -44,9 +45,24 @@ pub struct TaskSpec {
     pub cli: String,
     #[serde(default)]
     pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    #[serde(default)]
+    pub difficulty: Option<Level>,
     /// The user wants nobody to check the result.
     #[serde(default)]
     pub unchecked: bool,
+}
+
+/// What the user changes about who does a task. What is `None` stays; an empty text leaves it to Rolica.
+#[derive(Default)]
+pub struct Who<'a> {
+    pub role: Option<&'a str>,
+    pub cli: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub difficulty: Option<Level>,
+    pub ultracode: Option<bool>,
 }
 
 /// What `validate` found out about a task.
@@ -210,6 +226,12 @@ impl Engine {
             ensure!(keys.insert(&s.key), "task key \"{}\" is used twice", s.key);
             ensure!(!s.title.trim().is_empty(), "task {} needs a title", s.key);
             ensure!(s.brief.trim().len() >= 40, "the brief of {} is too short to work from on its own", s.key);
+            ensure!(
+                s.difficulty.is_some(),
+                "task {} needs a `difficulty`: easy, normal, hard or hardest. It decides which model works on it and how hard it thinks",
+                s.key
+            );
+            self.on_the_list(&s.cli, &s.model, &s.effort).with_context(|| format!("task {}", s.key))?;
             ensure!(!matches!(s.role.as_str(), "leader" | KEEPER), "role {} cannot be assigned to a task", s.role);
             let r = self.roles.get(&s.role).with_context(|| format!("task {}", s.key))?;
             let place = self.place(home, &s.project).await.with_context(|| format!("task {}", s.key))?;
@@ -314,6 +336,10 @@ impl Engine {
             reach: fit.reach,
             cli: s.cli,
             model: s.model,
+            effort: s.effort,
+            ultracode: false,
+            difficulty: s.difficulty,
+            chosen: false,
             brief: s.brief,
             about: s.about_local,
             depends_on: s.depends_on,
@@ -527,7 +553,8 @@ impl Engine {
     }
 
     /// Choose who does a task: another role, CLI or model. Also possible while the plan waits.
-    pub fn assign(&self, id: &str, key: &str, role: Option<&str>, cli: Option<&str>, model: Option<&str>) -> Result<Task> {
+    pub fn assign(&self, id: &str, key: &str, who: Who) -> Result<Task> {
+        let Who { role, cli, model, effort, difficulty, ultracode } = who;
         let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
         let m = self.db.get::<Mission>(id)?;
         ensure!(m.status.is_open() && m.status != MissionStatus::Merging, tr!("this mission is over"));
@@ -556,11 +583,38 @@ impl Engine {
             let h = self.cfg.harness.get(cli).with_context(|| tr!("there is no CLI called {0}", cli))?;
             ensure!(h.max_access >= t.access, tr!("{0} may not do this kind of task", cli));
         }
-        let model = model.unwrap_or(if cli == t.cli { &t.model } else { "" });
+        // Another CLI knows nothing of the model that was chosen for this one, and another model may think differently.
+        let same = cli == t.cli;
+        let model = model.unwrap_or(if same { &t.model } else { "" }).trim();
+        let effort = effort.unwrap_or(if same && !model.is_empty() == !t.model.is_empty() { &t.effort } else { "" }).trim();
+        let ultracode = ultracode.unwrap_or(same && model == t.model && t.ultracode);
+        if !cli.is_empty() {
+            self.can_be_chosen(cli, model, effort, ultracode)?;
+        } else {
+            ensure!(!ultracode, tr!("only Claude Code has ultracode"));
+            ensure!(
+                model.is_empty() || self.cfg.harness.keys().any(|n| self.cli(n).offer(model).is_some()),
+                tr!("no CLI has a model called {0}", model)
+            );
+            ensure!(effort.is_empty() || EFFORTS.contains(&effort), tr!("how hard to think is one of {0}", EFFORTS.join(", ")));
+        }
+        let (mut model, mut effort) = (model.to_string(), effort.to_string());
+        if !cli.is_empty() {
+            let st = self.cli(cli);
+            (model, effort) = st.apart(&model, &effort);
+            // A level that the new version does not have becomes the closest one it has.
+            if let Some(o) = st.offer(&model) {
+                effort = o.fit(&effort);
+            }
+        }
         let t = self.db.update::<Task>(&t.id, |t| {
             t.role = role.name.clone();
+            t.chosen = !(cli.is_empty() && model.is_empty() && effort.is_empty()) || ultracode;
             t.cli = cli.into();
-            t.model = model.trim().into();
+            t.model = model;
+            t.effort = effort;
+            t.ultracode = ultracode;
+            t.difficulty = difficulty.or(t.difficulty);
             t.waiting.clear();
         })?;
         self.db.update::<Mission>(id, |m| {
@@ -644,7 +698,7 @@ impl Engine {
             .with_context(|| format!("no task {key} in that mission"))
     }
 
-    pub fn retry_task(&self, t: &Task, guidance: &str) -> Result<()> {
+    pub fn retry_task(&self, t: &Task, guidance: &str, difficulty: Option<Level>) -> Result<()> {
         let _g = self.decide.lock().unwrap_or_else(|e| e.into_inner());
         let m = self.db.get::<Mission>(&t.mission)?;
         ensure!(m.status.is_open() && m.approved_version > 0 && m.status != MissionStatus::Merging, tr!("that mission is not active"));
@@ -659,6 +713,14 @@ impl Engine {
             t.not_before = None;
             t.waiting.clear();
             t.finished = None;
+            if let Some(d) = difficulty.filter(|d| Some(*d) != t.difficulty) {
+                t.difficulty = Some(d);
+                // The leader named a model for the old difficulty. What the user chose stays.
+                if !t.chosen {
+                    t.model.clear();
+                    t.effort.clear();
+                }
+            }
             if !guidance.trim().is_empty() {
                 t.feedback.push(format!("**From the leader:** {}", guidance.trim()));
             }
@@ -1436,17 +1498,23 @@ impl Engine {
             if !t.depends_on.is_empty() {
                 s.push_str(&format!("After: {}\n", t.depends_on.join(", ")));
             }
+            if let Some(d) = t.difficulty {
+                s.push_str(&format!("Difficulty: {}\n", d.key()));
+            }
             let why = t.why();
             if !why.is_empty() {
                 s.push_str(&format!("{why}\n"));
             }
             if let Some(r) = runs.iter().filter(|r| r.task == t.id).max_by_key(|r| r.started) {
                 let used = if r.used_model.is_empty() { &r.model } else { &r.used_model };
-                let other = !t.model.is_empty() && (&t.model != used || !t.cli.is_empty() && t.cli != r.harness);
+                let st = self.cli(&r.harness);
+                let other = !t.model.is_empty() && (!t.cli.is_empty() && t.cli != r.harness || !st.same(&st.apart(&t.model, "").0, used));
+                let effort = if r.used_effort.is_empty() { &r.effort } else { &r.used_effort };
                 s.push_str(&format!(
-                    "Worked on by: {}{}{}\n",
+                    "Worked on by: {}{}{}{}\n",
                     r.harness,
                     if used.is_empty() { String::new() } else { format!(", model {used}") },
+                    if effort.is_empty() { String::new() } else { format!(", effort {effort}") },
                     if other { format!(" (not {} {}, which the plan names; tell the user)", t.cli, t.model) } else { String::new() }
                 ));
             }

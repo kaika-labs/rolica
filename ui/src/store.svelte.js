@@ -36,6 +36,8 @@ class Store {
   first = $state(false)
   settings = $state.raw([])
 
+  /** Who would work on each task and with which model, as things stand; see `askWho`. */
+  who = $state.raw({})
   view = $state({ page: 'home', chat: '', mission: '', task: '', review: '', revise: '' })
   toasts = $state([])
   /** The project the next new conversation belongs to. */
@@ -283,6 +285,19 @@ class Store {
   leaderRun(chat) {
     return Object.values(this.run).findLast((r) => r.chat === chat && !r.task && r.status === 'running')
   }
+  #asked = {}
+  /** Fetch who would work on the tasks of a mission, and again when something that decides it has changed. */
+  askWho(mission) {
+    const mark = JSON.stringify([
+      this.mission[mission]?.plan_version,
+      this.tasks(mission).map((t) => [t.id, t.role, t.status, t.cli, t.model, t.effort, t.ultracode, t.difficulty]),
+      Object.values(this.harness).map((h) => [h.name, h.status, h.on_request, h.picks, h.models.length]),
+      this.roles.map((r) => [r.name, r.version]),
+    ])
+    if (this.#asked[mission] === mark) return
+    this.#asked[mission] = mark
+    get('mission.show', { id: mission }).then((r) => this.#asked[mission] === mark && (this.who = { ...this.who, ...r.who }), () => delete this.#asked[mission])
+  }
   role(name) {
     return this.roles.find((r) => r.name === name)
   }
@@ -431,6 +446,14 @@ export async function get(action, args = {}) {
 }
 /** The same, with its error shown to the user. Resolves to false when it failed. */
 const going = new Set()
+const looked = {}
+/** Somebody is about to choose a model, so its maker is asked in the background what there is now. */
+export function askAgain(name) {
+  if (Date.now() - (looked[name] ?? 0) < 60e3) return
+  looked[name] = Date.now()
+  get('cli.look', { name }).catch(() => delete looked[name])
+}
+
 export async function act(action, args) {
   // A second press while the first is still at work means the same thing.
   const key = `${action} ${JSON.stringify(args ?? {})}`

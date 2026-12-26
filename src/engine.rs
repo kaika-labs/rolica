@@ -20,7 +20,7 @@ use crate::{
     setup,
     vault::Vault,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use jiff::SignedDuration;
 use rand::Rng;
 use serde_json::{Value, json};
@@ -116,6 +116,8 @@ pub struct Engine {
     pub setups: Mutex<HashMap<String, crate::setup::Progress>>,
     /// The newest version of each CLI, and when its publisher was asked.
     pub newest: Mutex<HashMap<String, (Instant, String)>>,
+    /// When each CLI was last asked about its models and its quota.
+    pub looked: Mutex<HashMap<String, Instant>>,
     /// CLIs whose origin is being looked up, and who writes down the answers.
     pub checking: Mutex<HashSet<String>>,
     pub origins: Mutex<()>,
@@ -201,6 +203,7 @@ impl Engine {
             previews: Default::default(),
             setups: Default::default(),
             newest: Default::default(),
+            looked: Default::default(),
             checking: Default::default(),
             origins: Default::default(),
             stopping: AtomicBool::new(false),
@@ -483,19 +486,6 @@ impl Engine {
         full
     }
 
-    pub fn role_model(&self, role: &Role, harness: &str) -> String {
-        role.models.get(harness).cloned().unwrap_or_else(|| self.cfg.harness.get(harness).map(|h| h.model.clone()).unwrap_or_default())
-    }
-
-    /// The model for a task: the one asked for when that CLI has it, else the role's.
-    fn task_model(&self, t: &Task, role: &Role, harness: &str) -> String {
-        if !t.model.is_empty() && (t.cli.is_empty() || t.cli == harness) && self.offers(harness, &t.model) {
-            t.model.clone()
-        } else {
-            self.role_model(role, harness)
-        }
-    }
-
     /// What a role that asks for this may do here. Who checks can also judge by reading alone, when no assistant
     /// on this computer is allowed more.
     pub fn possible(&self, want: Access) -> Access {
@@ -551,8 +541,7 @@ impl Engine {
                 continue;
             }
             let model = model(name);
-            let spent = |w: &&QuotaWindow| w.used_percent >= self.cfg.quota_reserve_percent as f64 && w.resets.is_none_or(|r| r > now());
-            if let Some(w) = st.windows.iter().filter(|w| w.counts_for(&model)).find(spent) {
+            if let Some(w) = self.spent(&st, &model) {
                 spent_all = true;
                 let again = w.resets.map(|r| tr!(", renewed {0}", clock(r))).unwrap_or_default();
                 why.push(tr!("{0} has used {1}% of its turns{2}", who, format!("{:.0}", w.used_percent), again));
@@ -765,7 +754,7 @@ impl Engine {
             if !t.cli.is_empty() && t.attempts == 0 {
                 avoid.retain(|a| *a != t.cli);
             }
-            match self.pick_harness(&place, &order, Some(&t.cli), t.access, &avoid, &|h| self.task_model(t, &role, h)) {
+            match self.pick_harness(&place, &order, Some(&t.cli), t.access, &avoid, &|h| self.task_choice(t, &role, h).model) {
                 Err(Idle { why, spent }) => {
                     if why.contains(crate::git::NO_REPO) && t.waiting != why {
                         self.say(
@@ -810,14 +799,14 @@ impl Engine {
     }
 
     fn launch(self: &Arc<Self>, p: &Project, m: &Mission, t: &Task, role: Role, harness: String) -> Result<()> {
-        let model = self.task_model(t, &role, &harness);
+        let choice = self.task_choice(t, &role, &harness);
         // Continuing its own session saves the agent from reading everything again.
         let session = self
             .db
             .list::<Run>(&m.project, &m.id)?
             .into_iter()
             .rfind(|r| r.task == t.id)
-            .filter(|r| r.harness == harness && r.model == model && r.status == RunStatus::Completed)
+            .filter(|r| r.harness == harness && r.model == choice.model && r.status == RunStatus::Completed)
             .map(|r| r.session)
             .unwrap_or_default();
         // The role may have been given more since the user approved the plan.
@@ -840,8 +829,12 @@ impl Engine {
             role: role.name.clone(),
             role_version: role.version,
             harness: harness.clone(),
-            model,
+            model: choice.model.clone(),
             used_model: String::new(),
+            effort: choice.effort.clone(),
+            wanted_effort: choice.wanted.clone(),
+            used_effort: String::new(),
+            ultracode: choice.ultracode,
             status: RunStatus::Running,
             session,
             pid: 0,
@@ -855,6 +848,7 @@ impl Engine {
             reported: false,
         };
         self.db.put(&run)?;
+        self.tell_choice(&run, &choice)?;
         let t = self.db.update::<Task>(&t.id, |t| {
             t.status = TaskStatus::Running;
             t.waiting.clear();
@@ -1133,10 +1127,9 @@ impl Engine {
         }
         let _turn = harness::start_turn(&self.cfg.harness[&run.harness].command).await;
         let mut c = self.confined(&run.harness, &["export".into(), run.session.clone()])?;
-        c.stdin(std::process::Stdio::null()).kill_on_drop(true);
-        let o = tokio::time::timeout(Duration::from_secs(20), c.output()).await??;
-        ensure!(o.status.success(), "{}", clip(&String::from_utf8_lossy(&o.stderr), 300));
-        let sum = harness::acp::exported_tokens(&serde_json::from_slice(&o.stdout)?, run.started.as_millisecond());
+        let at = self.paths.data.join("login/opencode").join(format!("login-{id}"));
+        let said = crate::launch::whole_answer(&mut c, &at, Duration::from_secs(20)).await?;
+        let sum = harness::acp::exported_tokens(&serde_json::from_slice(&said)?, run.started.as_millisecond());
         self.db.update::<Run>(id, |r| {
             r.usage = Usage { tool_calls: r.usage.tool_calls, ..sum };
         })?;
@@ -1183,6 +1176,21 @@ impl Engine {
             Event::Model(m) => {
                 self.db.update::<Run>(id, |r| r.used_model = m)?;
             }
+            Event::Effort(e) => {
+                self.db.update::<Run>(id, |r| r.used_effort = e)?;
+            }
+            Event::Levels(model, efforts) => {
+                self.db.update::<HarnessState>(name, |h| h.learn_levels(&model, efforts))?;
+                self.renew_picks(name)?;
+            }
+            Event::NoModel(why) => {
+                let r = self.db.get::<Run>(id)?;
+                let text = tr!("could not use the model {0}, so the usual one is used: {1}", self.cli(name).title(&r.model), why);
+                self.db.log(id, "notice", &text, Value::Null)?;
+                if self.turned_down(name, &r.model)? {
+                    self.say(&r.chat, &r.mission, "system", "notice", &format!("{}: {text}", setup::title(name)), Value::Null)?;
+                }
+            }
             Event::Notice(t) => self.db.log(id, "notice", &t, Value::Null)?,
             Event::Again(t) => self.db.log(id, "prompt", &t, json!({"again":true}))?,
         }
@@ -1211,10 +1219,13 @@ impl Engine {
         if !r.error.is_empty() {
             self.db.log(run, "error", &r.error, Value::Null)?;
         }
+        if r.reported || matches!(end, End::Done(_)) {
+            self.proven(&r.harness, &r.model)?;
+        }
         match end {
             _ if r.reported => {}
             End::Limited { until, detail } => {
-                self.mark_harness(&r.harness, "limited", detail, *until)?;
+                self.no_turns_left(&r.harness, &r.model, &r.used_model, detail, *until)?;
                 self.announce("quota", &r.project, json!({"cli":r.harness,"until":until,"detail":detail}));
             }
             End::Login(d) => self.mark_harness(&r.harness, "login", d, None)?,
@@ -1273,6 +1284,14 @@ impl Engine {
             }
             End::Failed(e) => {
                 let note = self.handoff(p, &t, run, &e).await;
+                // Not the agent's failure either: another version does the same work.
+                if self.model_failed(run, &e)? {
+                    self.unless_cancelled(task, |t| {
+                        t.status = TaskStatus::Pending;
+                        t.handoff = note;
+                    })?;
+                    return Ok(());
+                }
                 self.db.update::<Task>(task, |t| t.handoff = note)?;
                 self.fail_attempt(task, &e)
             }
@@ -1634,11 +1653,6 @@ impl Engine {
                 f(p);
             }
         })
-    }
-
-    /// Whether a CLI is known to have this model, or does not say what it has.
-    fn offers(&self, harness: &str, model: &str) -> bool {
-        self.db.find::<HarnessState>(harness).ok().flatten().is_none_or(|h| h.models.is_empty() || h.models.iter().any(|m| m == model))
     }
 }
 

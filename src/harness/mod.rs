@@ -8,6 +8,7 @@ use crate::{
     config::{Access, Protocol},
     lang,
     model::{QuotaWindow, Time, Usage, now},
+    models::{self, Offer},
     os::{self, TAG},
     sandbox::{self, Policy},
 };
@@ -86,9 +87,15 @@ pub enum Event {
     Usage(Usage),
     Quota(Vec<QuotaWindow>),
     /// Models that the CLI offers.
-    Models(Vec<String>),
+    Models(Vec<Offer>),
+    /// The levels of thinking that this model has.
+    Levels(String, Vec<String>),
     /// The model that really works on this; the one asked for may be gone.
     Model(String),
+    /// The one asked for cannot be used, and why.
+    NoModel(String),
+    /// How hard it really thinks.
+    Effort(String),
     Notice(String),
     /// Another turn begins in the same run, with these words. On some accounts each one counts.
     Again(String),
@@ -311,7 +318,11 @@ impl Proc {
 pub const SILENT: &str = "no sign of life";
 
 static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(hit|reached|exceeded).{0,40}\b(limit|quota)\b|usage limit|quota (exceeded|exhausted|reached)|RESOURCE_EXHAUSTED|rate.?limit|too many requests|\b429\b|out of (credits|premium requests)|insufficient.{0,12}(credit|quota)").unwrap()
+    Regex::new(r"(?i)(hit|reached|exceeded).{0,40}\b(limit|quota)\b|usage limit|quota (exceeded|exhausted|reached)|RESOURCE_EXHAUSTED|rate.?limit|too many requests|\b429\b|out of (your |ai |usage |extra )*(credits|usage|premium requests)|insufficient.{0,12}(credit|quota|balance|funds)|balance is too low|spend(ing)?.(cap|limit)|payment required|usage is exhausted|(error|status|http)( code)?\W{0,2}402\b").unwrap()
+});
+/// Gone until somebody pays; no hour of the day brings it back.
+static MONEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)out of (your |ai |usage |extra )*(credits|usage)|insufficient.{0,12}(credit|balance|funds)|balance is too low|spend(ing)?.(cap|limit)|payment required|(error|status|http)( code)?\W{0,2}402\b").unwrap()
 });
 static LOGIN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)not (logged|signed) in|please (run )?/?(log|sign).?in|authentication (required|failed)|unauthori[sz]ed|invalid (api key|authentication)|oauth token|token (has )?expired|\b401\b|no auth(entication)? (info|credentials)").unwrap()
@@ -320,8 +331,10 @@ static LOGIN: LazyLock<Regex> = LazyLock::new(|| {
 /// Turn an error message into what the scheduler should do about it.
 pub fn classify(msg: &str) -> End {
     let detail: String = msg.trim().chars().take(1500).collect();
-    if LIMIT.is_match(msg) {
-        End::Limited { until: reset_time(msg), detail }
+    if models::is_model_trouble(msg) {
+        End::Failed(detail)
+    } else if LIMIT.is_match(msg) {
+        End::Limited { until: reset_time(msg).or_else(|| MONEY.is_match(msg).then(|| now() + SignedDuration::from_hours(12))), detail }
     } else if LOGIN.is_match(msg) {
         End::Login(detail)
     } else {
@@ -371,10 +384,29 @@ mod tests {
         {
             assert!(matches!(classify(m), End::Limited { .. }), "{m}");
         }
+        // Each maker's words for an empty purse. Waiting half an hour does not fill it.
+        for m in [
+            "Insufficient balance. Manage your billing here: https://opencode.ai/workspace/x/billing",
+            "Credit balance is too low",
+            "You're out of extra usage",
+            "You're out of usage credits",
+            "Your org is out of usage",
+            "Your workspace is out of credits",
+            "You hit your spend cap set in your workspace",
+            "Your AI credits balance is too low to continue",
+            "Out of AI credits",
+            "402 Payment Required",
+        ] {
+            let End::Limited { until: Some(t), .. } = classify(m) else { panic!("{m}") };
+            assert!(t.duration_since(now()).as_hours() >= 11, "{m}");
+        }
+        for m in ["Your included usage is exhausted", "Subscription quota exceeded. You can continue using free models."] {
+            assert!(matches!(classify(m), End::Limited { .. }), "{m}");
+        }
         for m in ["Not logged in · Please run /login", "Authentication required", "401 Unauthorized"] {
             assert!(matches!(classify(m), End::Login(_)), "{m}");
         }
-        for m in ["stream closed", "file has 4290 lines", "the author logged in twice"] {
+        for m in ["stream closed", "file has 4290 lines", "stopped at line 402", "the author logged in twice"] {
             assert!(matches!(classify(m), End::Failed(_)), "{m}");
         }
     }
