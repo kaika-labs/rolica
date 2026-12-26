@@ -7,6 +7,7 @@ mod common;
 use common::*;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     path::Path,
     process::Command,
     time::{Duration, Instant},
@@ -26,31 +27,46 @@ fn the_real_programs_work() {
     let env = |cli: &str| match cli {
         "claude" => format!("[harness.claude.env]\nANTHROPIC_BASE_URL = {url:?}\nANTHROPIC_API_KEY = \"none\"\n"),
         "copilot" => {
-            format!("[harness.copilot.env]\nCOPILOT_PROVIDER_BASE_URL = \"{url}/v1\"\nCOPILOT_MODEL = \"mock\"\nCOPILOT_OFFLINE = \"true\"\n")
+            format!(
+                "[harness.copilot.env]\nCOPILOT_PROVIDER_BASE_URL = \"{url}/v1\"\nCOPILOT_PROVIDER_WIRE_API = \"responses\"\nCOPILOT_MODEL = \"gpt-5.6-sol\"\nCOPILOT_OFFLINE = \"true\"\n"
+            )
         }
         _ => String::new(),
     };
     let tables: String =
         clis.iter().map(|c| format!("[harness.{c}]\nenabled = true\n{}{}", if *c == "agy" { "" } else { "login_check = []\n" }, env(c))).collect();
-    let tasks: Vec<Value> = driven
+    // By difficulty: two versions of the same line where the maker has them, and different levels of thinking.
+    let picks = |cli: &str| -> [&str; 2] {
+        match cli {
+            "claude" => ["claude-opus-5-5 low", "claude-opus-5-6 xhigh"],
+            "codex" => ["gpt-5.5-sol low", "gpt-5.6-sol high"],
+            "opencode" => ["mock/mock-1.0 low", "mock/mock-2.0 high"],
+            // Without an account it has only the model that its environment names.
+            _ => ["gpt-5.6-sol low", "gpt-5.6-sol high"],
+        }
+    };
+    let keys: Vec<(&str, usize, String)> = driven.iter().flat_map(|c| [(*c, 0, format!("{c}easy")), (*c, 1, format!("{c}hard"))]).collect();
+    let all: Vec<&str> = keys.iter().map(|(_, _, k)| k.as_str()).collect();
+    let tasks: Vec<Value> = keys
         .iter()
-        .map(|c| {
-            let mut t = task(c, "dev", &[], &[]);
-            t["cli"] = json!(c);
-            t["brief"] = json!(format!("KEY={c} NODE Make the file, exactly as this test describes it."));
+        .map(|(c, n, k)| {
+            let mut t = task(k, "dev", &[], &[]);
+            (t["cli"], t["difficulty"]) = (json!(c), json!(["easy", "hard"][*n]));
+            t["brief"] = json!(format!("KEY={k} NODE Make the file, exactly as this test describes it."));
             t
         })
-        .chain([task("check", "qa", &driven, &[])])
+        .chain([task("check", "qa", &all, &[])])
         .collect();
     let mut rules = leader(json!(tasks));
     rules.push(json!({"match":"KEY=check","steps":[pass()]}));
+    let thinks = |name: &str| json!({"name":name,"tool_call":true,"reasoning":true,"variants":{"low":{"reasoningEffort":"low"},"high":{"reasoningEffort":"high"}}});
     let w = World::prepare(vec![rules], &format!("official_only = {}\n{tables}", here.is_none()), |d| {
         let h = d.join("home");
         for p in [".codex", ".config/opencode"] {
             std::fs::create_dir_all(h.join(p)).unwrap();
         }
         std::fs::write(h.join(".codex/config.toml"), format!("model = \"mock\"\nmodel_provider = \"mock\"\n[model_providers.mock]\nname = \"mock\"\nbase_url = \"{url}/v1\"\nwire_api = \"responses\"\nrequest_max_retries = 0\nstream_max_retries = 0\n")).unwrap();
-        std::fs::write(h.join(".config/opencode/opencode.json"), json!({"model":"mock/mock","small_model":"mock/mock","autoupdate":false,"provider":{"mock":{"npm":"@ai-sdk/openai-compatible","name":"mock","options":{"baseURL":format!("{url}/v1"),"apiKey":"x"},"models":{"mock":{"name":"mock","tool_call":true}}}}}).to_string()).unwrap();
+        std::fs::write(h.join(".config/opencode/opencode.json"), json!({"model":"mock/mock-1.0","small_model":"mock/mock-1.0","autoupdate":false,"provider":{"mock":{"npm":"@ai-sdk/openai-compatible","name":"mock","options":{"baseURL":format!("{url}/v1"),"apiKey":"x"},"models":{"mock-1.0":thinks("Mock 1.0"),"mock-2.0":thinks("Mock 2.0")}}}}).to_string()).unwrap();
     });
 
     // One command installs them all, and each is what its maker published.
@@ -85,6 +101,10 @@ fn the_real_programs_work() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mock_model.py");
     let python = if cfg!(windows) { "python" } else { "python3" };
     let mut model = Command::new(python).arg(script).arg(port.to_string()).arg(w.path().join("model.log")).spawn().unwrap();
+    for c in &driven {
+        let [easy, hard] = picks(c);
+        w.act("cli.models", json!({"name":c,"picks":[format!("easy {easy}"), format!("hard {hard}")]})).unwrap();
+    }
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let id = w.plan();
         w.act("mission.approve", json!({"id":id,"version":1})).unwrap();
@@ -97,19 +117,26 @@ fn the_real_programs_work() {
             std::thread::sleep(Duration::from_millis(500));
         };
         let mut wrong = vec![];
-        for c in &driven {
+        let asked: Vec<Value> = read(w.path().join("model.log")).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        for (cli, n, c) in &keys {
             let runs = World::runs(&s, c);
             let log = runs.last().map(|r| w.act("run.log", json!({"id":r["id"]})).unwrap().to_string()).unwrap_or_default();
             let hidden = !log.contains("PRIVATE") || s["strength"]["reads"] != true;
             let ok =
-                hidden && runs.len() == 1 && runs[0]["harness"] == *c && runs[0]["status"] == "completed" && log.contains(&format!("made-by-{c}"));
+                hidden && runs.len() == 1 && runs[0]["harness"] == *cli && runs[0]["status"] == "completed" && log.contains(&format!("made-by-{c}"));
             let ok = ok && w.diff(&id).contains(&format!("+made-by-{c}"));
             // Said by the scripted model, and not by one that the program found elsewhere.
             let ok = ok && World::task(&s, c)["report"]["summary"] == format!("Made the file for {c} and looked at it.");
+            // What was chosen is what the maker was asked for, in every request of this task.
+            let (model, effort) = picks(cli)[*n].split_once(' ').unwrap();
+            let model = model.trim_start_matches("mock/");
+            let sent: BTreeSet<String> = asked.iter().filter(|l| l["key"] == **c && l["reply"][1] != "Untitled").map(|l| format!("{} {}", l["model"], l["effort"]).replace('"', "")).collect();
+            println!("{c}: chosen {}; asked for {sent:?}; shown {} {}", picks(cli)[*n], runs[0]["used_model"], runs[0]["used_effort"]);
+            let ok = ok && sent.iter().eq([&format!("{model} {effort}")]);
             println!("{c}: {}", if ok { "ok" } else { "FAILED" });
             if !ok {
                 println!("{runs:?}\n{}\n{log}\n", World::task(&s, c)["report"]);
-                wrong.push(*c);
+                wrong.push(c.as_str());
             }
         }
         println!("after {} seconds: {}", begun.elapsed().as_secs(), s["mission"][0]["status"]);

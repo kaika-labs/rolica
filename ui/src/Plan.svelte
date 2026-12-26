@@ -2,6 +2,7 @@
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
   import { tr } from './lang.svelte.js'
+  import { LEVEL, harness, withWhat } from './lib.js'
   import { act, store } from './store.svelte.js'
 
   /** The plan as the user decides on it: who does what, and what the team would be allowed to do. */
@@ -10,6 +11,14 @@
   let open = $derived(now && mission.status === 'awaiting_approval')
   let tasks = $derived(mission ? store.tasks(mission.id) : [])
   let busy = $state(false)
+  $effect(() => {
+    if (open) store.askWho(mission.id)
+  })
+  /** "Hard · Claude · Opus 5.6, high" */
+  const by = (t) => {
+    const w = store.who[t.id]
+    return w ? [LEVEL[w.difficulty], w.cli && harness(w.cli).name, withWhat(w.title || tr`the usual model`, w.effort, w.ultracode)].filter(Boolean).join(' · ') : ''
+  }
 
   let allowed = $derived.by(() => {
     if (!mission) return []
@@ -38,7 +47,7 @@
     {#if !brief}{#if mission.goal}<p class="goal">{mission.goal}</p>{/if}<ol>
       {#each tasks as t (t.id)}
         <li><button onclick={() => (store.openMission(mission.id), (store.view.task = t.id))}>
-          <Avatar role={t.role} size={30} /><span class="grow"><span>{t.title}</span><small>{store.role(t.role)?.title ?? t.role}</small></span>
+          <Avatar role={t.role} size={30} /><span class="grow"><span>{t.title}</span><small>{store.role(t.role)?.title ?? t.role}</small>{#if by(t)}<small class="by">{by(t)}</small>{/if}</span>
         </button></li>
       {/each}
     </ol>{/if}
@@ -58,6 +67,7 @@
   .head { display: grid; overflow-wrap: anywhere; }
   small { display: block; color: var(--dim); font-size: var(--tiny); }
   .open .head small { color: var(--you-text); font-weight: 600; }
+  .by { color: var(--soft); }
   .goal { color: var(--soft); font-size: 0.95rem; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; max-height: 14rem; overflow-y: auto; }
   ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.15rem; }
   li button { width: 100%; display: flex; align-items: center; gap: 0.75rem; padding: 0.4rem 0.5rem; margin: 0 -0.5rem; border-radius: 0.6rem; line-height: 1.35; }

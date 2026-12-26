@@ -60,6 +60,56 @@ export const KIND = {
   get skill() { return [tr`Skills`, 'skill', 'skill'] },
   get plugin() { return [tr`Extensions`, 'plugin', 'box'] },
 }
+export const LEVELS = ['easy', 'normal', 'hard', 'hardest']
+export const LEVEL = {
+  get easy() { return tr`Easy` },
+  get normal() { return tr`Normal` },
+  get hard() { return tr`Hard` },
+  get hardest() { return tr`Hardest` },
+}
+/** Levels of thinking to choose from when the maker does not tell. */
+export const USUAL = ['low', 'medium', 'high', 'xhigh', 'max']
+export const effortName = (e) => ({ none: tr`no thinking`, minimal: tr`minimal`, low: tr`low`, medium: tr`medium`, high: tr`high`, xhigh: tr`very high`, max: tr`highest`, ultra: tr`ultra` })[e] ?? e
+
+const named = (o) => (!o.version || o.name.includes(o.version) ? o.name : `${o.line} ${o.version}`)
+/** What people call this model of an assistant: "Opus 5.6". */
+export const title = (h, id) => {
+  const o = [...(h?.models ?? []), ...(h?.once ?? [])].find((o) => o.id === id)
+  return o ? named(o) : (id ?? '')
+}
+/** "Opus 5.6, high, ultracode" */
+export const withWhat = (name, effort, ultracode) => [name, effort && effortName(effort), ultracode && 'ultracode'].filter(Boolean).join(', ')
+/** ok, unproven or gone, as in `src/models.rs`. */
+export const standing = (h, id) => {
+  const has = (l) => l?.includes(id)
+  if (!id) return 'ok'
+  if (has(h.bad) || has(h.refused)) return 'gone'
+  if (!h.listed || has(h.proven) || h.models.some((o) => o.id === id)) return 'ok'
+  return !h.free || h.once?.some((o) => o.id === id) ? 'gone' : 'unproven'
+}
+/** The models of an assistant by what they are called, each with its versions, the newest first. `model` is among them even when it is gone. */
+export function group(h, model) {
+  const lost = h.models.some((o) => o.id === model) ? null : h.once?.find((o) => o.id === model)
+  const out = new Map()
+  for (const o of [...h.models, ...(lost ? [{ ...lost, old: true }] : [])]) {
+    const from = o.id.includes('/') ? o.id.split('/')[0] : ''
+    const key = `${from}/${o.line.toLowerCase()}`
+    if (!out.has(key)) out.set(key, { key, from, name: o.line, all: [], old: true })
+    const g = out.get(key)
+    g.all.push(o)
+    g.old &&= !!o.old
+  }
+  const all = [...out.values()]
+  const many = new Set(all.map((g) => g.from)).size > 1
+  const num = (o) => o.version.split('.').map((n) => n.padStart(4, '0')).join('.')
+  for (const g of all) {
+    if (many && g.from) g.name = `${g.name} (${g.from})`
+    // Two that share a number are told apart by their whole names.
+    const twins = (o) => g.all.filter((x) => !x.latest && x.version === o.version).length > 1
+    g.all = g.all.map((o) => ({ ...o, label: !o.version || twins(o) ? o.id.split('/').pop() : o.version })).sort((a, b) => !!b.latest - !!a.latest || num(b).localeCompare(num(a)))
+  }
+  return all
+}
 export const windowName = (n) => {
   const known = { five_hour: tr`5 hours`, seven_day: tr`This week`, month: tr`This month` }
   if (known[n]) return known[n]

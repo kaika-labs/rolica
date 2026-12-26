@@ -440,7 +440,7 @@ fn cli_models(v: &Value) {
         .map(|o| {
             let levels: Vec<String> = o.efforts.iter().map(|e| if *e == o.effort { tr!("{0} (usual)", e) } else { e.clone() }).collect();
             let levels = if o.open { tr!("does not tell its thinking levels").into() } else { levels.join(" ") };
-            vec![o.id.clone(), if o.latest { tr!("always the newest, now {0}", o.title()) } else { o.title() }, levels]
+            vec![o.id.clone(), if o.latest { tr!("Always the newest ({0})", o.title()) } else { o.title() }, levels]
         })
         .collect();
     table(&rows);

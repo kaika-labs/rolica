@@ -1,5 +1,6 @@
 <script>
   import Icon from './Icon.svelte'
+  import Picks from './Picks.svelte'
   import Sure from './Sure.svelte'
   import { tr } from './lang.svelte.js'
   import { clock, count, harness, left, size, windowName } from './lib.js'
@@ -63,11 +64,11 @@
         {#if p.state !== 'login' && h.kept === 'rolica'}<p class="kept"><Icon name="lock" size={16} />{tr`Rolica keeps this login encrypted`}</p>
         {:else if p.state !== 'login' && h.kept === 'file'}<div class="kept open"><Icon name="lock" size={16} /><span class="grow">{tr`${x.name} keeps this login in a file by itself, not encrypted. Sign in once more here, and the team uses a login that Rolica keeps encrypted.`}</span><button class="btn small" onclick={() => act('setup.login', { name: p.name })}>{tr`Sign in`}</button></div>{/if}
         <details class="more">
-          <summary>{used?.week ? tr`The team used ${count(used.week)} tokens in 7 days` : tr`Details`}</summary>
+          <summary>{used?.week ? tr`The team used ${count(used.week)} tokens in 7 days` : tr`Details`}{#if h.picks.some((r) => r.standing === 'gone')}<span class="lost">{tr`A model you chose is not offered any more`}</span>{/if}</summary>
           <div class="opts">
             {#if used}<p class="small soft">{tr`Last 5 hours ${count(used.five_hours)}, today ${count(used.day)}, 7 days ${count(used.week)} tokens in ${used.runs} turns of work.`}</p>{/if}
             {#if h.measured}<p class="small dim">{tr`Last asked the maker at ${clock(h.measured)}`}</p>{/if}
-            <label class="f">{tr`Usual AI model`}<select class="field" value={store.setting(`harness.${p.name}.model`) ?? ''} onchange={(e) => set(p.name, 'model', e.target.value)}><option value="">{tr`The maker's own choice`}</option>{#each h.models as m}<option>{m}</option>{/each}{#if store.setting(`harness.${p.name}.model`) && !h.models.includes(store.setting(`harness.${p.name}.model`))}<option>{store.setting(`harness.${p.name}.model`)}</option>{/if}</select></label>
+            <div class="all"><Picks {h} /></div>
             <label class="switch"><input type="checkbox" checked={store.setting(`harness.${p.name}.on_request`)} onchange={(e) => set(p.name, 'on_request', e.target.checked)} /><span>{tr`Keep this account back`}<br /><small class="hint">{tr`Only for work that names ${x.name} in the plan, never as a stand-in for another account. Good for an account with few turns.`}</small></span></label>
             <label class="f">{tr`People who may use it at the same time`}<input class="field" type="number" min="1" max="32" value={store.setting(`harness.${p.name}.max_parallel`)} onchange={(e) => +e.target.value && set(p.name, 'max_parallel', +e.target.value)} /></label>
             <div class="row wrap">{#if p.newest && !p.update}<span class="new"><Icon name="check" size={16} />{tr`This is the newest version`}</span>{:else}<button class="btn small" disabled={working(p)} onclick={() => install(p.name)}><Icon name="refresh" size={16} />{tr`Look for a new version and install it`}</button>{/if}<button class="btn small quiet" onclick={() => act('setup.login', { name: p.name })}>{tr`Change account`}</button>{#if h.kept === 'rolica'}<Sure cls="btn small quiet" ask={tr`Press again to sign out`} onsure={() => act('cli.forget', { name: p.name })}>{tr`Sign out`}</Sure>{/if}<button class="btn small quiet" onclick={() => set(p.name, 'enabled', false)}>{tr`Do not use for now`}</button></div>
@@ -111,8 +112,9 @@
   .bar { display: block; height: 0.6rem; border-radius: 0.4rem; background: var(--lift); overflow: hidden; margin: 0.35rem 0 0.25rem; }
   .bar u { display: block; height: 100%; border-radius: inherit; transition: width 0.7s var(--ease); }
   summary { padding: 0.4rem 0; cursor: pointer; color: var(--soft); font-size: 0.93rem; }
+  .lost { color: var(--you-text); font-weight: 500; margin-left: 0.8rem; }
   .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; padding-top: 0.9rem; align-items: end; }
-  .opts > p, .opts > .row { grid-column: 1 / 3; }
+  .opts > p, .opts > .row, .opts > .all { grid-column: 1 / 3; }
   .list { padding: 0.3rem 1.3rem; }
   .list .top { padding: 0.75rem 0; border-top: 1px solid var(--line); }
   .list .top:first-child { border-top: 0; }

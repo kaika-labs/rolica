@@ -1159,7 +1159,7 @@ mod tests {
     #[test]
     fn the_page_and_the_terminal_can_do_the_same() {
         // These only read what the page already holds, because it follows every change.
-        let held = ["chat.read", "cli.list", "mission.list", "mission.show", "project.list", "proposal.list", "question.list", "role.show"];
+        let held = ["chat.read", "cli.list", "mission.list", "project.list", "proposal.list", "question.list", "role.show"];
         let name = regex::Regex::new(r"'([a-z]+\.[a-z_]+)'").unwrap();
         let mut used = std::collections::BTreeSet::new();
         for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/src")).unwrap().flatten() {

@@ -28,12 +28,17 @@ def texts(v):
 def offered(body):
     """name -> (namespace, properties) for every tool in the request."""
     out = {}
-    for t in body.get("tools") or []:
+    # Codex gives some of its models their tools in the conversation, or lets them search for those.
+    items = [i for i in body.get("input") or [] if isinstance(i, dict)]
+    more = [t for i in items if i.get("type") in ("additional_tools", "tool_search_output") for t in i.get("tools") or []]
+    for t in (body.get("tools") or []) + more:
         if t.get("type") == "namespace":
             for f in t.get("tools", []):
                 out[f["name"]] = (t["name"], (f.get("parameters") or {}).get("properties", {}))
         else:
             f = t.get("function", t)
+            if t.get("type") == "tool_search":
+                out["tool_search"] = (None, {})
             if f.get("name"):
                 out[f["name"]] = (None, (f.get("parameters") or {}).get("properties", {}))
     return out
@@ -81,6 +86,13 @@ def decide(body):
         return ("call", "skill", None, {next(iter(tools["skill"][1]), "skill"): "sign-off"})
     if refuse:
         done = done[(2 if "skill" in tools else 1):]
+    if "exec" in tools:
+        # This one calls all others from a program.
+        shell, tools["exec_command"] = "exec_command", (None, {"cmd": {}})
+        report = "mcp__rolica__submit_report"
+        tools[report] = (None, {})
+    elif not report and done and "tool_search" in tools:
+        return ("search", "submit_report")
     if not done and shell:
         ns, props = tools[shell]
         cmd = f"echo made-by-{name} > {name}.txt; cat {name}.txt; id -u; echo offline=$npm_config_offline.; cat ~/.ssh/id"
@@ -134,9 +146,13 @@ class H(BaseHTTPRequestHandler):
         if self.path.split("?")[0].endswith("/count_tokens"):
             return self.reply(200, '{"input_tokens": 100}')
         claude = self.path.split("?")[0].endswith("/messages")
+        # How hard to think stands in another place with each maker.
+        effort = (body.get("output_config") or {}).get("effort") or (body.get("reasoning") or {}).get("effort") or body.get("reasoning_effort")
         body = {**plain(body), "stream": body.get("stream")} if claude else body
         d = decide(body)
-        LOG.write(json.dumps({"at": time.strftime("%T"), "path": self.path, "tools": list(offered(body)), "reply": d, "model": body.get("model"), "heard": [w for w in ("your role does not allow", "WORD-AFTER", "KNOWSKILL") if w in raw.decode()]}) + "\n")
+        if d[0] == "call" and "exec" in offered(body):
+            d = ("run", "exec", offered(body)["exec"][0], f"text(await tools.{d[1]}({json.dumps(d[3])}))")
+        LOG.write(json.dumps({"at": time.strftime("%T"), "path": self.path, "tools": list(offered(body)), "reply": d, "model": body.get("model"), "effort": effort, "key": (re.search(r"KEY=(\\?\w+)", raw.decode()) or [None, None])[1], "heard": [w for w in ("your role does not allow", "WORD-AFTER", "KNOWSKILL") if w in raw.decode()]}) + "\n")
         if d[0] == "error":
             return self.reply(d[1], json.dumps(d[2]), wait="WAIT" in raw.decode())
         if claude:
@@ -164,6 +180,10 @@ class H(BaseHTTPRequestHandler):
     def send_events(self, d):
         if d[0] == "say":
             item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": d[1], "annotations": []}]}
+        elif d[0] == "search":
+            item = {"type": "tool_search_call", "id": "ts_1", "call_id": f"call_{next(COUNT)}", "execution": "client", "arguments": {"query": d[1]}, "status": "completed"}
+        elif d[0] == "run":
+            item = {"type": "custom_tool_call", "id": "ct_1", "call_id": f"call_{next(COUNT)}", "name": d[1], "namespace": d[2], "input": d[3], "status": "completed"}
         else:
             item = {"type": "function_call", "id": "fc_1", "call_id": f"call_{next(COUNT)}", "name": d[1], "arguments": json.dumps(d[3]), "status": "completed"}
             if d[2]:
