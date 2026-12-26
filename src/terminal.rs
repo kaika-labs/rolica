@@ -445,7 +445,11 @@ fn cli_models(v: &Value) {
         .collect();
     table(&rows);
     let now: Vec<String> = v["picks"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|p| format!("--picks \"{p}\"")).collect();
-    say!("\nTo change it, name all lines: rolica cli models {0} {1}\nDifficulties: easy, normal, hard, hardest. A - leaves the model to the maker.", st.name, now.join(" "));
+    say!(
+        "\nTo change it, name all lines: rolica cli models {0} {1}\nDifficulties: easy, normal, hard, hardest. A - leaves the model to the maker.",
+        st.name,
+        now.join(" ")
+    );
 }
 
 fn mission(m: &Value, tasks: &[Value], who: &Value) {

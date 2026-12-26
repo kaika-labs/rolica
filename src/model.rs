@@ -1,5 +1,8 @@
 //! Everything Rolica stores. Records are plain JSON so new fields only need a default.
-use crate::{config::Access, models::{Level, Offer, Row}};
+use crate::{
+    config::Access,
+    models::{Level, Offer, Row},
+};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

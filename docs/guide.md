@@ -73,7 +73,7 @@ Then you get a **plan**: the tasks, who does each one, and in what order. Under 
 
 Three answers are possible: **Agree, start**, **Change it** (say what, and the leader revises the plan), or **Drop**. The team stays within what you agreed to. The leader may add a few tasks afterwards, but not new rights.
 
-Before you agree, you can click a task and choose *Who does it*: the role, the CLI and the model.
+Before you agree, you can click a task and choose *Who does it*: the role, how difficult it is, the CLI, the model with its version, and how hard to think. The card shows this for every task.
 
 In a terminal:
 
@@ -85,6 +85,8 @@ rolica mission show last
 rolica mission approve last
 rolica mission reject last "Shorter, and without the second reviewer"
 rolica mission assign last TASK --cli codex --role writer
+rolica mission assign last TASK --difficulty hard
+rolica mission assign last TASK --cli claude --model claude-opus-5-5 --effort xhigh
 ```
 
 `last` stands for the newest mission. `rolica mission show` prints the ids and keys the other commands ask for.
@@ -225,7 +227,7 @@ For each account you can choose:
 
 - *Keep this account back*: only for work that names it in the plan, never as a stand-in. Good for accounts with few turns.
 - *Do not use for now*
-- *Usual AI model*
+- *AI models by difficulty*: see [below](#models-versions-and-thinking-levels)
 - *People who may use it at the same time*
 
 ```bash
@@ -235,12 +237,34 @@ rolica cli retry claude                                 # use one again that was
 rolica cli forget codex                                 # take its login away from Rolica
 rolica settings set harness.codex.on_request true       # keep back
 rolica settings set harness.copilot.enabled false
-rolica settings set harness.claude.model opus
 rolica settings set harness.claude.max_parallel 2
 rolica settings set harness.agy.max_access read         # only reads and checks
 ```
 
-**New versions.** Rolica asks the makers every few hours. If there is a new one, a button *Update to …* appears; if you have the newest, nothing is fetched again. In the terminal `rolica setup install claude` does the same, and `rolica cli check` asks at once.
+### Models, versions and thinking levels
+
+The leader rates every task as *easy*, *normal*, *hard* or *hardest*. Each CLI has a list that says which model does that work and how hard it thinks. Until you change a line, Rolica suggests the list, and a usual model that you set earlier stays the one for normal work.
+
+Each line has a model, a version and a level. Rolica asks the CLI itself what there is, and shows only the levels that this version has.
+
+- **Version.** With Claude you can choose *Always the newest*, which also says which one that is now, or one version that stays. The other CLIs only have fixed versions.
+- **A version that is not on the list.** For Claude and Codex, choose *Another one, by its name…* and type it. It says *not confirmed yet* until somebody has worked with it.
+- **Two lines of the same difficulty.** The second steps in when the first has no turns left.
+- **A version is withdrawn.** You are told, a version of the same line works in its place, and your choice stays as it is.
+- **A level the model does not have.** The nearest one is used, and you are told.
+
+The leader can only use what is on your lists. You can choose anything for a single task before you agree to the plan, and a role can have a model or level of its own on *Team*.
+
+**Ultracode** is a switch for the newer Claude models. Claude Code then plans the work and has many helpers do it at once. It is thorough and uses up your turns many times faster, so it is off until you switch it on in a line or for a task. The helpers stay within the limits of the task, and stopping the task stops them too.
+
+```bash
+rolica cli models claude                                # what there is, and who does which work
+rolica cli models claude --picks "easy haiku low" --picks "normal opus" --picks "hard claude-opus-5-5 high" --picks "hardest opus max"
+rolica cli models claude --picks "hard opus high ultracode"   # this one line does all the work
+rolica cli models claude --picks ""                     # back to the suggestion
+```
+
+**New versions of the CLIs.** Rolica asks the makers every few hours. If there is a new one, a button *Update to …* appears; if you have the newest, nothing is fetched again. In the terminal `rolica setup install claude` does the same, and `rolica cli check` asks at once.
 
 **Only genuine programs.** Rolica compares each CLI with what its maker released and does not run one that was altered or is of unknown origin. The button *Install the genuine version* repairs that.
 
@@ -270,7 +294,8 @@ What a role can define:
 | `access` | `read`: look only. `verify`: try things in a copy that is thrown away. `write`: may change files |
 | `gate` | It judges the work of others and may send it back |
 | `harnesses` | CLIs in order of preference. Another one takes over when these have no quota |
-| `models`, `effort` | Model for each CLI; `low`, `medium` or `high` thinking |
+| `difficulty` | How difficult its work usually is: `easy`, `normal`, `hard`, `hardest`. Counts where the leader does not rate the work |
+| `models`, `efforts`, `effort` | Only if this role always needs the same: model for each CLI, thinking level for each CLI or for all of them |
 | `skills`, `mcps`, `plugins` | What it gets from the toolbox |
 | `tools` | Only these tools may be used |
 | `deny` | These tools may not be used |
@@ -281,7 +306,8 @@ What a role can define:
 ```bash
 rolica role list
 rolica role show writer
-rolica role save writer --models claude=opus --deny web
+rolica role save writer --difficulty hard --deny web
+rolica role save writer --models claude=opus --efforts claude=high
 rolica role history writer
 rolica role revert writer 1
 rolica role remove lesson-planner
@@ -554,7 +580,7 @@ rolica settings set marketplaces '["anthropics/skills","my-team/skills"]'
 | `allow_unsandboxed` | `false` | Work even if the computer cannot confine agents. **Less safe** |
 | `key_in_file` | `false` | Keep the key to the logins in a file. **Less safe** |
 | `port` | `4747` | Port of the page; takes effect after a restart |
-| `harness.NAME.…` | | `enabled`, `model`, `max_parallel`, `on_request`, `max_access` and more for each CLI |
+| `harness.NAME.…` | | `enabled`, `picks`, `model`, `max_parallel`, `on_request`, `max_access` and more for each CLI |
 
 ## Safety
 

@@ -80,12 +80,24 @@ fn is_false(b: &bool) -> bool {
 /// Up to version 1.0.1 only the names were kept.
 pub fn offers<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Offer>, D::Error> {
     let all = Vec::<Value>::deserialize(d)?;
-    all.into_iter()
-        .map(|v| match v {
-            Value::String(s) => Ok(Offer::named(&s)),
-            v => serde_json::from_value(v).map_err(serde::de::Error::custom),
-        })
-        .collect()
+    // Antigravity was kept with a name for every level of a model: gemini-helium-low, gemini-helium-high.
+    let levels = |base: &str| {
+        let all = all.iter().filter_map(|v| split(v.as_str()?)).filter(|(b, _)| *b == base);
+        sorted(all.map(|(_, e)| e.to_string()).collect())
+    };
+    let mut out: Vec<Offer> = vec![];
+    for v in &all {
+        let Some(name) = v.as_str() else {
+            out.push(serde_json::from_value(v.clone()).map_err(serde::de::Error::custom)?);
+            continue;
+        };
+        let several = split(name).map(|(base, _)| (base, levels(base))).filter(|(_, l)| l.len() > 1);
+        let (name, efforts) = several.unwrap_or((name, vec![]));
+        if !out.iter().any(|o| o.id == name) {
+            out.push(Offer { efforts, ..Offer::named(name) });
+        }
+    }
+    Ok(out)
 }
 
 /// "GPT-6-Luna" is version 6 of "GPT Luna". Without exactly one number that looks like a version it stays whole.
@@ -374,7 +386,12 @@ impl Pick {
             _ => bail!(tr!("\"{0}\" is not a choice of a model; write it like: hard opus high", line)),
         };
         ensure!(effort.is_empty() || rank(effort).is_some(), tr!("how hard to think is one of {0}", EFFORTS.join(", ")));
-        Ok(Pick { level: Level::parse(level)?, model: if *model == "-" { String::new() } else { model.to_string() }, effort: effort.into(), ultracode })
+        Ok(Pick {
+            level: Level::parse(level)?,
+            model: if *model == "-" { String::new() } else { model.to_string() },
+            effort: effort.into(),
+            ultracode,
+        })
     }
 
     pub fn line(&self) -> String {
@@ -530,7 +547,10 @@ impl HarnessState {
         let common = self.offer(&usual).or_else(|| self.models.iter().find(|o| usual.is_empty() && o.first));
         // Where neither names nor versions tell them apart, any choice would be a guess.
         let differ = fit.len() == 1 || fit.iter().any(|o| strength(o) != strength(fit[0]) || !o.version.is_empty());
-        if ladder && differ && let Some(weakest) = fit.iter().map(|o| strength(o)).min() {
+        if ladder
+            && differ
+            && let Some(weakest) = fit.iter().map(|o| strength(o)).min()
+        {
             let quick = fit.iter().filter(|o| strength(o) == weakest).max_by_key(newest).unwrap();
             let best = fit.iter().map(|o| strength(o)).max().unwrap();
             let strong = fit.iter().filter(|o| strength(o) == best).max_by_key(newest).unwrap();
@@ -773,7 +793,10 @@ mod tests {
             &json!({"models":{"availableModels":[{"modelId":"gemini-helium-high","name":"x"}]},"configOptions":[{"id":"model","category":"model","options":[{"value":"gemini-helium","name":"Gemini Helium"}]}]}),
         );
         assert_eq!(ids(&s), ["gemini-helium"]);
-        assert_eq!(ids(&of_session(&json!({"models":{"availableModels":[{"modelId":"auto","name":"Auto"},{"modelId":"auto","name":"Auto"}]}}))), ["auto"]);
+        assert_eq!(
+            ids(&of_session(&json!({"models":{"availableModels":[{"modelId":"auto","name":"Auto"},{"modelId":"auto","name":"Auto"}]}}))),
+            ["auto"]
+        );
     }
 
     #[test]
@@ -898,8 +921,13 @@ mod tests {
     #[test]
     fn what_was_kept_before_can_be_read() {
         let h: HarnessState =
-            serde_json::from_value(json!({"name":"claude","installed":true,"status":"ok","models":["opus","claude-opus-4-8"],"refused":["x"]})).unwrap();
+            serde_json::from_value(json!({"name":"claude","installed":true,"status":"ok","models":["opus","claude-opus-4-8"],"refused":["x"]}))
+                .unwrap();
         assert_eq!((ids(&h.models), h.models[1].version.as_str(), h.listed), (vec!["opus", "claude-opus-4-8"], "4.8", false));
+        let agy = json!({"name":"agy","installed":true,"status":"ok","models":["gemini-helium-high","gemini-helium-low","gemini-4-hydrogen-low","gemini-4-hydrogen-high","gpt-codex-max"]});
+        let agy: HarnessState = serde_json::from_value(agy).unwrap();
+        assert_eq!(ids(&agy.models), ["gemini-helium", "gemini-4-hydrogen", "gpt-codex-max"]);
+        assert_eq!((agy.models[0].efforts.join(" "), agy.models[2].efforts.len()), ("low high".into(), 0));
         let again: HarnessState = serde_json::from_value(serde_json::to_value(claude()).unwrap()).unwrap();
         assert_eq!(again.models, claude().models);
     }
@@ -913,7 +941,12 @@ mod tests {
         ] {
             assert!(is_model_trouble(s), "{s}");
         }
-        for s in ["You have hit your usage limit. Try again in 3 hours.", "the model declined the request", "file not found", "The model is not available: it is at capacity, try again later"] {
+        for s in [
+            "You have hit your usage limit. Try again in 3 hours.",
+            "the model declined the request",
+            "file not found",
+            "The model is not available: it is at capacity, try again later",
+        ] {
             assert!(!is_model_trouble(s), "{s}");
         }
     }

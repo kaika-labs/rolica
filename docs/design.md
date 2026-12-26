@@ -16,7 +16,8 @@ Một binary Rust chạy nền, giữ trạng thái trong SQLite, và phục v�
 | Trao đổi giữa agent | `src/team.rs` | Nhắn, hỏi, xem ai đang làm gì |
 | Công cụ cho agent | `src/mcp.rs` | MCP server của Rolica |
 | Khởi động agent | `src/launch.rs` | Tham số, công cụ, biến môi trường, giới hạn của một lượt chạy |
-| CLI | `src/harness/`, `src/clis.rs` | Claude (stream-json), Codex (app-server), còn lại qua ACP; hạn mức, model |
+| CLI | `src/harness/`, `src/clis.rs` | Claude (stream-json), Codex (app-server), còn lại qua ACP; hạn mức |
+| Model | `src/models.rs`, `src/choose.rs` | Model, phiên bản, mức suy nghĩ mà CLI có; danh sách của người dùng; chọn cho từng việc |
 | Cài đặt máy | `src/setup.rs`, `src/official.rs`, `src/fetch.rs` | Tải CLI từ nhà phát hành, đối chiếu chữ ký |
 | Kho | `src/store.rs`, `src/gate.rs`, `src/oauth.rs` | Skill, MCP server, plugin; cổng tới MCP server |
 | Hook và quy tắc công cụ | `src/hooks.rs` | Một cách gọi tên công cụ cho mọi CLI |
@@ -166,7 +167,7 @@ Chữ trong mã là tiếng Anh và cũng là khoá tra. `tr!("text {0}", x)` g�
 
 - Agent nói với nhau, viết báo cáo và ghi chú bằng tiếng Anh; `check_english` trả lại báo cáo viết bằng tiếng khác. Trưởng nhóm nói với người dùng bằng ngôn ngữ của giao diện.
 - Chữ tiếng Anh do agent viết có nút dịch. `translate.rs` nhờ một CLI đã đăng nhập, dùng model rẻ nhất, và nhớ bản dịch.
-- Thêm câu mới: sửa mã, thêm vào `lang/vi.json`, rồi `node tests/words.mjs` để Antigravity dịch phần còn thiếu của các ngôn ngữ khác.
+- Thêm câu mới: sửa mã, thêm vào `lang/vi.json`, rồi `node tests/words.mjs` để Antigravity dịch (tốn hạn mức của tài khoản đang đăng nhập) phần còn thiếu của các ngôn ngữ khác.
 - Cửa sổ dòng lệnh không vẽ được chữ thì `lang::for_console()` bỏ dấu tiếng Việt, hoặc chuyển sang tiếng Anh.
 
 ## CLI chính chủ
@@ -217,13 +218,36 @@ Hạn mức được hỏi mà không gọi model: Codex qua `account/rateLimits
 
 Mỗi adapter phân loại lỗi thành `Limited`, `Login` hoặc `Failed`. Với hai loại đầu, Rolica cho CLI đó nghỉ đến giờ mở lại, viết ghi chú bàn giao từ nhật ký (agent đã dừng không cần làm gì), rồi chạy tiếp trong cùng worktree bằng CLI khác. Lần chuyển này không tính là một lần thử hỏng. Danh sách `harnesses` của vai trò là thứ tự ưu tiên, không phải giới hạn.
 
+## Model, phiên bản và mức suy nghĩ
+
+**Mỗi CLI tự nói nó có gì**, không tốn hạn mức. Không có danh sách nào ghi cứng trong mã; `models` trong cấu hình chỉ giúp CLI không trả lời.
+
+| CLI | Hỏi ở đâu | Đặt bằng |
+|---|---|---|
+| Claude Code | `control_request` `initialize` qua stream-json; mức mặc định đọc từ `get_settings` sau khi chọn model | `--model`, `--effort` |
+| Codex | `model/list` của `app-server` | `model` và mức trong lượt nói |
+| OpenCode | `opencode models --verbose` (`variants` là các mức) | `session/set_config_option` |
+| Antigravity | `agy models`, ghép mức vào tên (`gemini-helium-high`); `of_agy` gộp lại thành model và mức | như trên |
+| Copilot | `models.list`; mức có khi chỉ hiện trong phiên | như trên |
+
+- `Offer` là một model gọi được. Tên ngắn của Claude (`opus`) luôn theo bản mới nhất, `latest` đánh dấu điều đó và `version` là bản hiện tại; tên đầy đủ thì cố định. Dòng model và phiên bản lấy từ trường CLI cho, không có thì đọc từ tên; không chắc thì để nguyên tên.
+- Qua ACP phải đặt model trước, đọc lại `configOptions` từ câu trả lời, rồi mới đặt mức. OpenCode chỉ báo các mức sau khi đổi model; đọc ở `session/new` thì mức bị bỏ qua mà không ai biết. CLI giả trong `src/fake.rs` cũng làm như vậy để giữ lỗi này không quay lại.
+- Claude và Codex khởi động được cả với tên không có thật, nên "khởi động được" không có nghĩa là có model. Tên gõ tay là chưa xác nhận cho đến khi một lượt chạy xong (`proven`). Ba CLI kia từ chối ngay.
+- Mức mà model không có thì đổi sang mức gần nhất và ghi thông báo. `Run` giữ cả điều đã yêu cầu và điều CLI nói là đã dùng (`used_model`, `used_effort`).
+
+**Chọn cho một việc** (`choose.rs`), theo thứ tự: người dùng chọn cho việc đó; trưởng nhóm chỉ đích danh, chỉ trong `picks`; model hoặc mức ghi riêng ở vai trò; độ khó qua `picks`. `picks` là các dòng `độ-khó model mức [ultracode]` của từng CLI. Độ khó không có dòng thì dùng dòng gần nhất, ngang nhau thì dòng mạnh hơn. Chuyển sang CLI khác thì giữ độ khó và bỏ tên model. Chưa đặt gì thì `suggest` tự lập danh sách và giữ `model` cũ cho việc vừa; nếu không có gì cho biết model nào mạnh hơn thì nó không đoán.
+
+**Bản đã chọn không còn:** cài đặt không bị sửa. Bản mới nhất cùng dòng làm thay, không có thì dòng `picks` gần nhất, kèm thông báo. Không lấy được danh sách thì không coi là đã mất.
+
+**Ultracode** cần đủ ba thứ: `Workflow` trong `--tools` và `--allowedTools`, `enableWorkflows` và `ultracode` trong settings của lượt chạy. Chỉ người dùng bật được. Agent con chạy trong cùng tiến trình CLI, nên cùng giới hạn và cùng hook; chúng không nộp được báo cáo thay agent chính. Lượt chạy chỉ kết thúc khi agent con đã xong, và lượt token được cộng từ `modelUsage` vì phần `usage` chỉ tính agent chính.
+
 ## Kiểm thử
 
 `tests/everywhere.rs` (ba hệ điều hành) và `tests/e2e.rs` (thêm phần riêng của Linux) chạy binary thật, giới hạn thật và Git thật. Agent là `rolica __fake-agent`, một ACP agent làm theo kịch bản JSON (`src/fake.rs`). Lỗi nào từng gặp ở lịch chạy hay sandbox thì có một kịch bản ở đó.
 
 `tests/twice.rs` làm mỗi hành động hai lần liền: lần hai phải cho kết quả y như cũ hoặc nói rõ vì sao không còn gì để làm. Hành động mới mà không có mặt ở đó thì bài kiểm thử hỏng.
 
-`tests/real.rs` cài năm CLI bản mới nhất từ hãng rồi cho Claude Code, Codex, OpenCode và Copilot làm một nhiệm vụ với model giả lập (`tests/mock_model.py`), nên không cần tài khoản. Nó tải vài trăm MB, vì vậy chỉ chạy khi được gọi: `cargo test --test real -- --ignored --nocapture`. `ROLICA_TEST_HERE="claude codex"` dùng CLI có sẵn trên máy.
+`tests/real.rs` cài năm CLI bản mới nhất từ hãng rồi cho Claude Code, Codex, OpenCode và Copilot làm một nhiệm vụ với model giả lập (`tests/mock_model.py`), nên không cần tài khoản. Bài này cũng xem yêu cầu gửi đi có đúng model, phiên bản và mức không, và agent con của Claude Code có ở trong giới hạn không. Antigravity không cho đổi địa chỉ model, nên chỉ đọc lại được trạng thái phiên. Nó tải vài trăm MB, vì vậy chỉ chạy khi được gọi: `cargo test --test real -- --ignored --nocapture`. `ROLICA_TEST_HERE="claude codex"` dùng CLI có sẵn trên máy.
 
 `tests/distros.sh` chạy `everywhere` trong container của nhiều distro Linux. `ROLICA_OTHER_WAY=1` chạy cùng bộ kiểm thử với cách giới hạn dự phòng.
 

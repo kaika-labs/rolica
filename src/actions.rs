@@ -185,7 +185,15 @@ pub const ACTIONS: &[Action] = &[
         ],
     ),
     act("task.diff", tr!("Changes made by a task"), &[must("id", tr!("Id of the task"))]),
-    act("task.retry", tr!("Do a task again with new guidance"), &[must("id", tr!("Id of the task")), may("text", Text, tr!("Guidance")), may("difficulty", Text, tr!("How difficult it is: easy, normal, hard or hardest"))]),
+    act(
+        "task.retry",
+        tr!("Do a task again with new guidance"),
+        &[
+            must("id", tr!("Id of the task")),
+            may("text", Text, tr!("Guidance")),
+            may("difficulty", Text, tr!("How difficult it is: easy, normal, hard or hardest")),
+        ],
+    ),
     act("run.log", tr!("The record of one agent run"), &[must("id", tr!("Id of the run")), may("before", Number, tr!("Before this line"))]),
     act("run.stop", tr!("Stop an agent; its task is handed out again"), &[must("id", tr!("Id of the run"))]),
     act("role.list", tr!("The roles and how well each one does"), &[]),
@@ -292,7 +300,11 @@ pub const ACTIONS: &[Action] = &[
         tr!("The models of a CLI, and which of them the team uses for easy, normal, hard and hardest work"),
         &[
             must("name", tr!("Name of the CLI")),
-            may("picks", List, tr!("The new list, for example \"hard opus high\": difficulty, model, thinking level; an empty one goes back to the suggestion")),
+            may(
+                "picks",
+                List,
+                tr!("The new list, for example \"hard opus high\": difficulty, model, thinking level; an empty one goes back to the suggestion"),
+            ),
         ],
     ),
     act("cli.check", tr!("Check the CLIs and quotas again now"), &[]),

@@ -592,7 +592,10 @@ impl Engine {
             self.can_be_chosen(cli, model, effort, ultracode)?;
         } else {
             ensure!(!ultracode, tr!("only Claude Code has ultracode"));
-            ensure!(model.is_empty() || self.cfg.harness.keys().any(|n| self.cli(n).offer(model).is_some()), tr!("no CLI has a model called {0}", model));
+            ensure!(
+                model.is_empty() || self.cfg.harness.keys().any(|n| self.cli(n).offer(model).is_some()),
+                tr!("no CLI has a model called {0}", model)
+            );
             ensure!(effort.is_empty() || EFFORTS.contains(&effort), tr!("how hard to think is one of {0}", EFFORTS.join(", ")));
         }
         let (mut model, mut effort) = (model.to_string(), effort.to_string());

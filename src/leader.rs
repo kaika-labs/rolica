@@ -97,9 +97,9 @@ impl Engine {
             }
             false => vec![],
         };
-        let harness = match self
-            .pick_harness(p, order, self.cfg.leader_harnesses.first().map(String::as_str), Access::Read, &avoid, &|h| self.role_choice(&role, h, role.difficulty.unwrap_or_default()).model)
-        {
+        let harness = match self.pick_harness(p, order, self.cfg.leader_harnesses.first().map(String::as_str), Access::Read, &avoid, &|h| {
+            self.role_choice(&role, h, role.difficulty.unwrap_or_default()).model
+        }) {
             Ok(h) => h,
             Err(idle) => return note(&tr!("The leader could not start: {0}", idle.why)),
         };

@@ -178,7 +178,7 @@ pub struct Config {
     pub font: String,
     /// Show the agents' English texts in the user's language without being asked.
     pub auto_translate: bool,
-    /// Who translates: a CLI, or a CLI and a model as in `agy:gemini-3-flash`. Empty picks a small model by itself.
+    /// Who translates: a CLI, or a CLI and a model as in `claude:haiku`. Empty picks a small model by itself.
     pub translator: String,
     pub port: u16,
     /// Folder for new projects and for work without a project, relative to home or absolute.
@@ -530,8 +530,10 @@ const TEMPLATE: &str = r#"# Rolica settings. Every line is optional; the values 
 # min_free_mb = 500
 # quota_reserve_percent = 95
 #
+# Who does easy, normal, hard and hardest work: model and thinking level.
+# Without this Rolica suggests a list. See it with: rolica cli models claude
 # [harness.claude]
-# model = "sonnet"
+# picks = ["easy haiku low", "normal opus", "hard opus high", "hardest claude-opus-5-6 max"]
 # max_parallel = 4
 #
 # Every CLI may do any kind of work. "read" keeps one to reading and checking.

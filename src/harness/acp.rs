@@ -189,9 +189,9 @@ pub(super) async fn drive(
     let _ = ev.send(Event::Model(model.clone()));
     // Which levels there are may show only now, because each model has its own.
     let levels = option(&info, "thought_level");
-    let offered: Vec<String> = levels.map(|o| o["options"].to_string()).map_or(vec![], |t| {
-        crate::models::EFFORTS.iter().filter(|e| t.contains(&format!("\"value\":\"{e}\""))).map(|e| e.to_string()).collect()
-    });
+    let offered: Vec<String> = levels
+        .map(|o| o["options"].to_string())
+        .map_or(vec![], |t| crate::models::EFFORTS.iter().filter(|e| t.contains(&format!("\"value\":\"{e}\""))).map(|e| e.to_string()).collect());
     let _ = ev.send(Event::Levels(model, offered.clone()));
     let now = |info: &Value| option(info, "thought_level").and_then(|o| o["currentValue"].as_str()).unwrap_or("").to_string();
     if !spec.effort.is_empty() {
@@ -199,7 +199,9 @@ pub(super) async fn drive(
         if fits != spec.effort {
             let _ = ev.send(Event::Notice(match fits.as_str() {
                 "" => tr!("this model cannot be told how hard to think, so the level \"{0}\" has no effect", effort_title(&spec.effort)),
-                f => tr!("this model does not have the thinking level \"{0}\", so it works with \"{1}\"", effort_title(&spec.effort), effort_title(f)),
+                f => {
+                    tr!("this model does not have the thinking level \"{0}\", so it works with \"{1}\"", effort_title(&spec.effort), effort_title(f))
+                }
             }));
         }
         if let Some(o) = levels.filter(|_| !fits.is_empty()) {

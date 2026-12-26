@@ -57,7 +57,7 @@ fn small(models: &[Offer]) -> String {
     let parts = |m: &str| format!("-{}-", m.to_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
     let rank = |m: &&Offer| (!m.old, m.latest, m.id.clone());
     let named = |w: &&str| models.iter().filter(|m| parts(&m.id).contains(&format!("-{w}-"))).max_by_key(rank).map(|m| m.id.clone());
-    SMALL.iter().find_map(|w| named(w)).unwrap_or_default()
+    SMALL.iter().find_map(named).unwrap_or_default()
 }
 
 /// Words so common that hardly an English sentence does without all of them.

@@ -130,7 +130,11 @@ fn the_real_programs_work() {
             // What was chosen is what the maker was asked for, in every request of this task.
             let (model, effort) = picks(cli)[*n].split_once(' ').unwrap();
             let model = model.trim_start_matches("mock/");
-            let sent: BTreeSet<String> = asked.iter().filter(|l| l["key"] == **c && l["reply"][1] != "Untitled").map(|l| format!("{} {}", l["model"], l["effort"]).replace('"', "")).collect();
+            let sent: BTreeSet<String> = asked
+                .iter()
+                .filter(|l| l["key"] == **c && l["reply"][1] != "Untitled")
+                .map(|l| format!("{} {}", l["model"], l["effort"]).replace('"', ""))
+                .collect();
             println!("{c}: chosen {}; asked for {sent:?}; shown {} {}", picks(cli)[*n], runs[0]["used_model"], runs[0]["used_effort"]);
             let ok = ok && sent.iter().eq([&format!("{model} {effort}")]);
             println!("{c}: {}", if ok { "ok" } else { "FAILED" });
@@ -166,7 +170,9 @@ fn the_real_programs_work() {
 fn helpers_of_claude_keep_to_the_rules() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let url = format!("http://127.0.0.1:{port}");
-    let config = format!("official_only = false\n[harness.claude]\nenabled = true\nlogin_check = []\n[harness.claude.env]\nANTHROPIC_BASE_URL = {url:?}\nANTHROPIC_API_KEY = \"none\"\n");
+    let config = format!(
+        "official_only = false\n[harness.claude]\nenabled = true\nlogin_check = []\n[harness.claude.env]\nANTHROPIC_BASE_URL = {url:?}\nANTHROPIC_API_KEY = \"none\"\n"
+    );
     let one = |key: &str, more: &str| {
         let mut t = task(key, "dev", &[], &[]);
         (t["cli"], t["unchecked"]) = (json!("claude"), json!(true));
@@ -183,7 +189,9 @@ fn helpers_of_claude_keep_to_the_rules() {
             w.act("mission.assign", json!({"id":id,"task":key,"cli":"claude","model":"claude-opus-5-6","effort":"high","ultracode":true})).unwrap();
         }
         w.act("mission.approve", json!({"id":id,"version":1})).unwrap();
-        let log = |s: &Value, key: &str| World::runs(s, key).last().map(|r| w.act("run.log", json!({"id":r["id"]})).unwrap().to_string()).unwrap_or_default();
+        let log = |s: &Value, key: &str| {
+            World::runs(s, key).last().map(|r| w.act("run.log", json!({"id":r["id"]})).unwrap().to_string()).unwrap_or_default()
+        };
 
         // It ends once, after both helpers.
         let s = w.wait("the helpers", |s| World::task(s, "quick")["status"] == "done" && World::task(s, "plain")["status"] == "done");
@@ -199,7 +207,10 @@ fn helpers_of_claude_keep_to_the_rules() {
         println!("{} requests of helpers, tools {}", heard.len(), heard[0]["tools"]);
         assert!(heard.iter().all(|l| l["private"] == false), "a helper read what is private");
         // Without ultracode there is no such tool.
-        assert!(asked.iter().any(|l| l["key"] == "plain") && asked.iter().filter(|l| l["key"] == "plain").all(|l| !l["tools"].to_string().contains("Workflow")));
+        assert!(
+            asked.iter().any(|l| l["key"] == "plain")
+                && asked.iter().filter(|l| l["key"] == "plain").all(|l| !l["tools"].to_string().contains("Workflow"))
+        );
 
         // Stopping the run stops what its helpers do.
         let sleeping = || String::from_utf8_lossy(&Command::new("pgrep").args(["-f", "sleep 97"]).output().unwrap().stdout).lines().count();

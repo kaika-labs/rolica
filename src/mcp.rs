@@ -822,13 +822,13 @@ async fn overview(e: &Engine, p: &Project, c: Option<&Chat>) -> Result<String> {
     for h in e.db.list::<HarnessState>("", "")?.iter().filter(|h| h.installed && h.status != "disabled") {
         let q: Vec<String> = h.windows.iter().map(|w| format!("{} {:.0}% used", w.name, w.used_percent)).collect();
         s.push_str(&format!(
-            "- {}: {}, up to {} access{}{}{}\n",
+            "- {}: {}, up to {} access{}{}\n  Models by difficulty, as the user wants it: {}\n",
             h.name,
             h.status,
             word(&h.max_access),
             if h.on_request { ", kept back by the user: name it in a task only when the user asks for this CLI" } else { "" },
             if q.is_empty() { String::new() } else { format!(", {}", q.join(", ")) },
-            format!("\n  Models by difficulty, as the user wants it: {}", e.picks_for_leader(h))
+            e.picks_for_leader(h)
         ));
     }
     let notes = context::load(&e.repo(p), &format!("refs/heads/{}", p.base_branch)).await.unwrap_or_default();

@@ -131,7 +131,8 @@ impl Engine {
         let model = if model.is_empty() { tr!("the usual model").to_string() } else { model };
         let mut news = vec![];
         if !c.missing.is_empty() {
-            let text = tr!("{0} does not offer {1} any more, so {2} works in its place. Your settings stay as they are.", who, st.title(&c.missing), model);
+            let text =
+                tr!("{0} does not offer {1} any more, so {2} works in its place. Your settings stay as they are.", who, st.title(&c.missing), model);
             news.push((c.missing.clone(), text));
         }
         if !c.wanted.is_empty() {
@@ -167,7 +168,8 @@ impl Engine {
                 st.is_some_and(|st| st.until.is_none_or(|u| u <= now()) && self.spent(st, &self.task_choice(t, &role, n).model).is_none())
             };
             let named = Some(t.cli.as_str()).filter(|c| !c.is_empty());
-            let order = named.into_iter().chain(role.harnesses.iter().map(String::as_str)).chain(self.cfg.leader_harnesses.iter().map(String::as_str));
+            let order =
+                named.into_iter().chain(role.harnesses.iter().map(String::as_str)).chain(self.cfg.leader_harnesses.iter().map(String::as_str));
             let order: Vec<&str> = order.chain(self.cfg.harness.keys().map(String::as_str)).filter(|n| able(n)).collect();
             // A reviewer from another vendor, as `tick_mission` has it.
             let theirs: Vec<&String> = t.depends_on.iter().filter(|_| t.gate && t.cli.is_empty()).filter_map(|k| cli_of.get(k.as_str())).collect();
@@ -221,7 +223,10 @@ impl Engine {
     /// The user may choose anything the CLI has, and with some CLIs also a name that is not on their list.
     pub fn can_be_chosen(&self, cli: &str, model: &str, effort: &str, ultracode: bool) -> Result<()> {
         ensure!(self.cfg.harness.contains_key(cli), tr!("there is no CLI called {0}", cli));
-        ensure!(effort.is_empty() || crate::models::EFFORTS.contains(&effort), tr!("how hard to think is one of {0}", crate::models::EFFORTS.join(", ")));
+        ensure!(
+            effort.is_empty() || crate::models::EFFORTS.contains(&effort),
+            tr!("how hard to think is one of {0}", crate::models::EFFORTS.join(", "))
+        );
         let st = self.cli(cli);
         let (m, _) = st.apart(model, effort);
         ensure!(
@@ -241,7 +246,12 @@ impl Engine {
         if !crate::models::is_model_trouble(said) || !self.turned_down(&run.harness, &run.model)? {
             return Ok(false);
         }
-        let text = tr!("{0} turned down the model {1}: {2}", setup::title(&run.harness), self.cli(&run.harness).title(&run.model), crate::harness::clip(said, 300));
+        let text = tr!(
+            "{0} turned down the model {1}: {2}",
+            setup::title(&run.harness),
+            self.cli(&run.harness).title(&run.model),
+            crate::harness::clip(said, 300)
+        );
         self.say(&run.chat, &run.mission, "system", "notice", &text, Value::Null)?;
         Ok(true)
     }

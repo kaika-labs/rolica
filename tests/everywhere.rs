@@ -164,7 +164,8 @@ fn difficulty_chooses_the_model() {
         t["difficulty"] = json!(d);
         t
     };
-    let plan = json!([rated("one", "dev", &[], "easy"), rated("two", "dev", &["one"], "hard"), rated("check", "verifier", &["one", "two"], "normal")]);
+    let plan =
+        json!([rated("one", "dev", &[], "easy"), rated("two", "dev", &["one"], "hard"), rated("check", "verifier", &["one", "two"], "normal")]);
     let write = |k: &str| json!({"match":format!("KEY={k} "),"steps":[{"write":[format!("{k}.txt"), k]}, report(json!({}))]});
     let mut first = leader(plan);
     first.extend([write("one"), json!({"match":"KEY=two ","steps":[{"error":"You've hit your session limit, resets in 2h"}]})]);
@@ -271,7 +272,11 @@ fn a_model_that_is_gone() {
     let told = s["message"].as_array().unwrap().iter().filter(|m| m["text"].as_str().unwrap().contains("không còn vanished")).count();
     assert_eq!(told, 1, "{}", s["message"]);
     let h = s["harness"].as_array().unwrap().iter().find(|h| h["name"] == "fake1").unwrap();
-    assert_eq!((h["picks"][0]["model"].clone(), h["picks"][0]["standing"].clone(), h["picks"][0]["instead"].clone()), (json!("vanished"), json!("gone"), json!("")), "nothing of its line is left, so another line of the list works");
+    assert_eq!(
+        (h["picks"][0]["model"].clone(), h["picks"][0]["standing"].clone(), h["picks"][0]["instead"].clone()),
+        (json!("vanished"), json!("gone"), json!("")),
+        "nothing of its line is left, so another line of the list works"
+    );
     assert!(std::fs::read_to_string(w.path().join("rolica/config/config.toml")).unwrap().contains("normal vanished high"));
 }
 

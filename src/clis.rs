@@ -261,7 +261,11 @@ impl Engine {
             }
             "agy" => {
                 let (usage, models) = tokio::join!(ask(&["usage"]), ask(&["models"]));
-                Some(Measured { windows: agy_usage(&usage.unwrap_or_default()), models: models::of_agy(&models.unwrap_or_default()), signed_in: None })
+                Some(Measured {
+                    windows: agy_usage(&usage.unwrap_or_default()),
+                    models: models::of_agy(&models.unwrap_or_default()),
+                    signed_in: None,
+                })
             }
             "opencode" => {
                 let mut models = models::of_opencode(&ask(&["models", "--verbose"]).await?);
