@@ -200,7 +200,12 @@ fn finished_conversations_go_by_themselves() {
 /// Files go along with a message: the team reads a copy, wherever they came from, and they go with the conversation.
 #[test]
 fn files_come_with_a_message() {
-    let read = r#"cd ../../attached/$(basename "$PWD" | grep -o 'cht_[a-z0-9]*') && cat numbers.csv; echo 3,4 >> numbers.csv || echo refused"#;
+    // The folder of a leader is called PROJECT-CONVERSATION-lead.
+    let read = if cfg!(windows) {
+        r#"cmd /v:on /c "for %I in (.) do (set N=%~nxI& set N=!N:*cht_=cht_!& set F=..\..\attached\!N:-lead=!\numbers.csv& type !F!& (echo x>> !F!) || echo refused)""#
+    } else {
+        r#"cd ../../attached/$(basename "$PWD" | grep -o 'cht_[a-z0-9]*') && cat numbers.csv; echo x >> numbers.csv || echo refused"#
+    };
     let mut rules = vec![json!({"match":"Message from the user:\nread it[\\s\\S]*numbers.csv[\\s\\S]*whole path","steps":[{"sh":read}]})];
     rules.extend(leader(json!([])));
     let mut w = World::new(vec![rules], "");

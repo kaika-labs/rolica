@@ -46,6 +46,8 @@ jobs:
       - run: node tests/windows.mjs target/debug/rolica.exe
       - if: ${{ !cancelled() }}
         run: cargo test --locked --bins sandbox -- --nocapture
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast --test chats --test twice
       - if: ${{ !cancelled() && needs.what.outputs.short == '' }}
         run: cargo test --locked --no-fail-fast --test everywhere
       - if: ${{ !cancelled() && needs.what.outputs.short == '' }}
