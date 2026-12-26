@@ -15,6 +15,25 @@ use std::{
 
 const ALL: [&str; 5] = ["claude", "codex", "opencode", "copilot", "agy"];
 
+/// Whether this one is to be tried here.
+#[cfg(target_os = "linux")]
+fn wanted(cli: &str) -> bool {
+    std::env::var("ROLICA_TEST_HERE").map_or(true, |h| h.split_whitespace().any(|x| x == cli))
+}
+
+/// Have this program: the one that is here already if the caller said so, else from its maker.
+#[cfg(target_os = "linux")]
+fn ready(w: &World, cli: &str) {
+    if std::env::var_os("ROLICA_TEST_HERE").is_none() {
+        w.act("setup.install", json!({"names":[cli]})).unwrap();
+    }
+    let begun = Instant::now();
+    while !w.get("/api/state")["harness"].as_array().unwrap().iter().any(|h| h["name"] == cli && h["status"] == "ok") {
+        assert!(begun.elapsed() < Duration::from_secs(600), "{cli} is not ready\n{}", w.log());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 #[test]
 #[ignore = "installs hundreds of megabytes"]
 fn the_real_programs_work() {
@@ -165,9 +184,13 @@ fn the_real_programs_work() {
 
 /// Ultracode: Claude Code plans work for helpers of its own. They stay inside the limits of the run, the run goes on
 /// until they are done, only the one who has the task hands it in, and stopping the run stops all of them.
+#[cfg(target_os = "linux")]
 #[test]
-#[ignore = "needs Claude Code on this computer"]
+#[ignore = "uses the real Claude Code"]
 fn helpers_of_claude_keep_to_the_rules() {
+    if !wanted("claude") {
+        return;
+    }
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let url = format!("http://127.0.0.1:{port}");
     let config = format!(
@@ -180,7 +203,7 @@ fn helpers_of_claude_keep_to_the_rules() {
         t
     };
     let w = World::new(vec![leader(json!([one("quick", "HELPERS"), one("plain", "HELPERS NODE"), one("long", "HELPERS SLOW")]))], &config);
-    w.wait("Claude Code", |s| s["harness"].as_array().unwrap().iter().any(|h| h["name"] == "claude" && h["status"] == "ok"));
+    ready(&w, "claude");
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mock_model.py");
     let mut model = Command::new("python3").arg(script).arg(port.to_string()).arg(w.path().join("model.log")).spawn().unwrap();
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -234,6 +257,114 @@ fn helpers_of_claude_keep_to_the_rules() {
     let _ = model.wait();
     if let Err(e) = r {
         read(w.path().join("model.log")).lines().take(40).for_each(|l| println!("{}", l.chars().take(600).collect::<String>()));
+        std::panic::resume_unwind(e);
+    }
+}
+
+/// OpenCode works with several accounts at once: free models without any, a subscription, and money by use. Each may be
+/// used up while the others go on, and signing in to its Console leaves no token unencrypted on the disk.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "uses the real OpenCode, and the internet for its list of models"]
+fn the_accounts_of_opencode() {
+    if !wanted("opencode") {
+        return;
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let url = format!("http://127.0.0.1:{port}");
+    let one = |key: &str, level: &str| {
+        let mut t = task(key, "dev", &[], &[]);
+        (t["cli"], t["difficulty"], t["unchecked"]) = (json!("opencode"), json!(level), json!(true));
+        t["brief"] = json!(format!("KEY={key} NODE Make the file, exactly as this test describes it."));
+        t
+    };
+    let rules = leader(json!([one("free", "easy"), one("go", "normal"), one("zen", "hard"), one("own", "hardest")]));
+    let config = format!(
+        "official_only = false\n[harness.opencode]\nenabled = true\nmax_parallel = 4\n[harness.opencode.env]\nOPENCODE_GO_USAGE_URL = \"{url}/usage\"\n"
+    );
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mock_model.py");
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let mut model = Command::new("python3").arg(script).arg(port.to_string()).arg(log.path()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let w = World::prepare(vec![rules], &config, |d| {
+        let h = d.join("home");
+        for p in [".local/share/opencode", ".config/opencode"] {
+            std::fs::create_dir_all(h.join(p)).unwrap();
+        }
+        let at = |p: &str| json!({"options":{"baseURL":format!("{url}/{p}/v1")}});
+        // A list from earlier, without any of these models. Nobody may be misled by it.
+        std::fs::create_dir_all(h.join(".cache/opencode")).unwrap();
+        std::fs::write(
+            h.join(".cache/opencode/models.json"),
+            json!({"opencode":{"id":"opencode","name":"OpenCode","env":["OPENCODE_API_KEY"],"npm":"@ai-sdk/openai-compatible","models":{}}})
+                .to_string(),
+        )
+        .unwrap();
+        let own = json!({"npm":"@ai-sdk/openai-compatible","name":"mock","options":{"baseURL":format!("{url}/v1"),"apiKey":"x"},"models":{"mock-1.0":{"name":"Mock 1.0","tool_call":true}}});
+        std::fs::write(
+            h.join(".config/opencode/opencode.json"),
+            json!({"autoupdate":false,"provider":{"opencode":at("empty-purse"),"opencode-go":at("empty-plan"),"mock":own}}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            h.join(".local/share/opencode/auth.json"),
+            json!({"opencode":{"type":"api","key":"zen-key"},"opencode-go":{"type":"api","key":"go-key"}}).to_string(),
+        )
+        .unwrap();
+    });
+    let of = |s: &Value| s["harness"].as_array().unwrap().iter().find(|h| h["name"] == "opencode").cloned().unwrap_or(Value::Null);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ready(&w, "opencode");
+        let s = w.wait("OpenCode", |s| of(s)["status"] == "ok" && of(s)["windows"].as_array().is_some_and(|l| l.len() == 3));
+        let h = of(&s);
+        println!("{} {} {}", h["version"], h["account"], h["windows"]);
+        assert!(h["account"].to_string().contains("OpenCode Zen, OpenCode Go"));
+        let of_kind = |kind: &str| -> String {
+            let all = h["models"].as_array().unwrap().iter().filter(|m| m["pays"] == kind);
+            println!("{kind}: {} models {:?}", all.clone().count(), all.clone().take(4).map(|m| m["id"].clone()).collect::<Vec<_>>());
+            all.map(|m| m["id"].as_str().unwrap().to_string()).next().unwrap_or_else(|| panic!("no {kind} model: {}", h["models"]))
+        };
+        let (free, plan, paid) = (of_kind("free"), of_kind("plan"), of_kind("paid"));
+        w.act(
+            "cli.models",
+            json!({"name":"opencode","picks":[format!("easy {free}"), format!("normal {plan}"), format!("hard {paid}"), "hardest mock/mock-1.0"]}),
+        )
+        .unwrap();
+        let id = w.plan();
+        w.act("mission.approve", json!({"id":id,"version":1})).unwrap();
+        // Every task gets done, by the one model that still has something to pay with.
+        let s = w.wait("the tasks", |s| ["free", "go", "zen", "own"].iter().all(|k| World::task(s, k)["status"] == "done"));
+        for k in ["free", "go", "zen", "own"] {
+            let runs = World::runs(&s, k);
+            println!("{k}: {:?}", runs.iter().map(|r| format!("{} {}", r["used_model"], r["status"])).collect::<Vec<_>>());
+            assert_eq!(World::task(&s, k)["attempts"], 0, "an empty purse is not the agent's failure");
+            assert_eq!(runs.last().unwrap()["used_model"], "mock/mock-1.0");
+        }
+        for (k, chosen) in [("free", &free), ("go", &plan), ("zen", &paid)] {
+            assert_eq!(World::runs(&s, k)[0]["used_model"], **chosen, "the newest list is what everybody works with");
+        }
+        let h = of(&s);
+        println!("{} empty: {}", h["status"], h["empty"]);
+        assert_eq!(h["status"], "ok");
+        let empty: BTreeSet<&str> = h["empty"].as_array().unwrap().iter().map(|e| e["purse"].as_str().unwrap()).collect();
+        assert!(!empty.is_empty() && empty.iter().all(|p| ["free", "opencode-go/", "opencode/"].contains(p)), "{empty:?}");
+        // Nothing was asked of a model that nobody chose, such as for a title.
+        let asked: BTreeSet<String> = read(log.path())
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|l| l["key"] != Value::Null)
+            .map(|l| l["model"].as_str().unwrap_or("").into())
+            .collect();
+        println!("asked for {asked:?}");
+        let chosen = [&free, &plan, &paid, "mock/mock-1.0"].map(|m| m.split_once('/').unwrap().1.to_string());
+        assert!(asked.iter().all(|m| chosen.contains(m)), "{asked:?}");
+        w.act("cli.retry", json!({"name":"opencode"})).unwrap();
+        assert_eq!(of(&w.get("/api/state"))["empty"], json!([]));
+    }));
+    let _ = model.kill();
+    let _ = model.wait();
+    if let Err(e) = r {
+        println!("{}\n{}", read(log.path()).lines().map(|l| l.chars().take(300).collect::<String>() + "\n").collect::<String>(), w.log());
         std::panic::resume_unwind(e);
     }
 }

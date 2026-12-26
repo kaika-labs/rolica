@@ -72,6 +72,9 @@ pub struct Offer {
     /// The one the maker uses when nobody chooses.
     #[serde(skip_serializing_if = "is_false")]
     pub first: bool,
+    /// What it costs where one CLI has models of several kinds: free | plan | paid. Empty when it does not tell.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pays: String,
 }
 fn is_false(b: &bool) -> bool {
     !b
@@ -204,9 +207,8 @@ pub fn of_claude(models: &Value, usual: &BTreeMap<String, String>) -> Vec<Offer>
             about: m["description"].as_str().unwrap_or("").into(),
             efforts: sorted(list(&m["supportedEffortLevels"])),
             effort: usual.get(id).cloned().unwrap_or_default(),
-            open: false,
             old: m["overflow"] == true,
-            first: false,
+            ..Default::default()
         };
         // The newest version is listed only by the name that moves on; people may want to stay with it.
         let fixed = (o.latest && !real.contains('[')).then(|| Offer { id: real.into(), latest: false, ..o.clone() });
@@ -255,8 +257,16 @@ pub fn of_opencode(text: &str) -> Vec<Offer> {
             continue;
         }
         let efforts = told["variants"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+        let price = ["input", "output"].iter().filter_map(|k| told["cost"][k].as_f64()).reduce(f64::max);
+        let pays = match (id.split('/').next().unwrap_or(""), price) {
+            ("opencode-go", _) => "plan",
+            ("opencode", Some(0.0)) => "free",
+            (_, Some(p)) if p > 0.0 => "paid",
+            _ => "",
+        };
         out.push(Offer {
             efforts: sorted(efforts),
+            pays: pays.into(),
             old: told["status"] == "deprecated",
             ..Offer::titled(id, told["name"].as_str().unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id)))
         });
@@ -445,6 +455,15 @@ impl HarnessState {
         self.models.iter().find(|o| o.id == id)
     }
 
+    /// What a model is paid with, where one CLI has several accounts: the free allowance, or one provider's.
+    pub fn purse(&self, id: &str) -> String {
+        match id.split_once('/') {
+            Some(_) if self.name == "opencode" && self.offer(id).is_some_and(|o| o.pays == "free") => "free".into(),
+            Some((provider, _)) if self.name == "opencode" => format!("{provider}/"),
+            _ => String::new(),
+        }
+    }
+
     /// How people call this model.
     pub fn title(&self, id: &str) -> String {
         match self.offer(id).or_else(|| self.once.iter().find(|o| o.id == id)) {
@@ -476,6 +495,8 @@ impl HarnessState {
         self.models
             .iter()
             .filter(|o| o.id != id && o.line.eq_ignore_ascii_case(&lost.line) && self.standing(&o.id) == Standing::Ok)
+            // What was free or in a plan is not replaced by something that costs money.
+            .filter(|o| o.pays != "paid" || lost.pays == "paid")
             .max_by_key(|o| (o.latest, number(&o.version)))
     }
 
@@ -716,7 +737,7 @@ mod tests {
         ));
         h
     }
-    const OPENCODE: &str = "opencode/big-pickle\n{\n  \"id\": \"big-pickle\",\n  \"name\": \"Big Pickle\",\n  \"family\": \"big-pickle\",\n  \"status\": \"active\",\n  \"variants\": {}\n}\nopencode/deepseek-v4.1-flash-free\n{\n  \"id\": \"deepseek-v4.1-flash-free\",\n  \"name\": \"DeepSeek V4.1 Flash Free\",\n  \"status\": \"active\",\n  \"variants\": {\n    \"max\": {},\n    \"low\": {},\n    \"high\": {}\n  }\n}\n";
+    const OPENCODE: &str = "opencode/big-pickle\n{\n  \"id\": \"big-pickle\",\n  \"name\": \"Big Pickle\",\n  \"family\": \"big-pickle\",\n  \"status\": \"active\",\n  \"cost\": {\"input\": 0, \"output\": 0},\n  \"variants\": {}\n}\nopencode/deepseek-v4.1-flash-free\n{\n  \"id\": \"deepseek-v4.1-flash-free\",\n  \"name\": \"DeepSeek V4.1 Flash Free\",\n  \"status\": \"active\",\n  \"cost\": {\"input\": 0, \"output\": 0},\n  \"variants\": {\n    \"max\": {},\n    \"low\": {},\n    \"high\": {}\n  }\n}\n";
 
     #[test]
     fn claude_tells_its_models() {
@@ -763,6 +784,16 @@ mod tests {
         assert!(m[0].efforts.is_empty() && !m[0].open && m[0].line == "Big Pickle");
         assert_eq!((m[1].line.as_str(), m[1].version.as_str()), ("DeepSeek Flash Free", "4.1"));
         assert_eq!(m[1].efforts, ["low", "high", "max"]);
+        assert!(m.iter().all(|o| o.pays == "free"));
+        let one = |id: &str, cost: &str| format!("{id}\n{{\n  \"name\": \"X\",\n  \"cost\": {{\"input\": {cost}, \"output\": {cost}}}\n}}\n");
+        let m = of_opencode(
+            &[one("opencode/gpt-6-luna", "1.5"), one("opencode-go/kimi-k3", "0.6"), one("ollama/qwen", "0"), one("openai/gpt-6-luna", "2")].concat(),
+        );
+        assert_eq!(m.iter().map(|o| o.pays.as_str()).collect::<Vec<_>>(), ["paid", "plan", "", "paid"]);
+        let h = HarnessState { name: "opencode".into(), models: [m, of_opencode(OPENCODE)].concat(), ..Default::default() };
+        let purses: Vec<String> = h.models.iter().map(|o| h.purse(&o.id)).collect();
+        assert_eq!(purses, ["opencode/", "opencode-go/", "ollama/", "openai/", "free", "free"]);
+        assert_eq!(h.purse(""), "");
         // An older one prints only the names.
         let m = of_opencode("opencode/big-pickle\nopenai/gpt-6-luna\n");
         assert_eq!((ids(&m), m[1].open), (vec!["opencode/big-pickle", "openai/gpt-6-luna"], true));

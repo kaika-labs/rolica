@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::Arc,
     time::Duration,
 };
@@ -54,6 +55,25 @@ pub struct Confined {
     pub command: tokio::process::Command,
     pub seat: Option<Seat>,
 }
+
+/// All that a command says. OpenCode ends without waiting for a pipe to take the rest, so on a busy computer most of a
+/// long answer is lost; a file takes it at once. `at` is a name for that file.
+pub async fn whole_answer(c: &mut tokio::process::Command, at: &Path, limit: Duration) -> Result<Vec<u8>> {
+    struct Gone<'a>(&'a Path);
+    impl Drop for Gone<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0);
+        }
+    }
+    let _gone = Gone(at);
+    crate::os::write_private(at, b"")?;
+    c.stdin(Stdio::null()).stdout(std::fs::OpenOptions::new().append(true).open(at)?).stderr(Stdio::null()).kill_on_drop(true);
+    let status = tokio::time::timeout(limit, c.spawn()?.wait()).await??;
+    let said = std::fs::read(at)?;
+    anyhow::ensure!(status.success() || !said.is_empty(), "it ended with {status}");
+    Ok(said)
+}
+
 impl std::ops::Deref for Confined {
     type Target = tokio::process::Command;
     fn deref(&self) -> &Self::Target {
@@ -93,6 +113,18 @@ impl Engine {
         !own.join("node_modules/@opencode-ai/plugin").exists() && !plugins("opencode.json") && !plugins("opencode.jsonc")
     }
 
+    /// OpenCode gets the very list of models that was chosen from. By itself it would begin with one from
+    /// earlier, and not know what is new.
+    pub fn newest_list(&self, pol: &mut Policy, env: &mut Vec<(String, String)>) {
+        let dir = self.paths.data.join("login/opencode/cache/opencode");
+        let list = dir.join("models.json");
+        if list.exists() && !env.iter().any(|(k, _)| k.starts_with("OPENCODE_MODELS_")) {
+            env.push(("OPENCODE_MODELS_PATH".into(), list.to_string_lossy().into_owned()));
+            // The folder, because the next list comes as a new file.
+            pol.reveal.push(dir);
+        }
+    }
+
     /// Let a CLI into the folders with its login, and with what else it keeps between runs.
     pub fn admit(&self, pol: &mut Policy, name: &str, seat: Option<&Seat>) -> Result<()> {
         for d in self.cfg.harness.get(name).into_iter().flat_map(|h| &h.state_dirs) {
@@ -116,10 +148,10 @@ impl Engine {
 
     /// The CLI's own way to sign in, for the user at the keyboard. No agent has a word in it, so it is not confined:
     /// it may open the browser.
-    pub fn sign_in(&self, name: &str) -> Result<Confined> {
+    pub fn sign_in(&self, name: &str, args: &[String]) -> Result<Confined> {
         if cfg!(target_os = "linux") && name == "copilot" {
             // It would put the login into the password store, which no agent reaches, and shows a code anyway.
-            return self.confined_with(name, &self.cfg.harness[name].login_args, self.logins.enter(name, true)?);
+            return self.confined_with(name, args, self.logins.enter(name, true)?);
         }
         let seat = self.logins.enter(name, true)?;
         let h = &self.cfg.harness[name];
@@ -133,7 +165,7 @@ impl Engine {
             }
             None => tokio::process::Command::new(os::which(&h.command, &self.path()).unwrap_or_else(|| PathBuf::from(&h.command))),
         };
-        c.args(&h.login_args).env_clear().envs(self.env_for(name, &dir, "login")).envs(seat.iter().flat_map(Seat::env));
+        c.args(args).env_clear().envs(self.env_for(name, &dir, "login")).envs(seat.iter().flat_map(Seat::env));
         // The browser it opens belongs to the user, who goes on with it.
         c.env_remove(TAG);
         if let Some(d) = seat.as_ref().and_then(Seat::home) {
@@ -172,6 +204,8 @@ impl Engine {
             // Its short commands end without giving back their locks, and an agent that starts then
             // would wait a minute until they count as old.
             c.env("XDG_STATE_HOME", dir.join("state"));
+            // Where it may write, so that a fresh list of models does replace the one it was made with.
+            c.env("XDG_CACHE_HOME", dir.join("cache"));
         }
         if let Some(t) = std::env::var_os("TERM") {
             c.env("TERM", t);
@@ -364,10 +398,13 @@ impl Engine {
                 // It asks for permission only when told to, and what is asked can be judged.
                 c["permission"] = json!({"edit":"ask","bash":"ask","webfetch":"ask"});
             }
+            // Nobody reads the title it gives a talk, and a small model of its own choice would be paid for it.
+            c["agent"] = json!({"title":{"disable":true}});
             native.extend(plugin);
             c["plugin"] = json!(native);
             c["skills"] = json!({"paths":shelves});
             env.push(("OPENCODE_CONFIG_CONTENT".into(), c.to_string()));
+            self.newest_list(&mut policy, &mut env);
         }
         let seat = self.logins.enter(&run.harness, false)?;
         if let Some(s) = &seat {

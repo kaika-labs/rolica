@@ -6,6 +6,8 @@
 use crate::{config::Paths, os, vault::Vault};
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use rusqlite::{Connection, OpenFlags, types::ValueRef};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -22,6 +24,101 @@ struct Kind {
     replaces: &'static [&'static str],
 }
 
+/// OpenCode keeps the login to its own Console among the talks in its database. Here it stands apart from them.
+const CONSOLE: &str = "share/opencode/rolica-console.json";
+const TALKS: &str = "share/opencode/opencode.db";
+const CONSOLE_TABLES: [&str; 4] = ["account", "account_state", "control_account", "credential"];
+
+fn database(db: &Path) -> Result<Connection> {
+    let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    c.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(c)
+}
+
+/// The rows of a table with their columns, or nothing where this version has no such table.
+fn rows(c: &Connection, table: &str) -> Vec<Map<String, Value>> {
+    let read = || -> rusqlite::Result<Vec<Map<String, Value>>> {
+        let mut q = c.prepare(&format!("SELECT * FROM {table}"))?;
+        let names: Vec<String> = q.column_names().map(String::from).collect();
+        let one = |r: &rusqlite::Row| {
+            let value = |i| -> rusqlite::Result<Value> {
+                Ok(match r.get_ref(i)? {
+                    ValueRef::Integer(n) => n.into(),
+                    ValueRef::Real(n) => n.into(),
+                    ValueRef::Text(t) => String::from_utf8_lossy(t).into(),
+                    _ => Value::Null,
+                })
+            };
+            names.iter().enumerate().map(|(i, n)| Ok((n.clone(), value(i)?))).collect()
+        };
+        q.query_map([], one)?.collect()
+    };
+    read().unwrap_or_default()
+}
+
+/// Whether somebody is signed in to the Console in this database.
+pub fn has_console(db: &Path) -> bool {
+    let Ok(c) = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY) else { return false };
+    ["account", "control_account", "credential"].iter().any(|t| !rows(&c, t).is_empty())
+}
+
+/// Write the login that is in the database into a file beside it.
+fn take_console(here: &Path) -> Result<()> {
+    let (db, file) = (here.join(TALKS), here.join(CONSOLE));
+    if !has_console(&db) {
+        return Ok(());
+    }
+    let c = database(&db)?;
+    let all: Map<String, Value> = CONSOLE_TABLES.iter().map(|t| (t.to_string(), rows(&c, t).into())).collect();
+    let text = serde_json::to_vec(&all)?;
+    if std::fs::read(&file).ok().as_ref() != Some(&text) {
+        os::write_private(&file, &text)?;
+    }
+    Ok(())
+}
+
+/// The other way round, unless a newer one is there.
+fn give_console(here: &Path) -> Result<()> {
+    let (db, file) = (here.join(TALKS), here.join(CONSOLE));
+    if !db.exists() || !file.exists() || has_console(&db) {
+        return Ok(());
+    }
+    let all: Map<String, Value> = serde_json::from_slice(&std::fs::read(&file)?)?;
+    let mut c = database(&db)?;
+    let t = c.transaction()?;
+    for table in CONSOLE_TABLES {
+        for r in all.get(table).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object) {
+            let names: Vec<String> = r.keys().map(|k| format!("\"{}\"", k.replace('"', ""))).collect();
+            let marks = vec!["?"; names.len()].join(",");
+            let values = r.values().map(|v| match v {
+                Value::String(s) => rusqlite::types::Value::Text(s.clone()),
+                Value::Number(n) if n.is_i64() => rusqlite::types::Value::Integer(n.as_i64().unwrap_or(0)),
+                Value::Number(n) => rusqlite::types::Value::Real(n.as_f64().unwrap_or(0.0)),
+                _ => rusqlite::types::Value::Null,
+            });
+            t.execute(&format!("INSERT OR REPLACE INTO {table} ({}) VALUES ({marks})", names.join(",")), rusqlite::params_from_iter(values))?;
+        }
+    }
+    Ok(t.commit()?)
+}
+
+/// Leave the talks, and nothing of the login, not even in parts of the file that are free now.
+fn clear_console(here: &Path) -> Result<()> {
+    let db = here.join(TALKS);
+    if !has_console(&db) {
+        return Ok(());
+    }
+    let c = database(&db)?;
+    c.execute_batch("PRAGMA secure_delete = ON;")?;
+    for t in ["account_state", "account", "control_account", "credential"] {
+        if !rows(&c, t).is_empty() {
+            c.execute(&format!("DELETE FROM {t}"), [])?;
+        }
+    }
+    c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+    Ok(())
+}
+
 fn kind(cli: &str) -> Option<Kind> {
     let k = |files, folders, replaces| Some(Kind { files, folders, replaces });
     match cli {
@@ -31,7 +128,7 @@ fn kind(cli: &str) -> Option<Kind> {
         // Elsewhere it uses the system's own store by itself.
         "copilot" if cfg!(target_os = "linux") => k(&["config.json"], &["session-state", "logs", "pkg"], &[".copilot"]),
         "opencode" => k(
-            &["share/opencode/auth.json", "share/opencode/mcp-auth.json"],
+            &["share/opencode/auth.json", "share/opencode/mcp-auth.json", CONSOLE],
             &["share/opencode/log", "share/opencode/storage", "share/opencode/snapshot", "share/opencode/bin", "share/opencode/tool-output"],
             &[".local/share/opencode"],
         ),
@@ -66,7 +163,7 @@ pub fn plain_file(home: &Path, cli: &str) -> bool {
         "claude" => has(".claude/.credentials.json"),
         "codex" => has(".codex/auth.json"),
         "copilot" => has(".copilot/config.json"),
-        "opencode" => has(".local/share/opencode/auth.json"),
+        "opencode" => has(".local/share/opencode/auth.json") || has_console(&home.join(".local").join(TALKS)),
         "agy" => has(".gemini/antigravity-cli/antigravity-oauth-token-unified") || has(".gemini/antigravity-cli/antigravity-oauth-token"),
         _ => false,
     }
@@ -190,12 +287,12 @@ impl Logins {
         }
         let mut used = self.used.lock().unwrap();
         let n = used.entry(cli.into()).or_default();
-        self.prepare(cli, &k, *n == 0)?;
+        self.prepare(cli, &k, *n == 0, new)?;
         *n += 1;
         Ok(Some(Seat { logins: self.clone(), cli: cli.into(), dir: self.here.join(cli) }))
     }
 
-    fn prepare(&self, cli: &str, k: &Kind, first: bool) -> Result<()> {
+    fn prepare(&self, cli: &str, k: &Kind, first: bool, new: bool) -> Result<()> {
         let (here, disk) = (self.here.join(cli), self.disk.join(cli));
         std::fs::create_dir_all(&disk)?;
         std::fs::create_dir_all(&here)?;
@@ -219,6 +316,15 @@ impl Logins {
                 }
                 os::write_private(&to, &text)?;
             }
+        }
+        if cli == "opencode" && first {
+            // The login goes into it, so it may not be the one on the disk.
+            let db = here.join(TALKS);
+            if (new || here.join(CONSOLE).exists()) && db.is_symlink() {
+                std::fs::remove_file(&db)?;
+                std::fs::copy(disk.join(TALKS), &db)?;
+            }
+            give_console(&here)?;
         }
         Ok(())
     }
@@ -250,7 +356,11 @@ impl Logins {
         for d in open_folders(k) {
             for e in std::fs::read_dir(here.join(&d)).into_iter().flatten().flatten() {
                 let rel = d.join(e.file_name()).to_string_lossy().replace('\\', "/");
-                if e.file_type().is_ok_and(|t| t.is_file()) && (k.files.contains(&rel.as_str()) || secret_inside(&e.path())) {
+                // The database speaks of tokens even when it holds none.
+                if e.file_type().is_ok_and(|t| t.is_file())
+                    && !rel.starts_with(TALKS)
+                    && (k.files.contains(&rel.as_str()) || secret_inside(&e.path()))
+                {
                     out.push((rel, e.path()));
                 }
             }
@@ -263,6 +373,9 @@ impl Logins {
     /// session of the desktop, may have taken away the folder.
     pub fn save(&self, cli: &str) -> Result<()> {
         let Some(k) = kind(cli) else { return Ok(()) };
+        if cli == "opencode" {
+            take_console(&self.here.join(cli))?;
+        }
         let mut files = BTreeMap::new();
         for (rel, p) in self.found(cli, &k) {
             files.insert(rel, BASE64.encode(std::fs::read(p)?));
@@ -317,6 +430,11 @@ impl Logins {
 
     fn wipe(&self, cli: &str) {
         let Some(k) = kind(cli) else { return };
+        if cli == "opencode"
+            && let Err(e) = clear_console(&self.here.join(cli))
+        {
+            tracing::error!("the login in the database of {cli}: {e:#}");
+        }
         for (_, p) in self.found(cli, &k) {
             let _ = std::fs::remove_file(p);
         }
@@ -341,6 +459,9 @@ impl Logins {
     fn settle(&self, cli: &str, k: &Kind) -> Result<()> {
         let (here, disk) = (self.here.join(cli), self.disk.join(cli));
         let open = open_folders(k);
+        if cli == "opencode" {
+            clear_console(&here)?;
+        }
         let secret: Vec<PathBuf> = self.found(cli, k).into_iter().map(|(_, p)| p).collect();
         for d in &open {
             for e in std::fs::read_dir(here.join(d)).into_iter().flatten().flatten() {
@@ -453,6 +574,46 @@ mod tests {
             drop(s);
             l.forget("agy").unwrap();
             assert!(!l.has("agy") && l.enter("agy", false).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn the_console_login_of_opencode_stays_out_of_its_talks() {
+        for in_memory in [cfg!(unix), false] {
+            let t = tempfile::tempdir().unwrap();
+            let l = world(t.path(), in_memory);
+            {
+                let s = l.enter("opencode", true).unwrap().unwrap();
+                let c = Connection::open(s.dir.join(TALKS)).unwrap();
+                c.execute_batch(
+                    "PRAGMA journal_mode = WAL;
+                    CREATE TABLE talk (text TEXT);
+                    CREATE TABLE account (id TEXT PRIMARY KEY, access_token TEXT, refresh_token TEXT, token_expiry INTEGER);
+                    CREATE TABLE account_state (id INTEGER PRIMARY KEY, active_account_id TEXT REFERENCES account(id));
+                    INSERT INTO talk VALUES ('a talk');
+                    INSERT INTO account VALUES ('u', 'first-secret', 'r-secret', 5);
+                    INSERT INTO account_state VALUES (1, 'u');",
+                )
+                .unwrap();
+            }
+            assert!(l.has("opencode"));
+            let read = |s: &Seat, what: &str| Connection::open(s.dir.join(TALKS)).unwrap().query_row(what, [], |r| r.get::<_, String>(0)).unwrap();
+            // The CLI renews it while it works.
+            let s = l.enter("opencode", false).unwrap().unwrap();
+            assert_eq!(read(&s, "SELECT access_token FROM account"), "first-secret");
+            Connection::open(s.dir.join(TALKS)).unwrap().execute("UPDATE account SET access_token = 'second-secret'", []).unwrap();
+            l.save_used();
+            drop(s);
+            l.tidy();
+            let all = everything(&t.path().join("data"));
+            assert!(!all.contains("-secret") && all.contains("a talk"));
+
+            let _ = std::fs::remove_dir_all(t.path().join("memory"));
+            let l = world(t.path(), in_memory);
+            let s = l.enter("opencode", false).unwrap().unwrap();
+            assert_eq!((read(&s, "SELECT access_token FROM account"), read(&s, "SELECT text FROM talk")), ("second-secret".into(), "a talk".into()));
+            assert_eq!(read(&s, "SELECT active_account_id FROM account_state"), "u");
+            assert!(!in_memory || !everything(&t.path().join("data")).contains("-secret"), "while it works, too");
         }
     }
 

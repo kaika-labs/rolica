@@ -20,7 +20,7 @@ use crate::{
     setup,
     vault::Vault,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use jiff::SignedDuration;
 use rand::Rng;
 use serde_json::{Value, json};
@@ -116,6 +116,8 @@ pub struct Engine {
     pub setups: Mutex<HashMap<String, crate::setup::Progress>>,
     /// The newest version of each CLI, and when its publisher was asked.
     pub newest: Mutex<HashMap<String, (Instant, String)>>,
+    /// When each CLI was last asked about its models and its quota.
+    pub looked: Mutex<HashMap<String, Instant>>,
     /// CLIs whose origin is being looked up, and who writes down the answers.
     pub checking: Mutex<HashSet<String>>,
     pub origins: Mutex<()>,
@@ -201,6 +203,7 @@ impl Engine {
             previews: Default::default(),
             setups: Default::default(),
             newest: Default::default(),
+            looked: Default::default(),
             checking: Default::default(),
             origins: Default::default(),
             stopping: AtomicBool::new(false),
@@ -1124,10 +1127,9 @@ impl Engine {
         }
         let _turn = harness::start_turn(&self.cfg.harness[&run.harness].command).await;
         let mut c = self.confined(&run.harness, &["export".into(), run.session.clone()])?;
-        c.stdin(std::process::Stdio::null()).kill_on_drop(true);
-        let o = tokio::time::timeout(Duration::from_secs(20), c.output()).await??;
-        ensure!(o.status.success(), "{}", clip(&String::from_utf8_lossy(&o.stderr), 300));
-        let sum = harness::acp::exported_tokens(&serde_json::from_slice(&o.stdout)?, run.started.as_millisecond());
+        let at = self.paths.data.join("login/opencode").join(format!("login-{id}"));
+        let said = crate::launch::whole_answer(&mut c, &at, Duration::from_secs(20)).await?;
+        let sum = harness::acp::exported_tokens(&serde_json::from_slice(&said)?, run.started.as_millisecond());
         self.db.update::<Run>(id, |r| {
             r.usage = Usage { tool_calls: r.usage.tool_calls, ..sum };
         })?;
@@ -1223,7 +1225,7 @@ impl Engine {
         match end {
             _ if r.reported => {}
             End::Limited { until, detail } => {
-                self.mark_harness(&r.harness, "limited", detail, *until)?;
+                self.no_turns_left(&r.harness, &r.model, &r.used_model, detail, *until)?;
                 self.announce("quota", &r.project, json!({"cli":r.harness,"until":until,"detail":detail}));
             }
             End::Login(d) => self.mark_harness(&r.harness, "login", d, None)?,

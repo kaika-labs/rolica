@@ -110,11 +110,15 @@ export function group(h, model) {
   }
   return all
 }
+/** A part of OpenCode that has an account of its own. */
+export const purse = (p) => ({ free: tr`Free models`, 'opencode-go/': 'OpenCode Go', 'opencode/': 'OpenCode Zen' })[p] ?? p.replace('/', '')
+/** What a model costs, where one assistant has free ones and others. */
+export const pays = (o) => ({ free: tr`free`, plan: tr`in your subscription`, paid: tr`pays for each use` })[o?.pays] ?? ''
 export const windowName = (n) => {
   const known = { five_hour: tr`5 hours`, seven_day: tr`This week`, month: tr`This month` }
   if (known[n]) return known[n]
-  const m = n.match(/^(five_hour|seven_day)_(.*)$/)
-  if (m) return tr`${known[m[1]]}, only ${m[2]}`
+  const m = n.match(/^(five_hour|seven_day|month)_(.*)$/)
+  if (m) return tr`${known[m[1]]}, only ${m[2].includes('/') ? purse(m[2]) : m[2]}`
   const min = +n.match(/^(\d+)m$/)?.[1]
   return !min ? n : min >= 2880 ? tr`${Math.round(min / 1440)} {0:day|days}` : min >= 120 ? tr`${Math.round(min / 60)} {0:hour|hours}` : tr`${min} {0:minute|minutes}`
 }

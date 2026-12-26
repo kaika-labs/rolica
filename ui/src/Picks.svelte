@@ -2,12 +2,14 @@
   import Icon from './Icon.svelte'
   import Model from './Model.svelte'
   import { tr } from './lang.svelte.js'
-  import { LEVEL, LEVELS } from './lib.js'
-  import { act } from './store.svelte.js'
+  import { clock, harness, LEVEL, LEVELS } from './lib.js'
+  import { act, store } from './store.svelte.js'
 
   /** Which models of one assistant the team uses for easy and for hard work. */
   let { h } = $props()
   let rows = $derived(h.picks)
+  /** A maker's new models often need its newest program. */
+  let piece = $derived(store.setup?.pieces?.find((p) => p.name === h.name && p.update))
   /** Counts what was refused, so that the fields go back to what is true. */
   let refused = $state(0)
   const line = (r) => `${r.level} ${r.model || '-'} ${r.effort || '-'}${r.ultracode ? ' ultracode' : ''}`
@@ -36,6 +38,7 @@
       </div>
     {/each}
   {/key}
+  {#if h.listed_at}<small>{tr`This is what the maker offered at ${clock(h.listed_at)}. Rolica asks again every few minutes, and whenever you open this.`}{#if piece}{' '}{tr`Version ${piece.newest} of ${harness(h.name).name} is out. New models often need it, so update it above.`}{/if}</small>{/if}
   <div class="row wrap"><button class="btn small" onclick={add}><Icon name="plus" size={16} />{tr`Add a line`}</button>{#if h.own_picks}<button class="btn small quiet" onclick={() => save([])}>{tr`Back to the suggestion`}</button>{/if}</div>
 </div>
 

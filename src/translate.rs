@@ -233,7 +233,11 @@ impl Engine {
         let st = self.cli(name);
         let (model, told) = match self.cfg.translator.split_once(':') {
             Some((n, m)) if n == name => st.apart(m, ""),
-            _ => (small(&st.models), String::new()),
+            _ => {
+                // Nobody asked for this, so it must not cost money where something else will do.
+                let fit: Vec<Offer> = st.models.iter().filter(|o| o.pays != "paid" && self.spent(&st, &o.id).is_none()).cloned().collect();
+                (small(if fit.is_empty() { &st.models } else { &fit }), String::new())
+            }
         };
         let least = st.offer(&model).and_then(|o| o.efforts.first().cloned()).unwrap_or_default();
         (model, if told.is_empty() { least } else { told })
@@ -247,6 +251,7 @@ impl Engine {
         let tmp = dir.join("tmp");
         std::fs::create_dir_all(&tmp)?;
         let (model, effort) = self.small_choice(name);
+        let asked = model.clone();
         let mut policy = self.plain_policy(&run);
         policy.write = vec![dir.clone()];
         policy.reveal.push(dir.clone());
@@ -263,7 +268,11 @@ impl Engine {
             env.extend(s.env());
         }
         if name == "opencode" {
-            env.push(("OPENCODE_CONFIG_CONTENT".into(), serde_json::json!({"permission":{"*":"deny"}}).to_string()));
+            env.push((
+                "OPENCODE_CONFIG_CONTENT".into(),
+                serde_json::json!({"permission":{"*":"deny"},"agent":{"title":{"disable":true}}}).to_string(),
+            ));
+            self.newest_list(&mut policy, &mut env);
         }
         let spec = Spec {
             protocol: cfg.protocol,
@@ -301,7 +310,7 @@ impl Engine {
         match end {
             End::Done(text) => Ok(text),
             End::Limited { until, detail } => {
-                self.mark_harness(name, "limited", &detail, until)?;
+                self.no_turns_left(name, &asked, "", &detail, until)?;
                 bail!(tr!("{0} has no turns left", setup::title(name)))
             }
             End::Login(d) => {

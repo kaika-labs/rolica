@@ -83,6 +83,8 @@ enum Cmd {
     Login {
         #[arg(help = tr!("Name of the CLI"))]
         cli: String,
+        #[arg(help = tr!("Which way to sign in, where there are several"))]
+        way: Option<String>,
     },
     #[command(about = tr!("Print the completions for a shell: bash, zsh, fish, nushell, powershell or elvish"))]
     Completions {
@@ -197,7 +199,7 @@ fn start() -> Result<()> {
         Cmd::Stop => terminal::stop(&paths),
         Cmd::Status => terminal::status(&paths),
         Cmd::Doctor => terminal::doctor(&paths),
-        Cmd::Login { cli } => terminal::login(&paths, &cli),
+        Cmd::Login { cli, way } => terminal::login(&paths, &cli, way.as_deref().unwrap_or("")),
         Cmd::Completions { shell } => Ok(std::io::Write::write_all(&mut std::io::stdout(), &shells::completions(&shell)?)?),
         Cmd::Mcp => terminal::bridge(&paths),
         Cmd::Sandbox { .. } | Cmd::Probe { .. } | Cmd::Hook { .. } | Cmd::Fake { .. } | Cmd::FakeServer => unreachable!(),

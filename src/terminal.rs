@@ -316,7 +316,10 @@ fn window(s: &str) -> String {
         Some(n) if n >= 2880 => tr!("{0} {0:day|days}", (n + 720) / 1440),
         Some(n) if n >= 120 => tr!("{0} {0:hour|hours}", (n + 30) / 60),
         Some(n) => tr!("{0} {0:minute|minutes}", n),
-        None => word(s).into(),
+        None => match ["five_hour_", "seven_day_", "month_"].iter().find_map(|k| Some((k.trim_end_matches('_'), s.strip_prefix(k)?))) {
+            Some((k, only)) => tr!("{0}, only {1}", word(k), if only.contains('/') { purse_title(only) } else { only.into() }),
+            None => word(s).into(),
+        },
     }
 }
 
@@ -395,13 +398,30 @@ fn cli_lines(all: &[Value]) {
                 t(h, "version").into(),
                 match t(h, "until").parse().ok().filter(|_| t(h, "status") == "limited") {
                     Some(until) => tr!("can be used again from {0}", crate::model::clock(until)),
-                    None if t(h, "detail").is_empty() => quota(h),
+                    None if t(h, "detail").is_empty() => {
+                        let empty = h["empty"].as_array().into_iter().flatten().filter_map(|e| {
+                            let until: crate::model::Time = t(e, "until").parse().ok()?;
+                            Some(tr!("{0}: no turns left until {1}", purse_title(t(e, "purse")), crate::model::clock(until)))
+                        });
+                        let all: Vec<String> = std::iter::once(local(t(h, "account"))).chain(empty).chain([quota(h)]).collect();
+                        all.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; ")
+                    }
                     None => cut(t(h, "detail"), 120),
                 },
             ]
         })
         .collect();
     table(&rows);
+}
+
+/// A part of OpenCode with an account of its own.
+fn purse_title(purse: &str) -> String {
+    match purse {
+        "free" => tr!("Free models").into(),
+        "opencode-go/" => "OpenCode Go".into(),
+        "opencode/" => "OpenCode Zen".into(),
+        p => p.trim_end_matches('/').into(),
+    }
 }
 
 /// "Opus 5.6, high, ultracode": a model and how hard it thinks.
@@ -433,14 +453,23 @@ fn cli_models(v: &Value) {
     if !st.own_picks {
         say!("\nThis is a suggestion; you have not chosen anything yet.");
     }
-    say!("\nWhat it offers:");
+    match st.listed_at {
+        Some(t) => say!("\nWhat it offered at {0}:", crate::model::clock(t)),
+        None => say!("\nWhat it offers:"),
+    }
     let rows: Vec<Vec<String>> = st
         .models
         .iter()
         .map(|o| {
             let levels: Vec<String> = o.efforts.iter().map(|e| if *e == o.effort { tr!("{0} (usual)", e) } else { e.clone() }).collect();
             let levels = if o.open { tr!("does not tell its thinking levels").into() } else { levels.join(" ") };
-            vec![o.id.clone(), if o.latest { tr!("Always the newest ({0})", o.title()) } else { o.title() }, levels]
+            let pays = match o.pays.as_str() {
+                "free" => tr!("free"),
+                "plan" => tr!("in your subscription"),
+                "paid" => tr!("pays for each use"),
+                _ => "",
+            };
+            vec![o.id.clone(), if o.latest { tr!("Always the newest ({0})", o.title()) } else { o.title() }, levels, pays.into()]
         })
         .collect();
     table(&rows);
@@ -793,6 +822,54 @@ fn line(text: &str) -> Result<String> {
     std::io::stdin().read_line(&mut s)?;
     Ok(s.trim().into())
 }
+/// What is typed stays off the screen where the terminal can do that.
+fn secret(text: impl AsRef<str>) -> Result<String> {
+    let echo = |on: bool| {
+        if cfg!(unix) && std::io::stdin().is_terminal() {
+            let _ = std::process::Command::new("stty").arg(if on { "echo" } else { "-echo" }).status();
+        }
+    };
+    echo(false);
+    let said = line(text.as_ref());
+    echo(true);
+    println!();
+    let said = said?;
+    ensure!(!said.is_empty(), tr!("nothing was changed"));
+    Ok(said)
+}
+
+/// How to sign in: as named, or as the user answers where no way is the usual one.
+fn choose_way(cli: &str, way: &str) -> Result<Option<&'static crate::setup::Way>> {
+    let ways = crate::setup::ways(cli);
+    if !way.is_empty() {
+        let names = || ways.iter().map(|w| w.key).collect::<Vec<_>>().join(", ");
+        let w = ways.iter().find(|w| w.key == way);
+        ensure!(w.is_some(), tr!("{0} has no way to sign in called {1}; choose: {2}", crate::setup::title(cli), way, names()));
+        return Ok(w);
+    }
+    if cli != "opencode" || !std::io::stdin().is_terminal() {
+        if ways.len() > 1 {
+            say!("Other ways to sign in:");
+            for w in &ways[1..] {
+                println!("  rolica login {cli} {:<8} {}", w.key, local(w.title));
+            }
+            println!();
+        }
+        return Ok(None);
+    }
+    say!("OpenCode works without an account, on its free models. To use more, how do you want to sign in?\n");
+    for (i, w) in ways.iter().enumerate() {
+        println!("  {}. {}", i + 1, local(w.title));
+    }
+    println!();
+    loop {
+        match line(tr!("Number:"))?.parse::<usize>().ok().and_then(|n| ways.get(n.wrapping_sub(1))) {
+            Some(w) => return Ok(Some(w)),
+            None => say!("Type a number from 1 to {0}.", ways.len()),
+        }
+    }
+}
+
 /// Enter means yes.
 fn yes(text: &str) -> Result<bool> {
     let keys = tr!("[Y/n]");
@@ -844,7 +921,7 @@ fn setup(paths: &Paths, all: bool) -> Result<()> {
             if !talk {
                 say!("Sign in to {0}: rolica login {1}", t(p, "title"), t(p, "name"));
             } else if yes(&tr!("\nSign in to {0} now?", t(p, "title")))?
-                && let Err(e) = login(paths, t(p, "name"))
+                && let Err(e) = login(paths, t(p, "name"), "")
             {
                 say!("{0}\nTo do it later: rolica login {1}", format!("{:#}", e), t(p, "name"));
             }
@@ -1167,7 +1244,7 @@ impl Client {
 
 /// Run the CLI's own sign-in, confined like an agent. Where the keyring is out of
 /// reach the CLI keeps its login in its own folder, and agents can use it there.
-pub fn login(paths: &Paths, cli: &str) -> Result<()> {
+pub fn login(paths: &Paths, cli: &str, way: &str) -> Result<()> {
     let e = Engine::new(Config::load(paths)?, paths.clone(), String::new(), String::new())?;
     let Some(h) = e.cfg.harness.get(cli).filter(|h| !h.login_args.is_empty()) else {
         bail!(tr!("there is no CLI called {0}; choose: {1}", cli, e.cfg.harness.keys().cloned().collect::<Vec<_>>().join(", ")));
@@ -1180,7 +1257,9 @@ pub fn login(paths: &Paths, cli: &str) -> Result<()> {
         };
         bail!(tr!("{0} is not installed.{1}", cli, how));
     }
-    say!("Running `{0} {1}`. Rolica never sees your password, and keeps the login itself encrypted.\n", h.command, h.login_args.join(" "));
+    let way = choose_way(cli, way)?;
+    let args: Vec<String> = way.map_or_else(|| h.login_args.clone(), |w| w.args.iter().map(|a| a.to_string()).collect());
+    say!("Running `{0} {1}`. Rolica never sees your password, and keeps the login itself encrypted.\n", h.command, args.join(" "));
     if let Err(why) = e.logins.vault.check() {
         eprintln!("{}", local(&format!("{why:#}")));
         ensure!(
@@ -1192,8 +1271,16 @@ pub fn login(paths: &Paths, cli: &str) -> Result<()> {
         e.logins.vault.start_over()?;
     }
     // The user finishes it, however long that takes, and what comes of it goes into the vault at the end.
-    let Confined { command, seat } = e.sign_in(cli)?;
-    let ok = command.into_std().status().with_context(|| tr!("running {0}", h.command))?.success();
+    let Confined { command, seat } = e.sign_in(cli, &args)?;
+    let mut command = command.into_std();
+    let ok = if way.is_some_and(|w| w.key_in) {
+        let key = secret(tr!("Paste the key and press Enter. It only goes to {0}:", crate::setup::title(cli)))?;
+        let mut child = command.stdin(std::process::Stdio::piped()).spawn().with_context(|| tr!("running {0}", h.command))?;
+        child.stdin.take().context("stdin")?.write_all(key.as_bytes())?;
+        child.wait()?.success()
+    } else {
+        command.status().with_context(|| tr!("running {0}", h.command))?.success()
+    };
     // On the other systems it may have used the system's own store.
     let kept = seat.is_some() && cfg!(target_os = "linux");
     drop(seat);

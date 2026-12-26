@@ -76,7 +76,11 @@ impl Engine {
     /// Whether the part of the quota that is only about this model is used up.
     pub fn spent(&self, st: &HarnessState, model: &str) -> Option<QuotaWindow> {
         let over = |w: &&QuotaWindow| w.used_percent >= self.cfg.quota_reserve_percent as f64 && w.resets.is_none_or(|r| r > now());
-        st.windows.iter().filter(|w| w.counts_for(model)).find(over).cloned()
+        let purse = st.purse(model);
+        let empty =
+            st.empty.iter().filter(|e| if model.is_empty() { e.usual } else { e.purse == purse }).find(|e| e.until.is_some_and(|u| u > now()));
+        let empty = empty.map(|e| QuotaWindow { name: e.purse.clone(), used_percent: 100.0, resets: e.until });
+        empty.or_else(|| st.windows.iter().filter(|w| w.counts_for(model)).find(over).cloned())
     }
 
     pub fn role_choice(&self, role: &Role, harness: &str, level: Level) -> Choice {

@@ -162,6 +162,15 @@ class H(BaseHTTPRequestHandler):
         self.reply(200, "")
 
     def do_GET(self):
+        if self.path == "/usage":
+            # OpenCode Go, for whoever has its key.
+            if self.headers.get("authorization") != "Bearer go-key":
+                return self.reply(401, '{"type":"error"}')
+            left = {"status": "ok", "percent": 30, "resetsAt": "2099-01-01T00:00:00Z"}
+            return self.reply(200, json.dumps({"usage": {"rolling": left, "weekly": left, "monthly": left}}))
+        if "/empty-" in self.path:
+            # OpenCode Go asks for its list of models here, and would believe any.
+            return self.reply(404, "{}")
         self.reply(200, json.dumps({"object": "list", "data": [{"id": "mock", "object": "model"}], "models": []}))
 
     def do_POST(self):
@@ -172,6 +181,14 @@ class H(BaseHTTPRequestHandler):
             return self.reply(400, '{"error":{"message":"not JSON"}}')
         if self.path.split("?")[0].endswith("/count_tokens"):
             return self.reply(200, '{"input_tokens": 100}')
+        # What OpenCode's own servers answer when there is nothing left to pay with.
+        if "/empty-" in self.path:
+            LOG.write(json.dumps({"path": self.path, "with": self.headers.get("authorization") or self.headers.get("x-api-key"), "model": body.get("model"), "key": (re.search(r"KEY=(\\?\w+)", raw.decode()) or [None, None])[1]}) + "\n")
+            if "/empty-plan/" in self.path:
+                return self.reply(429, '{"type":"error","error":{"type":"GoUsageLimitError","message":"Subscription quota exceeded. You can continue using free models."}}')
+            if "free" in str(body.get("model")) or "pickle" in str(body.get("model")):
+                return self.reply(429, '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Rate limit exceeded. Please try again later."}}')
+            return self.reply(401, '{"type":"error","error":{"type":"CreditsError","message":"Insufficient balance. Manage your billing here: https://opencode.ai/workspace/x/billing"}}')
         claude = self.path.split("?")[0].endswith("/messages")
         # How hard to think stands in another place with each maker.
         effort = (body.get("output_config") or {}).get("effort") or (body.get("reasoning") or {}).get("effort") or body.get("reasoning_effort")

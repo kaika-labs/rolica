@@ -39,6 +39,44 @@ pub const PIECES: &[Piece] = &[
     Piece { name: "app", title: tr!("Rolica's icon"), about: tr!("Open Rolica from your list of apps"), kind: "system", from: "Rolica" },
 ];
 
+/// One of the ways to sign in to a CLI, all by its own command.
+pub struct Way {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub args: &'static [&'static str],
+    /// The CLI wants the key from another program, so Rolica asks for it and hands it on.
+    pub key_in: bool,
+}
+
+/// The first is the usual one. None where a CLI has only one way.
+pub fn ways(cli: &str) -> &'static [Way] {
+    const fn way(key: &'static str, title: &'static str, args: &'static [&'static str]) -> Way {
+        Way { key, title, args, key_in: false }
+    }
+    const CLAUDE: &[Way] = &[
+        way("plan", tr!("Claude subscription (Pro, Max, Team)"), &["auth", "login"]),
+        way("sso", tr!("A company's own sign-in (SSO)"), &["auth", "login", "--sso"]),
+        way("console", tr!("Anthropic Console: pays for each use"), &["auth", "login", "--console"]),
+    ];
+    const CODEX: &[Way] = &[
+        way("plan", tr!("ChatGPT account, free or with a subscription"), &["login"]),
+        way("code", tr!("ChatGPT account, with a code: when no browser opens here"), &["login", "--device-auth"]),
+        Way { key: "key", title: tr!("OpenAI API key: pays for each use"), args: &["login", "--with-api-key"], key_in: true },
+    ];
+    const OPENCODE: &[Way] = &[
+        way("go", tr!("OpenCode Go: a monthly subscription, with its key"), &["auth", "login", "--provider", "opencode-go"]),
+        way("zen", tr!("OpenCode Zen: pays for each use, with its key"), &["auth", "login", "--provider", "opencode"]),
+        way("console", tr!("OpenCode Console account, in the browser"), &["console", "login"]),
+        way("other", tr!("Another provider: OpenAI, Anthropic, Google, OpenRouter and many more"), &["auth", "login"]),
+    ];
+    match cli {
+        "claude" => CLAUDE,
+        "codex" => CODEX,
+        "opencode" => OPENCODE,
+        _ => &[],
+    }
+}
+
 /// How far an installation is.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Progress {
@@ -125,6 +163,7 @@ impl Engine {
                 "command":command,"progress":progress,"newest":newest,
                 "update":newest.as_ref().is_some_and(|n| !version.is_empty() && older(&version, n)),
                 // Two of them cannot say whether they are signed in.
+                "ways":ways(p.name).iter().map(|w| json!({"key":w.key,"title":w.title})).collect::<Vec<_>>(),
                 "sure":self.cfg.harness.get(p.name).is_none_or(|h| !h.login_check.is_empty()),
             }));
         }
@@ -405,9 +444,12 @@ impl Engine {
     }
 
     /// Open a terminal window with the CLI's own sign-in. Rolica never sees what is typed there.
-    pub fn setup_login(&self, name: &str) -> Result<()> {
+    pub fn setup_login(&self, name: &str, way: &str) -> Result<()> {
         ensure!(self.cfg.harness.get(name).is_some_and(|h| !h.login_args.is_empty()), tr!("{0} has no sign-in command", name));
-        os::open_terminal(&os::self_exe()?, &["login", name], &format!("Rolica: {name}"), &self.paths.data)
+        let known = way.is_empty() || ways(name).iter().any(|w| w.key == way);
+        ensure!(known, tr!("{0} has no way to sign in called {1}", title(name), way));
+        let args: Vec<&str> = ["login", name, way].into_iter().filter(|a| !a.is_empty()).collect();
+        os::open_terminal(&os::self_exe()?, &args, &format!("Rolica: {name}"), &self.paths.data)
             .with_context(|| tr!("please open a terminal window yourself and run: rolica login {0}", name))
     }
 }
@@ -505,6 +547,20 @@ mod tests {
             ("1.19.6", "1.20", true),
         ] {
             assert_eq!(super::older(a, b), is, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn the_first_way_to_sign_in_is_the_usual_one() {
+        let cfg = crate::config::Config::default();
+        for cli in ["claude", "codex", "opencode", "copilot", "agy"] {
+            let all = super::ways(cli);
+            let keys: std::collections::BTreeSet<&str> = all.iter().map(|w| w.key).collect();
+            assert_eq!(keys.len(), all.len());
+            // OpenCode has no usual one: it asks.
+            if cli != "opencode" && !all.is_empty() {
+                assert_eq!(cfg.harness[cli].login_args, all[0].args, "{cli}");
+            }
         }
     }
 }

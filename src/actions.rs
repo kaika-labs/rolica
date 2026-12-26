@@ -308,6 +308,7 @@ pub const ACTIONS: &[Action] = &[
         ],
     ),
     act("cli.check", tr!("Check the CLIs and quotas again now"), &[]),
+    act("cli.look", tr!("Ask a CLI in the background for its newest list of models"), &[must("name", tr!("Name of the CLI"))]),
     act("cli.retry", tr!("Use a CLI again that is set aside"), &[must("name", tr!("Name of the CLI"))]),
     act("cli.forget", tr!("Take the login of a CLI away from Rolica"), &[must("name", tr!("Name of the CLI"))]),
     act("proposal.list", tr!("Suggestions that wait for your decision"), &[]),
@@ -323,7 +324,11 @@ pub const ACTIONS: &[Action] = &[
         tr!("Fetch from the publisher and install: git, claude, codex, agy, copilot, opencode, node, uv, app"),
         &[Arg { name: "names", about: tr!("What to install or update"), kind: List, need: true }],
     ),
-    act("setup.login", tr!("Open the sign-in window of a CLI"), &[must("name", tr!("Name of the CLI"))]),
+    act(
+        "setup.login",
+        tr!("Open the sign-in window of a CLI"),
+        &[must("name", tr!("Name of the CLI")), may("way", Text, tr!("Which way to sign in, where there are several"))],
+    ),
     act("settings.show", tr!("All settings"), &[]),
     act(
         "settings.set",
@@ -887,10 +892,16 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                 change_settings(e, &format!("harness.{name}.picks"), &if picks.is_empty() { Value::Null } else { json!(picks) })?;
                 e.renew_picks(name)?;
                 e.poke();
+            } else if let Some(look) = e.look_again(name) {
+                look.await?;
             }
             let st = e.cli(name);
             let picks: Vec<String> = e.picks(&st).iter().map(Pick::line).collect();
             Ok(json!({"cli":st,"picks":picks}))
+        }
+        "cli.look" => {
+            drop(e.look_again(a.text("name")?));
+            ok()
         }
         "cli.check" => {
             tokio::join!(e.probe_all(), e.look_for_news(true));
@@ -926,7 +937,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             ok()
         }
         "setup.login" => {
-            e.setup_login(a.text("name")?)?;
+            e.setup_login(a.text("name")?, args["way"].as_str().unwrap_or(""))?;
             ok()
         }
 

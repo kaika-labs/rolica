@@ -446,6 +446,14 @@ export async function get(action, args = {}) {
 }
 /** The same, with its error shown to the user. Resolves to false when it failed. */
 const going = new Set()
+const looked = {}
+/** Somebody is about to choose a model, so its maker is asked in the background what there is now. */
+export function askAgain(name) {
+  if (Date.now() - (looked[name] ?? 0) < 60e3) return
+  looked[name] = Date.now()
+  get('cli.look', { name }).catch(() => delete looked[name])
+}
+
 export async function act(action, args) {
   // A second press while the first is still at work means the same thing.
   const key = `${action} ${JSON.stringify(args ?? {})}`

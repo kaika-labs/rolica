@@ -137,6 +137,7 @@ fn everything_can_be_pressed_twice() {
     let _ = two("cli.list", json!({})).1.unwrap();
     let _ = two("cli.check", json!({})).1.unwrap();
     same("cli.models", json!({"name":"fake1"}));
+    same("cli.look", json!({"name":"fake1"}));
     same("cli.models", json!({"name":"fake1","picks":["hard deep high"]}));
     same("cli.models", json!({"name":"fake1","picks":[]}));
     same("cli.retry", json!({"name":"claude"}));
@@ -163,6 +164,16 @@ fn everything_can_be_pressed_twice() {
     same("backup.now", json!({}));
     let _ = two("doctor.run", json!({})).1.unwrap();
     same("files.list", json!({}));
+
+    // No window opens for a way to sign in that does not exist.
+    for _ in 0..2 {
+        assert!(w.act("setup.login", json!({"name":"claude","way":"nonsense"})).unwrap_err().to_string().contains("nonsense"));
+    }
+
+    // No window opens for a way to sign in that does not exist.
+    for _ in 0..2 {
+        assert!(w.act("setup.login", json!({"name":"claude","way":"nonsense"})).unwrap_err().contains("nonsense"));
+    }
 
     // These have tests of their own, or open a window, or need the internet or an account.
     let elsewhere = [

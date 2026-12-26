@@ -651,6 +651,21 @@ pub struct HarnessState {
     /// Who has its login: rolica (encrypted), file (the CLI itself, unencrypted), system (some other way).
     #[serde(default)]
     pub kept: String,
+    /// Whose account it is and of what kind, for people to read. Empty when the CLI does not tell.
+    #[serde(default)]
+    pub account: String,
+    /// It costs money for each use, so there is no number of turns that could run out.
+    #[serde(default)]
+    pub per_use: bool,
+    /// When its maker last told which models there are.
+    #[serde(default)]
+    pub listed_at: Option<Time>,
+    /// When a model was last turned down. Tomorrow it may work.
+    #[serde(default)]
+    pub bad_at: Option<Time>,
+    /// Parts of it that have no turns left while the others go on.
+    #[serde(default)]
+    pub empty: Vec<Empty>,
     /// Kept back by the user for tasks that name it.
     #[serde(default)]
     pub on_request: bool,
@@ -663,10 +678,21 @@ pub struct QuotaWindow {
     pub resets: Option<Time>,
 }
 
+/// OpenCode works with several accounts at once. When one is used up, the models of the others still work.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Empty {
+    /// free, or a provider as in `opencode-go/`.
+    pub purse: String,
+    pub until: Option<Time>,
+    pub detail: String,
+    /// The model that works when nobody chooses one is paid with this.
+    pub usual: bool,
+}
+
 impl QuotaWindow {
     /// Some windows are about one model only, such as `seven_day_opus`.
     pub fn counts_for(&self, model: &str) -> bool {
-        let one = ["seven_day_", "five_hour_"].iter().find_map(|p| self.name.strip_prefix(p));
+        let one = ["seven_day_", "five_hour_", "month_"].iter().find_map(|p| self.name.strip_prefix(p));
         one.is_none_or(|one| model.to_lowercase().contains(&one.to_lowercase()))
     }
 }
