@@ -1,9 +1,9 @@
 //! Agent Client Protocol: Antigravity, OpenCode, GitHub Copilot and any other ACP agent.
 use super::*;
-use crate::hooks::Use;
+use crate::{choose::effort_title, hooks::Use};
 use anyhow::bail;
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 fn mcp_list(mcp: &[Mcp]) -> Value {
     let pairs = |v: &[(String, String)]| v.iter().map(|(n, v)| json!({"name":n,"value":v})).collect::<Vec<_>>();
@@ -150,7 +150,7 @@ pub(super) async fn drive(
         }
     }
     let resumed = session.is_some();
-    let (sid, info) = match session {
+    let (sid, mut info) = match session {
         Some(s) => s,
         None => {
             let r = call!("session/new", json!({"cwd":spec.cwd,"mcpServers":servers,"_meta":meta}))?;
@@ -169,28 +169,55 @@ pub(super) async fn drive(
     {
         let _ = ev.send(Event::Notice(tr!("could not set the mode: {0}", e)));
     }
-    let _ = ev.send(Event::Models(models(&info)));
+    let _ = ev.send(Event::Models(models::of_session(&info)));
     let mut model = current_model(&info);
     if !spec.model.is_empty() {
-        let r = match choice(&info) {
+        let r = match option(&info, "model") {
             Some(o) => call!("session/set_config_option", json!({"sessionId":sid,"configId":o["id"],"value":spec.model})),
             None => call!("session/set_model", json!({"sessionId":sid,"modelId":spec.model})),
         };
         match r {
-            Ok(_) => model = spec.model.clone(),
+            Ok(v) => {
+                model = spec.model.clone();
+                renew(&mut info, &v);
+            }
             Err(e) => {
-                let _ = ev.send(Event::Notice(tr!("could not use the model {0}, so the usual one is used: {1}", spec.model, e)));
+                let _ = ev.send(Event::NoModel(format!("{e:#}")));
             }
         }
     }
-    let _ = ev.send(Event::Model(model));
-
-    if !spec.effort.is_empty()
-        && let Some(o) = info["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "thought_level")
-        && o["options"].to_string().contains(&format!("\"{}\"", spec.effort))
-        && let Err(e) = call!("session/set_config_option", json!({"sessionId":sid,"configId":o["id"],"value":spec.effort}))
-    {
-        let _ = ev.send(Event::Notice(tr!("could not set how hard to think: {0}", e)));
+    let _ = ev.send(Event::Model(model.clone()));
+    // Which levels there are may show only now, because each model has its own.
+    let levels = option(&info, "thought_level");
+    let offered: Vec<String> = levels.map(|o| o["options"].to_string()).map_or(vec![], |t| {
+        crate::models::EFFORTS.iter().filter(|e| t.contains(&format!("\"value\":\"{e}\""))).map(|e| e.to_string()).collect()
+    });
+    let _ = ev.send(Event::Levels(model, offered.clone()));
+    let now = |info: &Value| option(info, "thought_level").and_then(|o| o["currentValue"].as_str()).unwrap_or("").to_string();
+    if !spec.effort.is_empty() {
+        let fits = crate::models::closest(&offered, &spec.effort);
+        if fits != spec.effort {
+            let _ = ev.send(Event::Notice(match fits.as_str() {
+                "" => tr!("this model cannot be told how hard to think, so the level \"{0}\" has no effect", effort_title(&spec.effort)),
+                f => tr!("this model does not have the thinking level \"{0}\", so it works with \"{1}\"", effort_title(&spec.effort), effort_title(f)),
+            }));
+        }
+        if let Some(o) = levels.filter(|_| !fits.is_empty()) {
+            match call!("session/set_config_option", json!({"sessionId":sid,"configId":o["id"],"value":fits})) {
+                Ok(v) if v["configOptions"].is_array() => renew(&mut info, &v),
+                Ok(_) => info["configOptions"].as_array_mut().into_iter().flatten().for_each(|o| {
+                    if is(o, "thought_level") {
+                        o["currentValue"] = json!(fits);
+                    }
+                }),
+                Err(e) => {
+                    let _ = ev.send(Event::Notice(tr!("could not set how hard to think: {0}", e)));
+                }
+            }
+        }
+    }
+    if !now(&info).is_empty() {
+        let _ = ev.send(Event::Effort(now(&info)));
     }
 
     let mut prompt = if native_system || resumed { spec.prompt.clone() } else { format!("{}\n\n---\n\n{}", spec.system, spec.prompt) };
@@ -373,26 +400,27 @@ impl Turn<'_> {
     }
 }
 
-fn choice(info: &Value) -> Option<&Value> {
-    info["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "model" || o["id"] == "model")
+/// Whether an option of a session is about this: the category says so, or, where there is none, its id.
+fn is(o: &Value, what: &str) -> bool {
+    let ids: &[&str] = if what == "model" { &["model"] } else { &["effort", "reasoning_effort", "thought_level"] };
+    o["category"] == what || (o["category"].is_null() && ids.iter().any(|i| o["id"] == *i))
+}
+
+fn option<'a>(info: &'a Value, what: &str) -> Option<&'a Value> {
+    info["configOptions"].as_array().into_iter().flatten().find(|o| is(o, what))
+}
+
+/// Every answer to a change has all options as they are now. Some agents say nothing, and then nothing else changed.
+fn renew(info: &mut Value, answer: &Value) {
+    if answer["configOptions"].is_array() {
+        info["configOptions"] = answer["configOptions"].clone();
+    }
 }
 
 /// The model a session starts with, if it says so.
 fn current_model(info: &Value) -> String {
-    let m = info["models"]["currentModelId"].as_str().or_else(|| choice(info)?["currentValue"].as_str());
+    let m = option(info, "model").and_then(|o| o["currentValue"].as_str()).or(info["models"]["currentModelId"].as_str());
     m.unwrap_or_default().into()
-}
-
-/// The models a new session says it offers.
-pub fn models(info: &Value) -> Vec<String> {
-    let ids = |list: &Value, key: &str| -> Vec<String> {
-        list.as_array().into_iter().flatten().filter_map(|m| m[key].as_str()).map(String::from).collect()
-    };
-    let offers = ids(&info["models"]["availableModels"], "modelId");
-    let mut all = if offers.is_empty() { choice(info).map(|o| ids(&o["options"], "value")).unwrap_or_default() } else { offers };
-    let mut seen = HashSet::new();
-    all.retain(|m| seen.insert(m.clone()));
-    all
 }
 
 #[cfg(test)]

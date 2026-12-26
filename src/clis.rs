@@ -7,6 +7,7 @@ use crate::{
     harness::clip,
     logins,
     model::*,
+    models::{self, Offer, Standing},
     official, os,
 };
 use anyhow::{Context, Result, ensure};
@@ -35,7 +36,7 @@ pub struct Tokens {
 #[derive(Default)]
 struct Measured {
     windows: Vec<QuotaWindow>,
-    models: Vec<String>,
+    models: Vec<Offer>,
     /// From CLIs that have no command of their own to tell it.
     signed_in: Option<bool>,
 }
@@ -102,7 +103,9 @@ impl Engine {
             login: h.login.clone(),
             max_access: h.max_access,
             on_request: h.on_request,
-            models: h.models.clone(),
+            models: h.models.iter().map(|m| Offer::named(m)).collect(),
+            // The others turn down at once what they do not know.
+            free: matches!(h.protocol, Protocol::Claude | Protocol::Codex),
             ..Default::default()
         };
         let mut signed_in = None;
@@ -128,9 +131,15 @@ impl Engine {
         }
         // Read last, because a run may have reported a limit in the meantime.
         if let Some(p) = self.db.find::<HarnessState>(name).ok().flatten().filter(|p| p.installed && s.installed) {
-            (s.windows, s.measured, s.refused) = (p.windows, p.measured, p.refused);
-            if h.models.is_empty() {
-                s.models = p.models;
+            (s.windows, s.measured, s.refused, s.told) = (p.windows, p.measured, p.refused, p.told);
+            (s.once, s.proven) = (p.once, p.proven);
+            // The settings only help out a CLI that does not tell.
+            if p.listed || h.models.is_empty() {
+                (s.models, s.listed) = (p.models, p.listed);
+            }
+            // Another version of the CLI may do what this one could not.
+            if p.version == s.version {
+                s.bad = p.bad;
             }
             if s.status == "ok" && p.until.is_some_and(|u| u > now()) && !(p.status == "login" && signed_in == Some(true)) {
                 (s.status, s.detail, s.until) = (p.status, p.detail, p.until);
@@ -155,11 +164,11 @@ impl Engine {
             if !m.windows.is_empty() {
                 (s.windows, s.measured) = (m.windows, Some(now()));
             }
-            if !m.models.is_empty() {
-                s.models = m.models;
-                s.models.retain(|m| !s.refused.contains(m));
-            }
+            let refused = std::mem::take(&mut s.refused);
+            s.list(m.models.into_iter().filter(|m| !refused.contains(&m.id)).collect());
+            s.refused = refused;
         }
+        self.fill_picks(&mut s);
         let _ = self.db.put(&s);
     }
 
@@ -245,28 +254,20 @@ impl Engine {
         };
         match name {
             "claude" if h.protocol == Protocol::Claude => {
-                let v: Value = serde_json::from_str(&ask(&["-p", "/usage", "--output-format", "json"]).await?).ok()?;
-                Some(Measured { windows: claude_usage(v["result"].as_str()?, now()), models: vec![], signed_in: None })
+                let (usage, models) = tokio::join!(ask(&["-p", "/usage", "--output-format", "json"]), self.ask_claude());
+                let v: Value = usage.and_then(|u| serde_json::from_str(&u).ok()).unwrap_or_default();
+                let models = models.inspect_err(|e| tracing::debug!("claude: {e:#}")).unwrap_or_default();
+                Some(Measured { windows: claude_usage(v["result"].as_str().unwrap_or(""), now()), models, signed_in: None })
             }
             "agy" => {
                 let (usage, models) = tokio::join!(ask(&["usage"]), ask(&["models"]));
-                let models = models
-                    .unwrap_or_default()
-                    .lines()
-                    .filter_map(|l| l.split_once('\t').map(|m| m.0.trim().to_string()))
-                    .filter(|m| !m.is_empty())
-                    .collect();
-                Some(Measured { windows: agy_usage(&usage.unwrap_or_default()), models, signed_in: None })
+                Some(Measured { windows: agy_usage(&usage.unwrap_or_default()), models: models::of_agy(&models.unwrap_or_default()), signed_in: None })
             }
             "opencode" => {
-                let models = ask(&["models"])
-                    .await?
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| l.contains('/') && !l.contains(' '))
-                    .take(300)
-                    .map(String::from)
-                    .collect();
+                let mut models = models::of_opencode(&ask(&["models", "--verbose"]).await?);
+                if models.is_empty() {
+                    models = models::of_opencode(&ask(&["models"]).await?);
+                }
                 Some(Measured { windows: vec![], models, signed_in: None })
             }
             // With a model of the user's own there is no account to ask about.
@@ -276,6 +277,34 @@ impl Engine {
             "codex" if h.protocol == Protocol::Codex => self.ask_codex(h).await.inspect_err(|e| tracing::debug!("codex: {e:#}")).ok(),
             _ => None,
         }
+    }
+
+    /// What Claude Code tells the programs that it works for. No model is asked.
+    async fn ask_claude(&self) -> Result<Vec<Offer>> {
+        let ask = |id: usize, what: Value| json!({"type":"control_request","request_id":id.to_string(),"request":what});
+        let hello = || ask(0, json!({"subtype":"initialize"}));
+        let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config"];
+        let args: Vec<String> = args.into_iter().chain(["--setting-sources", "project", "--tools", ""]).map(String::from).collect();
+        let models = self.converse("claude", &args, false, &[hello()]).await?[&0]["response"]["response"]["models"].clone();
+        let ids: Vec<&str> = models.as_array().into_iter().flatten().filter_map(|m| m["value"].as_str()).collect();
+        // How hard each thinks when nobody says anything shows only once it is chosen, for this one conversation.
+        let mut say = vec![hello()];
+        for (i, m) in ids.iter().enumerate() {
+            say.push(ask(2 * i + 1, json!({"subtype":"apply_flag_settings","settings":{"model":m}})));
+            say.push(ask(2 * i + 2, json!({"subtype":"get_settings"})));
+        }
+        let usual = match self.converse("claude", &args, false, &say).await {
+            Ok(said) => ids
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| Some((m.to_string(), said[&(2 * i as i64 + 2)]["response"]["response"]["applied"]["effort"].as_str()?.into())))
+                .collect(),
+            Err(e) => {
+                tracing::debug!("claude: {e:#}");
+                BTreeMap::new()
+            }
+        };
+        Ok(models::of_claude(&models, &usual))
     }
 
     async fn ask_codex(&self, h: &HarnessConfig) -> Result<Measured> {
@@ -292,10 +321,9 @@ impl Engine {
                 ],
             )
             .await?;
-        let list = said[&2]["result"]["data"].as_array().into_iter().flatten().filter(|m| m["hidden"] != json!(true));
         Ok(Measured {
             windows: crate::harness::codex::windows(&said[&1]["result"]["rateLimits"]),
-            models: list.filter_map(|m| m["model"].as_str().or(m["id"].as_str())).map(String::from).collect(),
+            models: models::of_codex(&said[&2]["result"]["data"]),
             signed_in: None,
         })
     }
@@ -305,10 +333,9 @@ impl Engine {
         let ask = |id: i64, method: &str| json!({"jsonrpc":"2.0","id":id,"method":method,"params":{}});
         let args = ["--headless", "--no-auto-update", "--stdio"].map(String::from);
         let said = self.converse("copilot", &args, true, &[ask(0, "auth.getStatus"), ask(1, "account.getQuota"), ask(2, "models.list")]).await?;
-        let models = said[&2]["result"]["models"].as_array().into_iter().flatten();
         Ok(Measured {
             windows: copilot_quota(&said[&1]["result"]["quotaSnapshots"]),
-            models: models.filter_map(|m| m["id"].as_str()).map(String::from).collect(),
+            models: models::of_copilot(&said[&2]["result"]["models"]),
             signed_in: said[&0]["result"]["isAuthenticated"].as_bool(),
         })
     }
@@ -316,6 +343,8 @@ impl Engine {
     /// Send a CLI some messages and collect its answers to those that carry an id. Each is a line,
     /// or `framed` by its length.
     async fn converse(&self, name: &str, args: &[String], framed: bool, say: &[Value]) -> Result<HashMap<i64, Value>> {
+        // Claude Code writes them as text, and in another place.
+        let id = |m: &Value| m["id"].as_i64().or_else(|| m["request_id"].as_str().or(m["response"]["request_id"].as_str())?.parse().ok());
         let mut c = self.confined(name, args)?;
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
         os::own_group(&mut c);
@@ -328,7 +357,7 @@ impl Engine {
                 to.write_all(if framed { format!("Content-Length: {}\r\n\r\n{m}", m.len()) } else { m + "\n" }.as_bytes()).await?;
             }
             to.flush().await?;
-            let mut out: HashMap<i64, Value> = say.iter().filter_map(|m| Some((m["id"].as_i64()?, Value::Null))).collect();
+            let mut out: HashMap<i64, Value> = say.iter().filter_map(|m| Some((id(m)?, Value::Null))).collect();
             let mut from = BufReader::new(from);
             while out.values().any(Value::is_null) {
                 let mut l = String::new();
@@ -345,7 +374,7 @@ impl Engine {
                     l = String::from_utf8_lossy(&body).into_owned();
                 }
                 let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
-                if let Some(o) = v["id"].as_i64().filter(|_| v["method"].is_null()).and_then(|id| out.get_mut(&id)) {
+                if let Some(o) = id(&v).filter(|_| v["method"].is_null()).and_then(|id| out.get_mut(&id)) {
                     *o = v;
                 }
             }
@@ -364,7 +393,9 @@ impl Engine {
                 h.detail.clear();
                 h.until = None;
             }
+            h.bad.clear();
         })?;
+        self.renew_picks(name)?;
         self.poke();
         Ok(())
     }
@@ -380,9 +411,32 @@ impl Engine {
     }
 
     /// Models that a session of this CLI said it offers.
-    pub fn learn_models(&self, name: &str, models: Vec<String>) -> Result<()> {
-        if self.cfg.harness.get(name).is_some_and(|h| h.models.is_empty()) && !models.is_empty() {
-            self.db.update::<HarnessState>(name, |h| h.offers(models))?;
+    pub fn learn_models(&self, name: &str, models: Vec<Offer>) -> Result<()> {
+        if !models.is_empty() {
+            self.db.update::<HarnessState>(name, |h| h.in_session(models))?;
+            self.renew_picks(name)?;
+        }
+        Ok(())
+    }
+
+    /// The maker turned this model down when it was to work. Says whether that is news.
+    pub fn turned_down(&self, name: &str, model: &str) -> Result<bool> {
+        if model.is_empty() || self.db.find::<HarnessState>(name)?.is_none_or(|h| h.standing(model) == Standing::Gone) {
+            return Ok(false);
+        }
+        self.db.update::<HarnessState>(name, |h| {
+            h.proven.retain(|m| m != model);
+            h.bad.push(model.into());
+        })?;
+        self.renew_picks(name)?;
+        Ok(true)
+    }
+
+    /// Somebody worked with this model, so there is one of that name.
+    pub fn proven(&self, name: &str, model: &str) -> Result<()> {
+        if self.db.find::<HarnessState>(name)?.is_some_and(|h| h.standing(model) == Standing::Unproven) {
+            self.db.update::<HarnessState>(name, |h| h.proven.push(model.into()))?;
+            self.renew_picks(name)?;
         }
         Ok(())
     }
@@ -496,17 +550,6 @@ fn copilot_quota(v: &Value) -> Vec<QuotaWindow> {
     ["premium_interactions", "chat"].into_iter().filter_map(one).collect()
 }
 
-impl HarnessState {
-    /// A session knows best: what the CLI's list has beyond this cannot be used.
-    fn offers(&mut self, session: Vec<String>) {
-        self.refused.append(&mut self.models);
-        self.refused.retain(|m| !session.contains(m));
-        self.refused.sort();
-        self.refused.dedup();
-        self.models = session;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,18 +564,6 @@ mod tests {
         let w = copilot_quota(&json!({"chat":q(0.0, true, 100.0),"premium_interactions":q(300.0, false, 40.0)}));
         assert_eq!(w.iter().map(|w| w.used_percent).collect::<Vec<_>>(), [60.0]);
         assert!(copilot_quota(&Value::Null).is_empty());
-    }
-
-    #[test]
-    fn a_session_knows_its_models() {
-        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let mut h = HarnessState { models: list(&["a", "gone", "b"]), ..Default::default() };
-        h.offers(list(&["a", "b"]));
-        assert_eq!((&h.models, &h.refused), (&list(&["a", "b"]), &list(&["gone"])));
-        h.offers(list(&["a", "b"]));
-        assert_eq!(h.refused, ["gone"], "it stays known");
-        h.offers(list(&["a", "gone"]));
-        assert_eq!((h.models, h.refused), (list(&["a", "gone"]), list(&["b"])));
     }
 
     #[test]

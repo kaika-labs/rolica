@@ -259,7 +259,9 @@ impl Engine {
 
         let system = lang::english(&system(&skills)).into_owned();
         let mut args = cfg.args.clone();
-        let watched = !role.tools.is_empty()
+        // With helpers of its own every tool is looked at, to tell theirs from its own.
+        let watched = run.ultracode
+            || !role.tools.is_empty()
             || !role.deny.is_empty()
             || !plugins.is_empty()
             || self.hooks()?.iter().any(|h| !h.off && h.on.starts_with("tool."));
@@ -279,12 +281,19 @@ impl Engine {
                 hooks["PreToolUse"] = hook("PreToolUse");
             }
             let private = |name: &str, text: String| crate::config::write_private(&dir.join(name), text.as_bytes());
-            private("settings.json", json!({"hooks":hooks}).to_string())?;
+            let mut settings = json!({"hooks":hooks});
+            if run.ultracode {
+                settings["enableWorkflows"] = json!(true);
+                settings["ultracode"] = json!(true);
+                env.push(("CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS".into(), cfg.max_parallel.to_string()));
+            }
+            private("settings.json", settings.to_string())?;
             private("mcp.json", harness::claude::mcp_json(&mcp).to_string())?;
             private("system.md", system.clone())?;
             args.extend(harness::claude::args(&harness::claude::Start {
                 model: &run.model,
-                effort: &role.effort,
+                effort: &run.effort,
+                ultracode: run.ultracode,
                 access,
                 role_tools: &role.tools,
                 role_deny: &role.deny,
@@ -416,7 +425,7 @@ impl Engine {
             system,
             prompt,
             model: run.model.clone(),
-            effort: role.effort.clone(),
+            effort: run.effort.clone(),
             access,
             mcp,
             guard,

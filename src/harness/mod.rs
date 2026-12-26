@@ -8,6 +8,7 @@ use crate::{
     config::{Access, Protocol},
     lang,
     model::{QuotaWindow, Time, Usage, now},
+    models::{self, Offer},
     os::{self, TAG},
     sandbox::{self, Policy},
 };
@@ -86,9 +87,15 @@ pub enum Event {
     Usage(Usage),
     Quota(Vec<QuotaWindow>),
     /// Models that the CLI offers.
-    Models(Vec<String>),
+    Models(Vec<Offer>),
+    /// The levels of thinking that this model has.
+    Levels(String, Vec<String>),
     /// The model that really works on this; the one asked for may be gone.
     Model(String),
+    /// The one asked for cannot be used, and why.
+    NoModel(String),
+    /// How hard it really thinks.
+    Effort(String),
     Notice(String),
     /// Another turn begins in the same run, with these words. On some accounts each one counts.
     Again(String),
@@ -320,7 +327,9 @@ static LOGIN: LazyLock<Regex> = LazyLock::new(|| {
 /// Turn an error message into what the scheduler should do about it.
 pub fn classify(msg: &str) -> End {
     let detail: String = msg.trim().chars().take(1500).collect();
-    if LIMIT.is_match(msg) {
+    if models::is_model_trouble(msg) {
+        End::Failed(detail)
+    } else if LIMIT.is_match(msg) {
         End::Limited { until: reset_time(msg), detail }
     } else if LOGIN.is_match(msg) {
         End::Login(detail)

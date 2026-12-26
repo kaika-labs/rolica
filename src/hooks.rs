@@ -109,7 +109,9 @@ impl Use {
             },
             // Notes that an agent keeps for itself, and looking at what it already started.
             "TodoWrite" | "todowrite" | "todoread" | "update_plan" | "report_intent" | "BashOutput" | "KillShell" | "read_bash" | "stop_bash"
-            | "list_bash" | "view_image" => ("other".into(), String::new()),
+            | "list_bash" | "view_image"
+            // Only there when the user asked for ultracode; what its helpers do is judged one by one.
+            | "Workflow" | "StructuredOutput" => ("other".into(), String::new()),
             n => match n.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
                 Some((server, tool)) => (format!("mcp:{server}/{tool}"), String::new()),
                 None => (n.to_lowercase(), String::new()),

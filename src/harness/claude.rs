@@ -8,6 +8,8 @@ use std::path::Path;
 pub struct Start<'a> {
     pub model: &'a str,
     pub effort: &'a str,
+    /// Let it plan work for many helpers of its own; see `docs/design.md`.
+    pub ultracode: bool,
     pub access: Access,
     pub role_tools: &'a [String],
     pub role_deny: &'a [String],
@@ -16,6 +18,8 @@ pub struct Start<'a> {
     pub plugins: &'a [PathBuf],
     pub resume: Option<&'a str>,
 }
+
+const ASKED: &str = "rolica-settings";
 
 /// Git Bash does not start under the limits set on Windows; PowerShell does.
 const SHELL: &str = if cfg!(windows) { "PowerShell" } else { "Bash" };
@@ -30,11 +34,15 @@ fn tools(s: &Start) -> String {
             out.extend(names);
         }
     }
+    // Helpers that it plans itself, all inside this one process with its limits, and only when the user wants them.
+    if s.ultracode {
+        out.push("Workflow");
+    }
     out.join(",")
 }
 
 /// Command line for one answer without tools.
-pub fn bare(model: &str, dir: &Path, system: &str) -> Result<Vec<String>> {
+pub fn bare(model: &str, effort: &str, dir: &Path, system: &str) -> Result<Vec<String>> {
     crate::os::write_private(&dir.join("mcp.json"), mcp_json(&[]).to_string().as_bytes())?;
     crate::os::write_private(&dir.join("system.md"), system.as_bytes())?;
     let mut a: Vec<String> =
@@ -45,8 +53,10 @@ pub fn bare(model: &str, dir: &Path, system: &str) -> Result<Vec<String>> {
     for (flag, file) in [("--mcp-config", "mcp.json"), ("--system-prompt-file", "system.md")] {
         a.extend([flag.into(), dir.join(file).to_string_lossy().into_owned()]);
     }
-    if !model.is_empty() {
-        a.extend(["--model".into(), model.into()]);
+    for (flag, v) in [("--model", model), ("--effort", effort)] {
+        if !v.is_empty() {
+            a.extend([flag.into(), v.into()]);
+        }
     }
     Ok(a)
 }
@@ -113,11 +123,15 @@ pub(super) async fn drive(
     mut next: NextTurn,
 ) -> Result<End> {
     p.send(&user(&spec.prompt)).await?;
+    // What became of the model and the effort asked for: it says nothing when it has to make do with less.
+    p.send(&json!({"type":"control_request","request_id":ASKED,"request":{"subtype":"get_settings"}})).await?;
     let mut queue: Vec<String> = vec![];
     let mut last = String::new();
     let mut usage = Usage::default();
     let mut rejected: Option<Option<Time>> = None;
     let mut kind = String::new();
+    // Helpers of its own that still work. The end of a turn is not the end of the work while there are any.
+    let mut helpers = 0;
     loop {
         let m = match p.recv(ctl).await? {
             In::Line(v) => v,
@@ -134,10 +148,26 @@ pub(super) async fn drive(
                 if let Some(s) = m["session_id"].as_str() {
                     let _ = ev.send(Event::Session(s.into()));
                 }
+                if let Some(m) = m["model"].as_str() {
+                    let _ = ev.send(Event::Model(m.into()));
+                }
                 for s in m["mcp_servers"].as_array().into_iter().flatten() {
                     if s["status"] == "failed" {
                         let _ = ev.send(Event::Notice(tr!("the connection {0} did not start", s["name"])));
                     }
+                }
+            }
+            "system" if m["subtype"] == "background_tasks_changed" => {
+                let one = |t: &&Value| matches!(t["task_type"].as_str(), Some("local_workflow" | "local_agent")) && t["ambient"] != json!(true);
+                helpers = m["tasks"].as_array().into_iter().flatten().filter(one).count();
+            }
+            "system" if m["subtype"] == "task_notification" && m["task_type"] == "local_workflow" => {
+                let _ = ev.send(Event::Notice(tr!("the helpers have finished: {0}", clip(m["summary"].as_str().unwrap_or(""), 300))));
+            }
+            "control_response" if m["response"]["request_id"] == ASKED => {
+                let a = &m["response"]["response"]["applied"];
+                if let Some(e) = a["effort"].as_str() {
+                    let _ = ev.send(Event::Effort(e.into()));
                 }
             }
             "stream_event" if !sub => {
@@ -215,6 +245,8 @@ pub(super) async fn drive(
                         .collect::<Vec<_>>()
                         .join("\n");
                     return Ok(match (rejected, kind.as_str()) {
+                        // Even when it says so as if the quota was spent, only this model is out of reach.
+                        _ if crate::models::is_model_trouble(&msg) => End::Failed(msg),
                         (Some(until), _) => End::Limited { until, detail: msg },
                         (None, "rate_limit" | "billing_error") => match classify(&msg) {
                             l @ End::Limited { .. } => l,
@@ -226,6 +258,11 @@ pub(super) async fn drive(
                 }
                 if !text.trim().is_empty() {
                     last = text;
+                }
+                // It takes another turn by itself once they are done.
+                if helpers > 0 && queue.is_empty() {
+                    let _ = ev.send(Event::Notice(tr!("waiting for the helpers to finish").into()));
+                    continue;
                 }
                 let follow = if queue.is_empty() { next(&last) } else { Some(std::mem::take(&mut queue).join("\n\n")) };
                 match follow {
@@ -276,6 +313,7 @@ mod tests {
             tools(&Start {
                 model: "",
                 effort: "",
+                ultracode: allow == ["ultra"],
                 access,
                 role_tools: &v(allow),
                 role_deny: &v(deny),
@@ -287,6 +325,7 @@ mod tests {
         };
         assert_eq!(of(Access::Write, &[], &[]), format!("Read,Glob,Grep,Skill,ToolSearch,{SHELL},WebFetch,WebSearch,Edit,Write,NotebookEdit"));
         assert_eq!(of(Access::Read, &[], &["shell"]), "Read,Glob,Grep,Skill,ToolSearch,WebFetch,WebSearch");
+        assert!(!of(Access::Write, &[], &[]).contains("Workflow") && of(Access::Write, &["ultra"], &[]).ends_with(",Workflow"));
         assert_eq!(of(Access::Write, &["shell(git *)"], &["web"]), format!("Read,Glob,Grep,Skill,ToolSearch,{SHELL}"));
     }
 }

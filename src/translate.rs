@@ -9,6 +9,7 @@ use crate::{
     harness::{self, End, Event, Spec},
     lang,
     model::*,
+    models::Offer,
     plain, setup,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -52,11 +53,11 @@ translation of each, in the same order and of the same length, and with nothing 
 const SMALL: [&str; 10] = ["haiku", "flash-lite", "flash", "hydrogen", "nano", "mini", "luna", "lite", "small", "free"];
 
 /// The smallest model of a CLI, or its usual one.
-fn small(models: &[String]) -> String {
+fn small(models: &[Offer]) -> String {
     let parts = |m: &str| format!("-{}-", m.to_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
-    // Of the same model, the one that thinks least.
-    let rank = |m: &&String| (["-low-", "-none-", "-minimal-"].iter().any(|e| parts(m).contains(e)), m.to_string());
-    SMALL.iter().find_map(|w| models.iter().filter(|m| parts(m).contains(&format!("-{w}-"))).max_by_key(rank).cloned()).unwrap_or_default()
+    let rank = |m: &&Offer| (!m.old, m.latest, m.id.clone());
+    let named = |w: &&str| models.iter().filter(|m| parts(&m.id).contains(&format!("-{w}-"))).max_by_key(rank).map(|m| m.id.clone());
+    SMALL.iter().find_map(|w| named(w)).unwrap_or_default()
 }
 
 /// Words so common that hardly an English sentence does without all of them.
@@ -224,13 +225,18 @@ impl Engine {
     }
 
     fn small_model(&self, name: &str) -> String {
-        if let Some((n, m)) = self.cfg.translator.split_once(':')
-            && n == name
-        {
-            return m.into();
-        }
-        let st = self.db.find::<HarnessState>(name).ok().flatten().unwrap_or_default();
-        small(&st.models)
+        self.small_choice(name).0
+    }
+
+    /// The model that translates, and the least it can think: this work needs none.
+    fn small_choice(&self, name: &str) -> (String, String) {
+        let st = self.cli(name);
+        let (model, told) = match self.cfg.translator.split_once(':') {
+            Some((n, m)) if n == name => st.apart(m, ""),
+            _ => (small(&st.models), String::new()),
+        };
+        let least = st.offer(&model).and_then(|o| o.efforts.first().cloned()).unwrap_or_default();
+        (model, if told.is_empty() { least } else { told })
     }
 
     /// Ask a CLI one thing, without a project, without tools and without a place in the team.
@@ -240,7 +246,7 @@ impl Engine {
         let dir = self.paths.runs().join(&run);
         let tmp = dir.join("tmp");
         std::fs::create_dir_all(&tmp)?;
-        let model = self.small_model(name);
+        let (model, effort) = self.small_choice(name);
         let mut policy = self.plain_policy(&run);
         policy.write = vec![dir.clone()];
         policy.reveal.push(dir.clone());
@@ -249,7 +255,7 @@ impl Engine {
         let mut args = cfg.args.clone();
         if cfg.protocol == Protocol::Claude {
             policy.write.push(self.paths.home.join(".claude.json"));
-            args.extend(harness::claude::bare(&model, &dir, system)?);
+            args.extend(harness::claude::bare(&model, &effort, &dir, system)?);
         }
         let mut env = self.env_for(name, &tmp, &run);
         if let Some(s) = &seat {
@@ -268,7 +274,7 @@ impl Engine {
             system: system.into(),
             prompt: prompt.into(),
             model,
-            effort: String::new(),
+            effort,
             access: Access::Read,
             mcp: vec![],
             // Nothing it could want to use is needed for this.
@@ -348,7 +354,7 @@ mod tests {
     fn answers_and_models() {
         assert_eq!(read_answer("Here:\n```json\n[\"a\",\"b\"]\n```", 2).unwrap(), ["a", "b"]);
         assert!(read_answer("[\"a\"]", 2).is_none() && read_answer("no", 1).is_none());
-        let of = |m: &[&str]| small(&m.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let of = |m: &[&str]| small(&m.iter().map(|s| Offer::named(s)).collect::<Vec<_>>());
         assert_eq!(of(&["fable", "opus", "sonnet", "haiku"]), "haiku");
         assert_eq!(of(&["gemini-3-pro", "gemini-3-flash", "claude-opus-5"]), "gemini-3-flash");
         assert_eq!(of(&["gpt-5.5", "gpt-5.5-mini"]), "gpt-5.5-mini");
