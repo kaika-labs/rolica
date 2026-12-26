@@ -127,6 +127,7 @@ Những điều cần nhớ khi sửa phần Windows. Mỗi điều đã đượ
 - Một thư mục chỉ giữ được một nhãn. Thư mục ẩn có chỗ mở ở bên trong (dự án gốc, có `.git`) mang nhãn chỉ dành cho những gì nó chứa. Vì vậy agent thấy tên các tệp nằm ngay trong đó, nhưng không đọc được nội dung.
 - `data/places.json` ghi chỗ nào đang mở cho ai. Tổ hợp được dùng lại, nên trước khi giao nó cho agent mới, những gì agent cũ để lại được đóng.
 - Thư mục của người dùng được cho mượn trực tiếp mang nhãn mức thấp cho tới khi việc xong. Trong lúc đó agent khác đang chạy cũng vào được, và chương trình nằm trong đó chạy với ít quyền hơn.
+- Tệp được *đổi chỗ* giữ quyền của chỗ cũ, chỉ tệp được *chép* mới nhận quyền của chỗ mới. CLI được giải nén ở một nơi rồi đổi chỗ vào `data/tools`, nên agent thấy tên tệp mà không mở được. Bản thân CLI vẫn chạy vì Rolica mở nó, còn chương trình đi kèm thì không: Codex báo "Access is denied" với mọi model cần `codex-code-mode-host`. `welcome` sửa quyền mỗi khi có agent mới, nên bản cài từ trước cũng tự khỏi.
 - Bash của Git dùng chung một vùng nhớ theo tên thư mục cài đặt. Agent không vào được vùng mà cửa sổ Git Bash của người dùng đã tạo, nên Rolica chép Git vào `data/unix` cho agent. Cache gói cũng có chỗ riêng, `data/cache`.
 
 ### Các cách đã cân nhắc và không chọn

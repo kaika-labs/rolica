@@ -332,8 +332,9 @@ fn the_accounts_of_opencode() {
         .unwrap();
         let id = w.plan();
         w.act("mission.approve", json!({"id":id,"version":1})).unwrap();
-        // Every task gets done, by the one model that still has something to pay with.
-        let s = w.wait("the tasks", |s| ["free", "go", "zen", "own"].iter().all(|k| World::task(s, k)["status"] == "done"));
+        // Every task gets done, by the one model that still has something to pay with. OpenCode tries an empty account
+        // for half a minute before it says so, and one task meets two of them.
+        let s = w.wait_long("the tasks", 240, |s| ["free", "go", "zen", "own"].iter().all(|k| World::task(s, k)["status"] == "done"));
         for k in ["free", "go", "zen", "own"] {
             let runs = World::runs(&s, k);
             println!("{k}: {:?}", runs.iter().map(|r| format!("{} {}", r["used_model"], r["status"])).collect::<Vec<_>>());

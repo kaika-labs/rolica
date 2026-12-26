@@ -197,21 +197,27 @@ impl World {
             .unwrap()
     }
     pub fn wait(&self, what: &str, f: impl Fn(&Value) -> bool) -> Value {
+        let slow = std::env::var_os("ROLICA_TEST_CLIS").is_some();
+        self.wait_long(
+            what,
+            if slow {
+                200
+            } else if cfg!(windows) {
+                150
+            } else {
+                75
+            },
+            f,
+        )
+    }
+    pub fn wait_long(&self, what: &str, seconds: u64, f: impl Fn(&Value) -> bool) -> Value {
         let t = Instant::now();
         loop {
             let s = self.get("/api/state");
             if f(&s) {
                 return s;
             }
-            if t.elapsed()
-                > Duration::from_secs(if std::env::var_os("ROLICA_TEST_CLIS").is_some() {
-                    200
-                } else if cfg!(windows) {
-                    150
-                } else {
-                    75
-                })
-            {
+            if t.elapsed() > Duration::from_secs(seconds) {
                 let runs: Vec<String> = s["run"]
                     .as_array()
                     .unwrap()

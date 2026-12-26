@@ -552,6 +552,21 @@ fn guard(home: &Path, me: &Me) -> Result<()> {
     Ok(())
 }
 
+/// What was moved into a folder for all agents still has the rights of where it was unpacked: they see that it is there
+/// and cannot open it. The CLI itself runs, as Rolica starts it, but not the programs that the CLI brings along.
+fn welcome(place: &Path, user: &str) -> Result<()> {
+    let all = Described::parse(&format!("D:(A;;FRFX;;;{user})"))?.text()?.who.concat();
+    let open = |p: &Path| Rights::of(p).is_ok_and(|r| r.who.iter().any(|e| e.starts_with("(A;") && e.split(';').skip(2).eq(all.split(';').skip(2))));
+    // Each tool has a folder, and in there one for each version.
+    each(place, &mut 2_000, &mut |p| {
+        if !open(p) {
+            let _ = say(p, "D:");
+        }
+        p.parent() == Some(place)
+    });
+    Ok(())
+}
+
 /// Only one process at a time changes the rights of places. The lock ends with the file, or with the process.
 fn turn(home: &Path) -> Result<std::fs::File> {
     let f = std::fs::File::options().create(true).truncate(false).write(true).open(home.join("places.lock"))?;
@@ -578,6 +593,9 @@ fn places(policy: &Policy, stay: bool) -> Result<Mark> {
     let common: BTreeMap<PathBuf, bool> = policy.common.iter().filter_map(|(p, w)| Some((crate::os::real(p).ok()?, *w))).collect();
     for (p, w) in &common {
         settle(p, &format!("D:(A;OICI;{};;;{user}){}", if *w { "FA" } else { "FRFX" }, if *w { LOWERED } else { "S:" }))?;
+        if !w {
+            welcome(p, &user)?;
+        }
     }
     let mut book: Book = std::fs::read(Book::at(&home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let signs: Vec<String> = SIGNS.iter().filter(|s| me.groups.iter().any(|g| g == *s)).take(5).map(|s| s.to_string()).collect();

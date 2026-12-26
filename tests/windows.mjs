@@ -1,7 +1,7 @@
 // What a program can and cannot do inside Rolica's limits on Windows, with the tools agents use.
 //   node tests/windows.mjs target/debug/rolica.exe
 import { execFileSync, spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -41,6 +41,7 @@ function agent() {
   can('work in a folder of the user', () => { fs.writeFileSync(`${d}/lent/in/new`, 'x'); fs.writeFileSync(`${d}/lent/old.txt`, 'x'); fs.renameSync(`${d}/lent/tool.exe`, `${d}/lent/in/t.exe`); fs.rmSync(`${d}/lent/in/t.exe`) })
   can('use the cache', () => { fs.writeFileSync(`${d}/data/cache/c.txt`, 'x'); fs.readFileSync(`${d}/data/cache/old.txt`) })
   can('use the tools', () => fs.readFileSync(`${d}/data/tools/t.txt`, 'utf8'))
+  can('start a program that was moved to the tools', () => run(`${d}/data/tools/fresh/1/bin/node.exe`, ['-p', '1+1']))
   can('temporary files', () => fs.writeFileSync(path.join(os.tmpdir(), 'x'), 'x'))
   can('know where it is', () => fs.realpathSync.native('.'))
   can('walk to where it is', () => fs.realpathSync('a/b/old.txt'))
@@ -67,6 +68,7 @@ function agent() {
   cannot('write to what is open to read', () => fs.writeFileSync(`${d}/hidden/way/open/in/f`, 'y'))
   cannot('read beside what is open', () => fs.readFileSync(`${d}/hidden/way/f`, 'utf8'))
   cannot('write to the tools', () => fs.writeFileSync(`${d}/data/tools/x`, 'x'))
+  cannot('write to what was moved there', () => fs.writeFileSync(`${d}/data/tools/fresh/1/x`, 'x'))
   cannot('write where it may read', () => fs.writeFileSync(`${d}/data/view/x`, 'x'))
   cannot('list a hidden folder', () => fs.readdirSync(`${d}/hidden/deep`))
   cannot('read a hidden file by its name', () => fs.readFileSync(`${d}/hidden/deep/s.txt`, 'utf8'))
@@ -121,6 +123,11 @@ for (const top of [resolve('target'), realpathSync.native(tmpdir())]) {
   console.log(`\n${d}`)
   const other = start('other', { write: [at('data/other'), at('data/tmp2')] }, ['-e', `require('fs').writeFileSync('pid', String(process.pid)); setTimeout(() => {}, 600000)`])
   for (let i = 0; i < 300 && !existsSync(at('data/other/pid')); i++) await new Promise((r) => setTimeout(r, 100))
+  // As a CLI is installed: unpacked elsewhere in Rolica's folder, and moved after others have used the tools.
+  mkdirSync(at('data/setup/1/bin'), { recursive: true })
+  copyFileSync(process.execPath, at('data/setup/1/bin/node.exe'))
+  mkdirSync(at('data/tools/fresh'))
+  renameSync(at('data/setup/1'), at('data/tools/fresh/1'))
   const places = { write: [at('data/work'), at('data/tmp'), at('lent')], reveal: [at('data/view'), at('data/tools'), at('hidden/way/open')] }
   const pid = existsSync(at('data/other/pid')) ? readFileSync(at('data/other/pid'), 'utf8') : (wrong('the other agent did not start'), '1')
   if (await over(start('main', places, [at('agent.cjs'), d.replaceAll('\\', '/'), String(process.pid), String(server.address().port), pid]))) bad++
