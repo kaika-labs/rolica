@@ -158,3 +158,71 @@ fn the_real_programs_work() {
         std::panic::resume_unwind(e);
     }
 }
+
+/// Ultracode: Claude Code plans work for helpers of its own. They stay inside the limits of the run, the run goes on
+/// until they are done, only the one who has the task hands it in, and stopping the run stops all of them.
+#[test]
+#[ignore = "needs Claude Code on this computer"]
+fn helpers_of_claude_keep_to_the_rules() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let url = format!("http://127.0.0.1:{port}");
+    let config = format!("official_only = false\n[harness.claude]\nenabled = true\nlogin_check = []\n[harness.claude.env]\nANTHROPIC_BASE_URL = {url:?}\nANTHROPIC_API_KEY = \"none\"\n");
+    let one = |key: &str, more: &str| {
+        let mut t = task(key, "dev", &[], &[]);
+        (t["cli"], t["unchecked"]) = (json!("claude"), json!(true));
+        t["brief"] = json!(format!("KEY={key} {more} Have the files made, exactly as this test describes it."));
+        t
+    };
+    let w = World::new(vec![leader(json!([one("quick", "HELPERS"), one("plain", "HELPERS NODE"), one("long", "HELPERS SLOW")]))], &config);
+    w.wait("Claude Code", |s| s["harness"].as_array().unwrap().iter().any(|h| h["name"] == "claude" && h["status"] == "ok"));
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mock_model.py");
+    let mut model = Command::new("python3").arg(script).arg(port.to_string()).arg(w.path().join("model.log")).spawn().unwrap();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let id = w.plan();
+        for key in ["quick", "long"] {
+            w.act("mission.assign", json!({"id":id,"task":key,"cli":"claude","model":"claude-opus-5-6","effort":"high","ultracode":true})).unwrap();
+        }
+        w.act("mission.approve", json!({"id":id,"version":1})).unwrap();
+        let log = |s: &Value, key: &str| World::runs(s, key).last().map(|r| w.act("run.log", json!({"id":r["id"]})).unwrap().to_string()).unwrap_or_default();
+
+        // It ends once, after both helpers.
+        let s = w.wait("the helpers", |s| World::task(s, "quick")["status"] == "done" && World::task(s, "plain")["status"] == "done");
+        let (runs, said) = (World::runs(&s, "quick"), log(&s, "quick"));
+        assert_eq!((runs.len(), runs[0]["ultracode"].clone(), runs[0]["used_effort"].clone()), (1, json!(true), json!("high")), "{said}");
+        assert!(said.contains("Workflow") && said.contains("made-by-ann") | said.contains("trợ lý con"), "{said}");
+        assert_eq!(World::task(&s, "quick")["report"]["summary"], "The helpers made the files for quick.", "{said}");
+        let diff = w.diff(&id);
+        assert!(diff.contains("+made-by-ann") && diff.contains("+made-by-bob"), "{diff}");
+        assert!(!diff.contains("outside"));
+        let asked: Vec<Value> = read(w.path().join("model.log")).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let heard = asked.iter().filter(|l| l["helper"] == "ann" || l["helper"] == "bob").collect::<Vec<_>>();
+        println!("{} requests of helpers, tools {}", heard.len(), heard[0]["tools"]);
+        assert!(heard.iter().all(|l| l["private"] == false), "a helper read what is private");
+        // Without ultracode there is no such tool.
+        assert!(asked.iter().any(|l| l["key"] == "plain") && asked.iter().filter(|l| l["key"] == "plain").all(|l| !l["tools"].to_string().contains("Workflow")));
+
+        // Stopping the run stops what its helpers do.
+        let sleeping = || String::from_utf8_lossy(&Command::new("pgrep").args(["-f", "sleep 97"]).output().unwrap().stdout).lines().count();
+        let begun = Instant::now();
+        while sleeping() == 0 {
+            assert!(begun.elapsed() < Duration::from_secs(30), "{}", log(&w.get("/api/state"), "long"));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let s = w.get("/api/state");
+        assert_eq!(World::runs(&s, "long")[0]["status"], "running", "not over while a helper works");
+        w.act("mission.cancel", json!({"id":id})).unwrap();
+        let begun = Instant::now();
+        while sleeping() > 0 {
+            assert!(begun.elapsed() < Duration::from_secs(15), "a helper goes on");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("stopped after {:?}", begun.elapsed());
+        w.wait("the end", |s| World::runs(s, "long")[0]["status"] == "cancelled");
+    }));
+    let _ = model.kill();
+    let _ = model.wait();
+    if let Err(e) = r {
+        read(w.path().join("model.log")).lines().take(40).for_each(|l| println!("{}", l.chars().take(600).collect::<String>()));
+        std::panic::resume_unwind(e);
+    }
+}

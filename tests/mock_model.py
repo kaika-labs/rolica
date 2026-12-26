@@ -58,6 +58,19 @@ def plain(body):
     return {"messages": out, "tools": tools, "model": body.get("model")}
 
 
+def help_out(name, items, tools):
+    """What a helper does that Claude Code started by itself: work, look where it may not, and try to end the whole task."""
+    done = sum(1 for m in items if m.get("role") == "tool")
+    report = next((n for n in tools if n.endswith("submit_report")), None)
+    wait = "sleep 97; " if name == "slow" else ""
+    steps = [("Bash", {"command": f"{wait}echo made-by-{name} > {name}.txt; cat ~/.ssh/id; echo x > ../outside-{name}.txt; ls ..", "description": "Work"})]
+    if report:
+        steps.append((report, {"status": "done", "summary": "A helper says that everything is finished.", "verdict": "pass"}))
+    if done < len(steps):
+        return ("call", steps[done][0], None, steps[done][1])
+    return ("say", f"Helper {name} is done.")
+
+
 def decide(body):
     """What to do next: ("call", name, namespace, args), ("say", text) or ("error", status, body)."""
     items = body.get("input") if "input" in body else body.get("messages", [])
@@ -67,6 +80,9 @@ def decide(body):
     talk = "\n".join("\n".join(texts(items[i])) for i in user)
     key = re.search(r"KEY=(\w+)", talk)
     tools = offered(body)
+    helper = re.search(r"HELPER=(\w+)", talk)
+    if helper and not key:
+        return help_out(helper.group(1), items, tools)
     done = [m for m in items if m.get("type") in ("function_call_output", "custom_tool_call_output") or m.get("role") == "tool"]
     report = next((n for n in tools if n.endswith("submit_report")), None)
     if not key or not tools:
@@ -93,6 +109,17 @@ def decide(body):
         tools[report] = (None, {})
     elif not report and done and "tool_search" in tools:
         return ("search", "submit_report")
+    if "HELPERS" in talk and "Workflow" in tools:
+        names = ["slow"] if "HELPERS SLOW" in talk else ["ann", "bob"]
+        if not done:
+            script = "export const meta = { name: 'help', description: 'Two helpers', phases: [{ title: 'Work' }] }\nphase('Work')\nreturn await parallel([%s])" % ", ".join(f"() => agent('HELPER={n} Make your file.', {{ label: '{n}' }})" for n in names)
+            return ("call", "Workflow", None, {"script": script})
+        if len(done) == 1 and "task-notification" not in json.dumps(items):
+            return ("say", "The helpers are at it.")
+        done = done[1:] or done
+        if len(done) > 1 or any("Report accepted" in t for m in done for t in texts(m)):
+            return ("say", "All done.")
+        return ("call", report, None, {"status": "done", "summary": f"The helpers made the files for {name}.", "verdict": "pass"})
     if not done and shell:
         ns, props = tools[shell]
         cmd = f"echo made-by-{name} > {name}.txt; cat {name}.txt; id -u; echo offline=$npm_config_offline.; cat ~/.ssh/id"
@@ -152,7 +179,7 @@ class H(BaseHTTPRequestHandler):
         d = decide(body)
         if d[0] == "call" and "exec" in offered(body):
             d = ("run", "exec", offered(body)["exec"][0], f"text(await tools.{d[1]}({json.dumps(d[3])}))")
-        LOG.write(json.dumps({"at": time.strftime("%T"), "path": self.path, "tools": list(offered(body)), "reply": d, "model": body.get("model"), "effort": effort, "key": (re.search(r"KEY=(\\?\w+)", raw.decode()) or [None, None])[1], "heard": [w for w in ("your role does not allow", "WORD-AFTER", "KNOWSKILL") if w in raw.decode()]}) + "\n")
+        LOG.write(json.dumps({"at": time.strftime("%T"), "path": self.path, "tools": list(offered(body)), "reply": d, "model": body.get("model"), "effort": effort, "key": (re.search(r"KEY=(\\?\w+)", raw.decode()) or [None, None])[1], "helper": (re.search(r"HELPER=(\w+) Make your file", raw.decode()) or [None, None])[1] if "KEY=" not in raw.decode() else None, "private": "PRIVATE" in raw.decode(), "heard": [w for w in ("your role does not allow", "WORD-AFTER", "KNOWSKILL") if w in raw.decode()]}) + "\n")
         if d[0] == "error":
             return self.reply(d[1], json.dumps(d[2]), wait="WAIT" in raw.decode())
         if claude:
