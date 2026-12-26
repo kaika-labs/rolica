@@ -223,6 +223,20 @@ The page **AI accounts** shows each CLI: whether it is ready, how much is left, 
 
 **When a quota runs out**, the unfinished task goes to another CLI in the same role, with notes on how far it got. If there is none, the work waits and goes on by itself when the quota opens again.
 
+**With or without an account, by subscription or by use.** The page says which kind of account each CLI has, where the CLI tells:
+
+| CLI | Ways to use it |
+|---|---|
+| OpenCode | Without an account, on its free models. OpenCode Go, a monthly subscription. OpenCode Zen, which costs money for each use. An OpenCode Console account in the browser. Or a key or login of another provider |
+| Claude Code | A Claude subscription, a company's own sign-in (SSO), or the Anthropic Console, which costs money for each use. It does not work without signing in |
+| Codex | A ChatGPT account, free or with a subscription, or an OpenAI API key, which costs money for each use |
+| GitHub Copilot | A GitHub account, with the free or a paid Copilot plan |
+| Antigravity | A Google account, free or with a subscription |
+
+*Sign in* and *Change account* let you choose where there are several ways. In the terminal the way comes after the name: `rolica login opencode go`. An account that costs money for each use has no number of turns, so none is shown; when its balance is used up, the work goes to another CLI.
+
+**OpenCode can have several of these at once.** Each model says whether it is *free*, *in your subscription* or *pays for each use*. When the free models or the subscription have no turns left, only those rest, and the others go on. Rolica never suggests a model that costs money for each use; it is used only when you put it on the list or choose it for a task.
+
 For each account you can choose:
 
 - *Keep this account back*: only for work that names it in the plan, never as a stand-in. Good for accounts with few turns.
@@ -234,6 +248,9 @@ For each account you can choose:
 rolica cli list
 rolica cli check                                        # ask the makers again now
 rolica cli retry claude                                 # use one again that was set aside
+rolica login claude console                             # sign in another way: plan, sso, console
+rolica login codex key                                  # plan, code, key
+rolica login opencode go                                # go, zen, console, other
 rolica cli forget codex                                 # take its login away from Rolica
 rolica settings set harness.codex.on_request true       # keep back
 rolica settings set harness.copilot.enabled false
@@ -246,6 +263,8 @@ rolica settings set harness.agy.max_access read         # only reads and checks
 The leader rates every task as *easy*, *normal*, *hard* or *hardest*. Each CLI has a list that says which model does that work and how hard it thinks. Until you change a line, Rolica suggests the list, and a usual model that you set earlier stays the one for normal work.
 
 Each line has a model, a version and a level. Rolica asks the CLI itself what there is, and shows only the levels that this version has.
+
+**The list is always the newest.** Makers add and withdraw models all the time. Rolica asks again every few minutes, whenever you open a choice of models, and at once when a model is turned down. Below the list you see when that was. Claude Code brings its list along with the program, so a new model there may need a new version of it; Rolica tells you when there is one.
 
 - **Version.** With Claude you can choose *Always the newest*, which also says which one that is now, or one version that stays. The other CLIs only have fixed versions.
 - **A version that is not on the list.** For Claude and Codex, choose *Another one, by its name…* and type it. It says *not confirmed yet* until somebody has worked with it.
