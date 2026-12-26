@@ -178,6 +178,7 @@ impl Use {
             "think" => tr!("Thinking").into(),
             "todowrite" | "update_plan" => tr!("Ordering the steps").into(),
             "toolsearch" => tr!("Looking for a fitting tool").into(),
+            "other" if on.is_empty() && self.input["script"].is_string() => tr!("Giving parts of the work to helpers").into(),
             t => {
                 let own = OWN.iter().find(|(n, _)| t.ends_with(n) || on.contains(n)).map(|(_, say)| say.to_string());
                 own.unwrap_or_else(|| match t.strip_prefix("mcp:").and_then(|r| r.split_once('/')) {
@@ -883,6 +884,7 @@ mod tests {
         assert_eq!(say("WebFetch", json!({"url":"https://example.com/a?b"})), "Mở trang example.com");
         assert_eq!(say("mcp__rolica__tell_team", json!({})), "Nhắn cho đội");
         assert_eq!(say("mcp__github__get_issue", json!({})), "Dùng github: get issue");
+        assert_eq!(say("Workflow", json!({"script":"export const meta = {}"})), "Chia việc cho các trợ lý con");
         let acp = |v: Value| local(&Use::asked(&v).plain(at));
         assert_eq!(acp(json!({"kind":"read","title":"Read file","locations":[{"path":"/w/t1/x.csv"}]})), "Đọc x.csv");
         assert_eq!(acp(json!({"kind":"other","title":"rolica_submit_report"})), "Nộp báo cáo");

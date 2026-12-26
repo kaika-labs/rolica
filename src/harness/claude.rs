@@ -132,6 +132,7 @@ pub(super) async fn drive(
     let mut kind = String::new();
     // Helpers of its own that still work. The end of a turn is not the end of the work while there are any.
     let mut helpers = 0;
+    let mut helped = false;
     loop {
         let m = match p.recv(ctl).await? {
             In::Line(v) => v,
@@ -160,6 +161,7 @@ pub(super) async fn drive(
             "system" if m["subtype"] == "background_tasks_changed" => {
                 let one = |t: &&Value| matches!(t["task_type"].as_str(), Some("local_workflow" | "local_agent")) && t["ambient"] != json!(true);
                 helpers = m["tasks"].as_array().into_iter().flatten().filter(one).count();
+                helped |= helpers > 0;
             }
             "system" if m["subtype"] == "task_notification" && m["task_type"] == "local_workflow" => {
                 let _ = ev.send(Event::Notice(tr!("the helpers have finished: {0}", clip(m["summary"].as_str().unwrap_or(""), 300))));
@@ -233,6 +235,13 @@ pub(super) async fn drive(
                 usage.input_tokens += u["input_tokens"].as_u64().unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
                 usage.cached_tokens += u["cache_read_input_tokens"].as_u64().unwrap_or(0);
                 usage.output_tokens += u["output_tokens"].as_u64().unwrap_or(0);
+                // What helpers of its own used stands only in the running total of each model.
+                let total = |k: &str| m["modelUsage"].as_object().into_iter().flatten().filter_map(|(_, u)| u[k].as_u64()).sum::<u64>();
+                if helped {
+                    usage.input_tokens = usage.input_tokens.max(total("inputTokens") + total("cacheCreationInputTokens"));
+                    usage.cached_tokens = usage.cached_tokens.max(total("cacheReadInputTokens"));
+                    usage.output_tokens = usage.output_tokens.max(total("outputTokens"));
+                }
                 // The CLI reports a running total for the whole session.
                 usage.cost_usd = m["total_cost_usd"].as_f64().unwrap_or(usage.cost_usd);
                 let _ = ev.send(Event::Usage(usage.clone()));

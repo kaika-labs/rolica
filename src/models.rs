@@ -528,7 +528,9 @@ impl HarnessState {
         let fit: Vec<&Offer> = self.models.iter().filter(|o| !o.old && strength(o) > 0 && self.standing(&o.id) == Standing::Ok).collect();
         let newest = |o: &&&Offer| (o.latest, number(&o.version));
         let common = self.offer(&usual).or_else(|| self.models.iter().find(|o| usual.is_empty() && o.first));
-        if ladder && let Some(weakest) = fit.iter().map(|o| strength(o)).min() {
+        // Where neither names nor versions tell them apart, any choice would be a guess.
+        let differ = fit.len() == 1 || fit.iter().any(|o| strength(o) != strength(fit[0]) || !o.version.is_empty());
+        if ladder && differ && let Some(weakest) = fit.iter().map(|o| strength(o)).min() {
             let quick = fit.iter().filter(|o| strength(o) == weakest).max_by_key(newest).unwrap();
             let best = fit.iter().map(|o| strength(o)).max().unwrap();
             let strong = fit.iter().filter(|o| strength(o) == best).max_by_key(newest).unwrap();
@@ -827,6 +829,9 @@ mod tests {
         assert_eq!(lines(&o, ""), ["normal -"]);
         let d = "opencode/deepseek-v4.1-flash-free";
         assert_eq!(lines(&o, d), [format!("easy {d} low"), format!("normal {d}"), format!("hard {d} high"), format!("hardest {d} max")]);
+        // Nothing tells which of these is the better one.
+        let alike = HarnessState { name: "claude".into(), models: ["a", "b"].map(Offer::named).into(), listed: true, ..Default::default() };
+        assert_eq!(alike.suggest("").iter().map(Pick::line).collect::<Vec<_>>(), ["normal -"]);
     }
 
     #[test]

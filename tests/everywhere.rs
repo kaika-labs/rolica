@@ -271,7 +271,7 @@ fn a_model_that_is_gone() {
     let told = s["message"].as_array().unwrap().iter().filter(|m| m["text"].as_str().unwrap().contains("không còn vanished")).count();
     assert_eq!(told, 1, "{}", s["message"]);
     let h = s["harness"].as_array().unwrap().iter().find(|h| h["name"] == "fake1").unwrap();
-    assert_eq!((h["picks"][0]["model"].clone(), h["picks"][0]["standing"].clone(), h["picks"][0]["instead"].clone()), (json!("vanished"), json!("gone"), json!("deep")));
+    assert_eq!((h["picks"][0]["model"].clone(), h["picks"][0]["standing"].clone(), h["picks"][0]["instead"].clone()), (json!("vanished"), json!("gone"), json!("")), "nothing of its line is left, so another line of the list works");
     assert!(std::fs::read_to_string(w.path().join("rolica/config/config.toml")).unwrap().contains("normal vanished high"));
 }
 
