@@ -46,7 +46,7 @@ irm https://raw.githubusercontent.com/kaika-labs/rolica/main/install.ps1 | iex
 
 Không cần quyền quản trị. Tập lệnh đối chiếu tệp tải về với mã kiểm tra.
 
-Hai lệnh này dùng được khi kho mã ở chế độ công khai. Khi kho còn riêng tư, người có quyền truy cập tải tệp bằng `gh release download --repo kaika-labs/rolica`, hoặc từ [trang phát hành](https://github.com/kaika-labs/rolica/releases):
+Cũng có thể tự tải tệp cho hệ của bạn từ [trang phát hành](https://github.com/kaika-labs/rolica/releases/latest):
 
 | Hệ | Tệp |
 |---|---|

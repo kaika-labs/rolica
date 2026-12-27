@@ -46,7 +46,7 @@ irm https://raw.githubusercontent.com/kaika-labs/rolica/main/install.ps1 | iex
 
 No administrator rights are needed. The script checks the download against its checksum.
 
-These commands work once this repository is public. While it is private, people with access can fetch the files with `gh release download --repo kaika-labs/rolica`, or from the [releases page](https://github.com/kaika-labs/rolica/releases):
+You can also take the file for your system from the [releases page](https://github.com/kaika-labs/rolica/releases/latest):
 
 | System | File |
 |---|---|
