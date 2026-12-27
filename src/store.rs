@@ -789,6 +789,8 @@ fn git(args: &[&str]) -> Result<String> {
     let mut c = Command::new("git");
     c.args(["-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false", "-c", "protocol.ext.allow=never", "-c", "core.fsmonitor=false"]);
     c.args(["-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false", "-c", "core.longpaths=true"]);
+    // Tidying up in the background takes files away while they are being read.
+    c.args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
     c.args(args).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").env("GIT_LFS_SKIP_SMUDGE", "1").stdin(std::process::Stdio::null());
     os::detach(&mut c);
     let o = c.output().context(tr!("Git is needed to fetch this repository"))?;
@@ -2044,7 +2046,7 @@ mod tests {
         write("one/SKILL.md", "---\nname: one\ndescription: First\n---\nlast");
         commit();
         let v = news();
-        assert!(v[0].1 == Ok(true) && v[1].1.is_err() && s.paths.skills().join("two").exists());
+        assert!(v[0].1 == Ok(true) && v[1].1.is_err() && s.paths.skills().join("two").exists(), "{v:?}");
         assert_eq!(std::fs::read_dir(s.stage()).unwrap().count(), 0, "nothing is left behind");
     }
 
