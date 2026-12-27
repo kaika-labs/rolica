@@ -373,6 +373,25 @@ pub const ACTIONS: &[Action] = &[
     act("rules.show", tr!("Rules for every agent"), &[]),
     act("rules.set", tr!("Rewrite the rules"), &[must("text", tr!("What to say"))]),
     act("backup.now", tr!("Back up the data now"), &[]),
+    act(
+        "update.check",
+        tr!("Look for a newer version of Rolica"),
+        &[may("known", Flag, tr!("Only what is known already, without asking on the Internet"))],
+    ),
+    act(
+        "update.now",
+        tr!("Fetch the newest version and put it in place; if it does not start, the one from before comes back"),
+        &[may("again", Flag, tr!("Also when it is the newest already: fetch it again and put it in place"))],
+    ),
+    act("uninstall.look", tr!("What would go away with Rolica, what is unfinished, and how much room it takes"), &[]),
+    act(
+        "uninstall.now",
+        tr!("Take Rolica off this computer"),
+        &[
+            must("data", tr!("keep: for the day you install it again; delete: everything of Rolica goes, your projects stay")),
+            may("sure", Flag, tr!("Needed to delete the data")),
+        ],
+    ),
     act("doctor.run", tr!("Check this computer: Git, safety limits, CLIs, roles, store"), &[]),
     act("files.list", tr!("The folders inside a folder, to choose from"), &[may("path", K::Path, tr!("The path, your personal folder if left out"))]),
 ];
@@ -1062,6 +1081,23 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
         "backup.now" => {
             blocking(|| e.db.backup(&e.paths.backup()))?;
             Ok(json!({"path":e.paths.backup()}))
+        }
+        "update.check" => crate::update::check(e, args["known"] == json!(true)).await,
+        "update.now" => {
+            e.update_now(args["again"] == json!(true))?;
+            ok()
+        }
+        "uninstall.look" => {
+            let p = e.paths.clone();
+            slow(move || crate::remove::look(&p)).await
+        }
+        "uninstall.now" => {
+            let data = a.text("data")?;
+            ensure!(matches!(data, "keep" | "delete"), tr!("{0} cannot be {1}", "data", data));
+            ensure!(data == "keep" || args["sure"] == json!(true), tr!("to delete all data, say so once more: sure"));
+            let (p, erase) = (e.paths.clone(), data == "delete");
+            slow(move || crate::remove::from_server(&p, erase)).await?;
+            ok()
         }
         "doctor.run" => doctor(e).await,
         "files.list" => {

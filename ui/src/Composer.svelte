@@ -81,7 +81,7 @@
       {/each}
     </ul>
   {/if}
-  <textarea bind:this={input} bind:value={() => text, write} onkeydown={key} onpaste={paste} {rows} {disabled} {placeholder} aria-label={label}></textarea>
+  <textarea data-kept bind:this={input} bind:value={() => text, write} onkeydown={key} onpaste={paste} {rows} {disabled} {placeholder} aria-label={label}></textarea>
   <div class="bar">
     {#if !plain}
       <button type="button" class="btn quiet square add" {disabled} title={tr`Add files. You can also drop them here or paste a picture`} aria-label={tr`Add files`} onclick={() => picker.click()}><Icon name="clip" size={18} /></button>

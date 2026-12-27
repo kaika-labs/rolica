@@ -278,26 +278,120 @@ pub fn open_terminal(exe: &Path, args: &[&str], title: &str, _: &Path) -> Result
     Ok(())
 }
 
-pub fn install_app(home: &Path, exe: &Path, _icon: &str, about: &str) -> Result<PathBuf> {
+/// Where the installed program is.
+pub fn program(home: &Path) -> PathBuf {
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData\\Local"));
-    let bin = local.join("Programs\\Rolica");
-    std::fs::create_dir_all(&bin)?;
-    let to = bin.join("rolica.exe");
-    if exe.canonicalize().ok() != to.canonicalize().ok() || !to.exists() {
-        // A running program can be renamed but not overwritten.
-        let old = bin.join("rolica.old.exe");
-        let _ = std::fs::remove_file(&old);
-        let _ = std::fs::rename(&to, &old);
-        std::fs::copy(exe, &to).with_context(|| format!("copy {}", exe.display()))?;
-    }
-    let q = |s: &str| s.replace('\'', "''");
-    let (dir, prog) = (q(&bin.to_string_lossy()), q(&to.to_string_lossy()));
-    let script = format!(
-        "$p = [Environment]::GetEnvironmentVariable('Path','User'); if (($p -split ';') -notcontains '{dir}') {{ [Environment]::SetEnvironmentVariable('Path', \"$p;{dir}\", 'User') }}; \
-         $s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Programs') + '\\Rolica.lnk'); $s.TargetPath = '{prog}'; $s.Arguments = 'up'; $s.WindowStyle = 7; $s.Description = '{}'; $s.Save()",
-        q(about)
-    );
-    let o = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).creation_flags(CREATE_NO_WINDOW).output()?;
-    ensure!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr).trim());
-    Ok(to)
+    local.join("Programs\\Rolica\\rolica.exe")
 }
+
+/// Names for a program that has to give way while it runs. A session of Claude Code may hold on to one for days.
+fn aside(dir: &Path) -> PathBuf {
+    (0..).map(|n| dir.join(format!("rolica.old-{}-{n}.exe", std::process::id()))).find(|p| !p.exists()).unwrap_or_default()
+}
+
+/// Put a program in its place. One that runs can be renamed but not overwritten.
+pub fn put_program(exe: &Path, to: &Path) -> Result<()> {
+    let dir = to.parent().context("no folder")?;
+    std::fs::create_dir_all(dir)?;
+    for e in std::fs::read_dir(dir)?.flatten() {
+        if e.file_name().to_string_lossy().starts_with("rolica.old") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let tmp = dir.join("rolica.new.exe");
+    let _ = std::fs::remove_file(&tmp);
+    let copied = std::fs::copy(exe, &tmp).map(|_| ()).or_else(|_| {
+        // No room for two: a second name of the same file needs none.
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::hard_link(exe, &tmp)
+    });
+    copied.with_context(|| format!("copy {}", exe.display()))?;
+    File::options().write(true).open(&tmp)?.sync_all()?;
+    let old = aside(dir);
+    let had = to.exists();
+    if had {
+        std::fs::rename(to, &old).with_context(|| format!("rename {}", to.display()))?;
+    }
+    if let Err(e) = std::fs::rename(&tmp, to) {
+        if had {
+            let _ = std::fs::rename(&old, to);
+        }
+        return Err(e).with_context(|| format!("rename {}", tmp.display()));
+    }
+    let _ = std::fs::remove_file(&old); // unless it runs; then the next time
+    Ok(())
+}
+
+fn powershell(script: &str) -> Result<()> {
+    let o = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).creation_flags(CREATE_NO_WINDOW).output()?;
+    ensure!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr).trim());
+    Ok(())
+}
+fn quoted(s: &str) -> String {
+    s.replace('\'', "''")
+}
+/// Where the list in Settings > Apps is.
+const LISTED: &str = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Rolica";
+
+/// The search path, the Start menu, and the entry in Settings > Apps.
+pub fn add_app(_: &Path, to: &Path, _icon: &str, about: &str) -> Result<Vec<PathBuf>> {
+    let dir = quoted(&to.parent().context("no folder")?.to_string_lossy());
+    let prog = quoted(&to.to_string_lossy());
+    powershell(&format!(
+        "$ErrorActionPreference = 'Stop'; $p = [Environment]::GetEnvironmentVariable('Path','User'); if (($p -split ';') -notcontains '{dir}') {{ [Environment]::SetEnvironmentVariable('Path', \"$p;{dir}\", 'User') }}; \
+         $s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Programs') + '\\Rolica.lnk'); $s.TargetPath = '{prog}'; $s.Arguments = 'up'; $s.WindowStyle = 7; $s.Description = '{}'; $s.Save(); \
+         New-Item -Path '{LISTED}' -Force | Out-Null; \
+         foreach ($v in @(@('DisplayName','Rolica'), @('DisplayVersion','{}'), @('Publisher','Rolica'), @('InstallLocation','{dir}'), @('DisplayIcon','{prog}'), @('UninstallString','\"{prog}\" uninstall --window'), @('QuietUninstallString','\"{prog}\" uninstall --yes --keep-data'))) {{ New-ItemProperty -Path '{LISTED}' -Name $v[0] -Value $v[1] -PropertyType String -Force | Out-Null }}; \
+         foreach ($v in 'NoModify', 'NoRepair') {{ New-ItemProperty -Path '{LISTED}' -Name $v -Value 1 -PropertyType DWord -Force | Out-Null }}",
+        quoted(about),
+        env!("CARGO_PKG_VERSION"),
+    ))?;
+    Ok(vec![])
+}
+
+pub fn has_app(_: &Path) -> bool {
+    let menu = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Microsoft\\Windows\\Start Menu\\Programs\\Rolica.lnk"));
+    menu.is_none_or(|m| m.exists())
+}
+
+/// Take back what `add_app` did. Returns what could not be done.
+pub fn remove_app(home: &Path, _: &[PathBuf]) -> Vec<String> {
+    let dir = quoted(&program(home).parent().unwrap_or(home).to_string_lossy());
+    let done = powershell(&format!(
+        "$ErrorActionPreference = 'Stop'; $p = [Environment]::GetEnvironmentVariable('Path','User'); $n = (($p -split ';') | Where-Object {{ $_ -ne '{dir}' }}) -join ';'; if ($n -ne $p) {{ [Environment]::SetEnvironmentVariable('Path', $n, 'User') }}; \
+         $l = [Environment]::GetFolderPath('Programs') + '\\Rolica.lnk'; if (Test-Path -LiteralPath $l) {{ Remove-Item -LiteralPath $l -Force }}; \
+         if (Test-Path '{LISTED}') {{ Remove-Item -Path '{LISTED}' -Recurse -Force }}"
+    ));
+    done.err().map(|e| format!("{e:#}")).into_iter().collect()
+}
+
+/// Take the program itself away, also while it runs, as this process and the bridge of a Claude Code session may: it is
+/// moved out of its folder at once, and deleted as soon as nobody uses it any more.
+pub fn remove_program(to: &Path) -> Result<()> {
+    let dir = to.parent().context("no folder")?;
+    let away = std::env::temp_dir().join(format!("rolica-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&away)?;
+    let mut busy = false;
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("rolica")) {
+        if std::fs::remove_file(e.path()).is_err() {
+            busy = true;
+            // Into the temporary folder if that is on the same disk; elsewhere it at least loses its name.
+            if std::fs::rename(e.path(), away.join(e.file_name())).is_err() {
+                std::fs::rename(e.path(), aside(dir)).with_context(|| format!("rename {}", e.path().display()))?;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+    if !busy {
+        let _ = std::fs::remove_dir(&away);
+        return Ok(());
+    }
+    let (a, d) = (quoted(&away.to_string_lossy()), quoted(&dir.to_string_lossy()));
+    let wait = format!(
+        "foreach ($i in 1..720) {{ foreach ($d in '{a}', '{d}') {{ if (Test-Path -LiteralPath $d) {{ Get-ChildItem -LiteralPath $d -Filter 'rolica*' | Remove-Item -Force -ErrorAction SilentlyContinue; if (-not (Get-ChildItem -LiteralPath $d)) {{ Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue }} }} }}; if (-not (Test-Path -LiteralPath '{a}') -and -not (Test-Path -LiteralPath '{d}')) {{ break }}; Start-Sleep 5 }}"
+    );
+    Ok(quiet("powershell", &["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &wait])?)
+}
+
+/// Whoever closes the window ends what runs in it; what was begun is then finished at the next start.
+pub fn hold_on() {}

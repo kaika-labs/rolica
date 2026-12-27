@@ -362,21 +362,47 @@ pub fn open_terminal(exe: &Path, args: &[&str], title: &str, dir: &Path) -> Resu
     bail!(tr!("no terminal window program was found on this computer"))
 }
 
-/// Put the binary and a launcher where the desktop finds them. Returns where the binary is.
-pub fn install_app(home: &Path, exe: &Path, icon: &str, about: &str) -> Result<PathBuf> {
-    let bin = home.join(".local/bin");
-    std::fs::create_dir_all(&bin)?;
-    let to = bin.join("rolica");
-    if exe.canonicalize().ok() != to.canonicalize().ok() || !to.exists() {
-        // Written beside it and renamed, because a running binary cannot be overwritten.
-        let tmp = bin.join(".rolica.new");
-        std::fs::copy(exe, &tmp).with_context(|| format!("copy {}", exe.display()))?;
+/// Where the installed program is.
+pub fn program(home: &Path) -> PathBuf {
+    home.join(".local/bin/rolica")
+}
+
+/// Put a program in its place in one step: whoever starts it gets the old one or the new one, never half of it.
+pub fn put_program(exe: &Path, to: &Path) -> Result<()> {
+    let dir = to.parent().context("no folder")?;
+    std::fs::create_dir_all(dir)?;
+    // A running binary cannot be overwritten, but another one can take its name.
+    let tmp = dir.join(".rolica.new");
+    let _ = std::fs::remove_file(&tmp);
+    let copied = std::fs::copy(exe, &tmp).map(|_| ()).or_else(|_| {
+        // No room for two: a second name of the same file needs none.
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::hard_link(exe, &tmp)
+    });
+    let done = copied.map_err(anyhow::Error::from).and_then(|_| {
         make_executable(&tmp)?;
-        std::fs::rename(&tmp, &to)?;
+        // After a power cut, the name must not lead to a file whose contents never reached the disk.
+        File::open(&tmp)?.sync_all()?;
+        Ok(std::fs::rename(&tmp, to)?)
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
+    done.with_context(|| format!("copy {}", exe.display()))
+}
+
+/// The launcher and its picture.
+fn launchers(home: &Path) -> Vec<PathBuf> {
+    if NAME == "macOS" {
+        return vec![home.join("Applications/Rolica.app")];
+    }
+    vec![home.join(".local/share/applications/rolica.desktop"), home.join(".local/share/icons/hicolor/scalable/apps/rolica.svg")]
+}
+
+/// Tell the shells and the desktop about the program. Returns the files that are there because of it.
+pub fn add_app(home: &Path, to: &Path, icon: &str, about: &str) -> Result<Vec<PathBuf>> {
     let path = std::env::var("PATH").unwrap_or_default();
-    let var = |v: &str| std::env::var_os(v).map(PathBuf::from).filter(|p| p.is_absolute());
-    crate::shells::set_up(home, &bin, &|s| super::which(s, &path).is_some(), &var);
+    let mut placed = crate::shells::set_up(home, to.parent().context("no folder")?, &|s| super::which(s, &path).is_some(), &variable);
     if NAME == "macOS" {
         let app = home.join("Applications/Rolica.app/Contents");
         std::fs::create_dir_all(app.join("MacOS"))?;
@@ -387,16 +413,66 @@ pub fn install_app(home: &Path, exe: &Path, icon: &str, about: &str) -> Result<P
         let start = app.join("MacOS/rolica");
         std::fs::write(&start, format!("#!/bin/sh\nexec '{}' up\n", to.display()))?;
         make_executable(&start)?;
-        return Ok(to);
+    } else {
+        let all = launchers(home);
+        for f in &all {
+            std::fs::create_dir_all(f.parent().context("no folder")?)?;
+        }
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Rolica\nComment={about}\nExec=\"{}\"\nIcon=rolica\nCategories=Office;Utility;Development;\nTerminal=false\n",
+            to.display()
+        );
+        std::fs::write(&all[0], entry)?;
+        std::fs::write(&all[1], icon)?;
     }
-    let (apps, icons) = (home.join(".local/share/applications"), home.join(".local/share/icons/hicolor/scalable/apps"));
-    std::fs::create_dir_all(&apps)?;
-    std::fs::create_dir_all(&icons)?;
-    std::fs::write(icons.join("rolica.svg"), icon)?;
-    let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=Rolica\nComment={about}\nExec=\"{}\"\nIcon=rolica\nCategories=Office;Utility;Development;\nTerminal=false\n",
-        to.display()
-    );
-    std::fs::write(apps.join("rolica.desktop"), entry)?;
-    Ok(to)
+    placed.extend(launchers(home));
+    Ok(placed)
+}
+
+/// Whether the desktop has an icon for it.
+pub fn has_app(home: &Path) -> bool {
+    launchers(home).iter().all(|f| f.exists())
+}
+
+/// Take back what `add_app` did. `placed` names files from then, which may lie where today's settings do not lead.
+/// Returns what could not be done.
+pub fn remove_app(home: &Path, placed: &[PathBuf]) -> Vec<String> {
+    let mut left = crate::shells::clean_up(home, placed, &variable);
+    for f in launchers(home) {
+        let gone = match std::fs::symlink_metadata(&f) {
+            Err(_) => Ok(()),
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&f),
+            Ok(_) => std::fs::remove_file(&f),
+        };
+        match gone {
+            Ok(()) => super::tidy_parents(&f, home),
+            Err(e) => left.push(format!("{}: {e}", f.display())),
+        }
+    }
+    left
+}
+
+/// Take the program itself away. One that still runs goes on until it ends.
+pub fn remove_program(to: &Path) -> Result<()> {
+    match std::fs::remove_file(to) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// A folder that the user has named in a variable.
+fn variable(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+/// From here on, closing the terminal or pressing Ctrl C does not end this process. Programs that it starts are not
+/// affected, as they would be if the signals were ignored.
+pub fn hold_on() {
+    extern "C" fn nothing(_: libc::c_int) {}
+    let f = nothing as extern "C" fn(libc::c_int);
+    // SAFETY: the handler does nothing at all.
+    unsafe {
+        libc::signal(libc::SIGHUP, f as libc::sighandler_t);
+        libc::signal(libc::SIGINT, f as libc::sighandler_t);
+    }
 }

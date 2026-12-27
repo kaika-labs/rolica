@@ -1,18 +1,21 @@
 // The way of somebody who has never used a computer, from the first window to a finished letter.
 //
-//   node tests/newcomer.mjs target/debug/rolica [FOLDER FOR PICTURES]
+//   node tests/newcomer.mjs target/debug/rolica [FOLDER FOR PICTURES] [beginner|newer]
 //
-// Two worlds of their own: a machine with neither an AI nor internet, and one with a scripted team.
+// Three worlds of their own: a machine with neither an AI nor internet, one with a scripted team, and one
+// where a newer Rolica comes out and Rolica is taken off again.
 // Every screen is pressed like a person would, then measured in light, dark and phone size: names of
 // buttons, contrast, sizes, sideways scrolling and words that only programmers know. Needs Chrome.
 import { spawn, execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const BIN = resolve(process.argv[2] ?? 'target/debug/rolica')
 const PICTURES = process.argv[3] && resolve(process.argv[3])
+/** Only one half of it, so that both can run at the same time. */
+const PART = process.argv[4]
 const root = mkdtempSync(join(tmpdir(), 'newcomer-'))
 const bad = []
 const wrong = (s) => (bad.push(s), console.log(`  ✗ ${s}`))
@@ -24,14 +27,20 @@ const free = () => new Promise((r) => { const s = createServer().listen(0, '127.
 /** Nothing leaves this machine: every address outside goes to a port where nobody answers. */
 const nowhere = { HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9', NO_PROXY: '127.0.0.1,localhost' }
 const servers = []
-async function world(name, config, files = {}) {
+async function world(name, config, files = {}, installed = '') {
   const dir = join(root, name)
   const port = await free()
   for (const d of ['home', 'rolica/config', 'fake']) mkdirSync(join(dir, d), { recursive: true })
   for (const [f, t] of Object.entries(files)) writeFileSync(join(dir, f), t)
   writeFileSync(join(dir, 'rolica/config/config.toml'), `port = ${port}\nnotify = false\nlearn_roles = false\nkey_in_file = true\n${config(dir)}`)
-  const env = { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', HOME: join(dir, 'home'), ROLICA_HOME: join(dir, 'rolica'), ...nowhere }
-  servers.push(spawn(BIN, ['serve'], { env, stdio: 'ignore' }))
+  const env = { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', HOME: join(dir, 'home'), ROLICA_HOME: join(dir, 'rolica'), ...nowhere, ...(installed && { ROLICA_FROM: `file://${installed}` }) }
+  if (installed) {
+    // The one that runs is the one in its place, as after a real installation. What takes over from it is ended by its own command.
+    execFileSync(BIN, ['install'], { env, stdio: 'ignore' })
+    const exe = join(dir, 'home/.local/bin/rolica')
+    servers.push({ kill: () => existsSync(exe) && execFileSync(exe, ['stop'], { env, stdio: 'ignore' }) })
+    servers.push(spawn(exe, ['serve'], { env, stdio: 'ignore' }))
+  } else servers.push(spawn(BIN, ['serve'], { env, stdio: 'ignore' }))
   const token = () => readFileSync(join(dir, 'rolica/data/user.token'), 'utf8').trim()
   const api = async (path, body = {}) => (await fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', body: JSON.stringify(body), headers: { authorization: `Bearer ${token()}`, 'content-type': 'application/json' } })).json()
   for (let i = 0; ; i++) {
@@ -202,13 +211,7 @@ async function look(name, allowed = []) {
 
 // ---- the way -------------------------------------------------------------
 
-try {
-  if (PICTURES) mkdirSync(PICTURES, { recursive: true })
-  await send('Runtime.enable')
-  await send('Page.enable')
-  await size(1280, 800)
-  await theme('light')
-
+async function beginner() {
   const bare = await world('bare', () => '')
   await open(bare)
   await sees('Chào mừng bạn đến với Rolica')
@@ -465,6 +468,70 @@ try {
   await press('Trang chủ')
   await sees('Mọi trợ lý AI đều đang tắt.')
   await look('19-switched-off')
+}
+
+/** A newer one comes out, and then Rolica is taken off. (The same program under another number; only on Linux, where that needs no new signature.) */
+async function newer() {
+  const now = execFileSync(BIN, ['--version'], { encoding: 'utf8' }).trim().split(' ')[1], next = '1.9.0'
+  const pkg = join(root, 'pkg'), file = `rolica-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-unknown-linux-musl.tar.gz`
+  mkdirSync(pkg)
+  writeFileSync(join(pkg, 'rolica'), readFileSync(BIN).toString('latin1').replaceAll(now, next), { encoding: 'latin1', mode: 0o755 })
+  execFileSync('tar', ['czf', file, 'rolica'], { cwd: pkg })
+  writeFileSync(join(pkg, 'SHA256SUMS'), execFileSync('sha256sum', [file], { cwd: pkg }))
+  writeFileSync(join(pkg, 'VERSION'), `${next}\n`)
+  const home = await world('change', team, { 'fake/script.json': JSON.stringify(TEAM) }, pkg)
+  await open(home)
+  await sees(`Cập nhật lên ${next}`)
+  await send('Input.insertText', { text: 'đang viết dở' })
+  await look('20-newer')
+  await press('Cài đặt')
+  await look('20-settings')
+  await js(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes('Gỡ…')).scrollIntoView({ block: 'center' })`)
+  await sleep(300)
+  await shot('20-settings-card')
+  await press(`Cập nhật lên ${next}`)
+  await sees('tự mở lại')
+  await look('20-update')
+  await press('Cập nhật ngay')
+  await shot('20-updating')
+  // The window comes back by itself, as the new one, on the page where it was.
+  await sees(`Rolica ${next} đã sẵn sàng.`, 60000)
+  await sees(`Phiên bản ${next}`)
+  if ((await text()).includes('Cập nhật lên')) wrong('it still offers what is here already')
+  await shot('20-updated')
+  await press('Trang chủ')
+  if ((await js(`document.querySelector('textarea[data-kept]')?.value`)) !== 'đang viết dở') wrong('what was being written is gone after the update')
+  await press('Cài đặt')
+  await press('Gỡ…')
+  await sees('Giữ dữ liệu của tôi')
+  if (!(await js(`document.querySelector('input[value=keep]').checked`))) wrong('keeping the data is not what is chosen at first')
+  await look('21-uninstall')
+  await js(`document.querySelector('input[value=delete]').click()`)
+  await sleep(300)
+  await look('21-uninstall-all')
+  await press('Gỡ và xoá hết')
+  await sees('Bấm lần nữa để xoá hết')
+  await shot('21-uninstall-sure')
+  const exe = join(root, 'change/home/.local/bin/rolica')
+  if (!existsSync(exe)) wrong('one press deletes everything')
+  await js(`document.querySelector('input[value=keep]').click()`)
+  await sleep(300)
+  await js(`[...document.querySelectorAll('dialog .btn.main')].at(-1).click()`)
+  await sees('Đã gỡ Rolica khỏi máy này')
+  await look('21-gone')
+  for (let i = 0; i < 100 && existsSync(exe); i++) await sleep(100)
+  if (existsSync(exe)) wrong('the program is still there')
+  if (!existsSync(join(root, 'change/rolica/data/rolica.db'))) wrong('the data did not stay')
+}
+
+try {
+  if (PICTURES) mkdirSync(PICTURES, { recursive: true })
+  await send('Runtime.enable')
+  await send('Page.enable')
+  await size(1280, 800)
+  await theme('light')
+  if (PART !== 'newer') await beginner()
+  if (PART !== 'beginner' && process.platform === 'linux') await newer()
 } catch (e) {
   wrong(e.stack)
 } finally {

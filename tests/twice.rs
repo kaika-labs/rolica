@@ -14,6 +14,11 @@ fn everything_can_be_pressed_twice() {
     for key in ["check", "more-check"] {
         rules.push(json!({"match":format!("KEY={key} "),"steps":[pass()]}));
     }
+    // The newest version that is published is this one.
+    let shelf = tempfile::tempdir().unwrap();
+    std::fs::write(shelf.path().join("VERSION"), env!("CARGO_PKG_VERSION")).unwrap();
+    // SAFETY: no other thread of this test runs yet.
+    unsafe { std::env::set_var("ROLICA_FROM", format!("file://{}", shelf.path().display())) };
     let w = World::new(vec![rules], "");
     let tried = RefCell::new(BTreeSet::new());
     // Both answers. The first has to work.
@@ -169,6 +174,27 @@ fn everything_can_be_pressed_twice() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     same("setup.status", json!({}));
+
+    // It is the newest already: that is said, and nothing is fetched or put in place.
+    assert_eq!(same("update.check", json!({}))["update"], false);
+    for _ in 0..2 {
+        tried.borrow_mut().insert("update.now".into());
+        w.act("update.now", json!({})).unwrap();
+        let t = std::time::Instant::now();
+        while w.act("update.check", json!({"known":true})).unwrap()["progress"]["stage"] != "done" {
+            assert!(t.elapsed().as_secs() < 20, "the update does not end");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(w.act("update.check", json!({"known":true})).unwrap()["progress"]["same"], true);
+    }
+    assert!(!w.path().join("rolica/data/backups").exists());
+    same("uninstall.look", json!({}));
+    // Data is never deleted by one word alone, nor by a wrong one.
+    for args in [json!({"data":"delete"}), json!({"data":"all","sure":true}), json!({})] {
+        for _ in 0..2 {
+            assert!(w.act("uninstall.now", args.clone()).is_err(), "{args}");
+        }
+    }
     same("settings.set", json!({"key":"max_agents","value":3}));
     same("settings.set", json!({"key":"max_agents"}));
     same("settings.show", json!({}));
@@ -205,6 +231,7 @@ fn everything_can_be_pressed_twice() {
         "store.search",
         "store.try",
         "text.translate",
+        "uninstall.now",
     ];
     let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/actions.rs")).unwrap();
     let list = page.split("pub const ACTIONS").nth(1).unwrap().split("\n];").next().unwrap();

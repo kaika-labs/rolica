@@ -14,19 +14,12 @@ pub struct Paths {
 impl Paths {
     /// `ROLICA_HOME` moves everything under one directory (tests, portable installs).
     pub fn resolve() -> Result<Self> {
+        // One that was called just before it was uninstalled must not make the folders again.
+        anyhow::ensure!(crate::os::self_exe().map_or(true, |p| p.exists()), tr!("Rolica has been taken off this computer"));
         // On Windows the CLIs ask the environment first, and Rolica has to look where they do.
         let asked = std::env::var_os("USERPROFILE").map(PathBuf::from).filter(|p| cfg!(windows) && p.is_dir());
         let home = asked.or_else(dirs::home_dir).context("no home directory")?;
-        let (config, data) = match std::env::var_os("ROLICA_HOME") {
-            Some(root) => {
-                let root = PathBuf::from(root);
-                (root.join("config"), root.join("data"))
-            }
-            None => (
-                dirs::config_dir().context("no config directory")?.join("rolica"),
-                dirs::data_local_dir().context("no data directory")?.join("rolica"),
-            ),
-        };
+        let (config, data) = Self::named()?;
         for d in [&config, &data] {
             std::fs::create_dir_all(d).with_context(|| format!("create {}", d.display()))?;
         }
@@ -38,6 +31,19 @@ impl Paths {
         }
         crate::os::private_dir(&p.data)?;
         Ok(p)
+    }
+    /// Where settings and data are, by name. The user may have made these links to somewhere else.
+    pub fn named() -> Result<(PathBuf, PathBuf)> {
+        Ok(match std::env::var_os("ROLICA_HOME") {
+            Some(root) => {
+                let root = PathBuf::from(root);
+                (root.join("config"), root.join("data"))
+            }
+            None => (
+                dirs::config_dir().context("no config directory")?.join("rolica"),
+                dirs::data_local_dir().context("no data directory")?.join("rolica"),
+            ),
+        })
     }
     pub fn roles(&self) -> PathBuf {
         self.config.join("roles")

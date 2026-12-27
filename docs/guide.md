@@ -563,6 +563,7 @@ Everything the window does is a command: `rolica GROUP ACTION`. `--help` explain
 | `rolica cli` | CLIs, quotas, models |
 | `rolica proposal`, `rules`, `settings`, `text` | Decisions, rules, settings, translation |
 | `rolica backup now`, `rolica restore` | Save and recover the data |
+| `rolica update`, `rolica uninstall` | Bring the newest version; take Rolica off this computer |
 | `rolica mcp` | The bridge for Claude Code |
 | `rolica completions SHELL` | Print completions for a shell |
 
@@ -674,15 +675,28 @@ Set the variable `ROLICA_HOME` to keep everything in one folder of your choice, 
 
 **Backup.** Rolica backs up its data every hour and when it stops. `rolica backup now` does it at once. If the data is damaged, type `rolica stop` and then `rolica restore`; the damaged file is kept.
 
-**Update.** Type `rolica stop`, then run the install command again. Your settings and missions stay.
+Before each change of the version Rolica also keeps a copy of the program, the data and the settings; the last two stay. `rolica restore --list` shows them, and `rolica restore NAME` brings the data and settings of one back. Add `--program` for the program of that time as well. Sign-ins are left out of these copies and stay as they are now.
 
-**Removal.** Type `rolica stop`, then delete the program:
+**Update.** When there is a newer version, *Update to …* appears at the bottom of the sidebar and in *Settings*. You can also type `rolica update`, or run the install command again: all three do the same.
 
-- Linux: `~/.local/bin/rolica`, `~/.local/share/applications/rolica.desktop`
-- macOS: `~/.local/bin/rolica`, `~/Applications/Rolica.app`
-- Windows: `%LOCALAPPDATA%\Programs\Rolica` and *Rolica* in the Start menu
+- Rolica closes for a moment and opens again by itself. Agents at work pause and go on afterwards; the button says how many. The window loads the new version, and the message you are writing stays.
+- If the download is damaged, the disk is full or the new version does not start, the version from before comes back with its data, and you are told why. After a power cut, the next start finishes the update or goes back.
+- If you have the newest version, nothing is fetched. `rolica update --again` installs it afresh. An older version never replaces a newer one.
 
-To remove your settings, history and logins too, delete the two folders above. Take or save open results first. Your projects are not touched. The lines Rolica added to your shell's start file do no harm and can be removed by hand.
+A window that was opened with version 1.0.1 has to be loaded again by hand after the update.
+
+**Removal.** Press *Settings › Uninstall…*, or type `rolica uninstall`. On Windows you also find Rolica in *Settings › Apps*. First you see the results you have not taken yet and the work that is not finished. Then you choose:
+
+| | Keep my data | Delete everything |
+|---|---|---|
+| Program, icon, the lines in your shells' files, completions | removed | removed |
+| Conversations, settings, sign-ins, undo, the assistants Rolica fetched | stay; install Rolica again and go on | deleted, with all backups |
+| Rolica's working copies in your projects | stay | removed |
+| Your projects, the folder `~/Rolica`, the assistants' own sign-ins | untouched | untouched |
+
+Branches named `rolica/…` that hold work you have not merged stay in your projects, and Rolica names them.
+
+In scripts: `rolica uninstall --yes --keep-data` or `--delete-data`. `--dry-run` only shows what would go away.
 
 ## When something is wrong
 

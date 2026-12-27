@@ -23,6 +23,7 @@ macro_rules! println {
     ($($x:tt)*) => { std::println!("{}", local(&format!($($x)*))) };
 }
 
+const AGAIN: &str = tr!("Also when it is the newest already: fetch it again and put it in place");
 const NOUNS: &[(&str, &str)] = &[
     ("chat", tr!("Talk with the leader; alone, it begins a conversation here")),
     ("question", tr!("Questions that wait for you")),
@@ -42,6 +43,8 @@ const NOUNS: &[(&str, &str)] = &[
     ("rules", tr!("Rules for every agent")),
     ("backup", tr!("Backup")),
     ("files", tr!("Folders on this computer")),
+    ("update", tr!("Bring Rolica to its newest version; alone, it does so right away")),
+    ("uninstall", tr!("Take Rolica off this computer; alone, it asks what to do with your data")),
 ];
 
 /// Help in the user's language, with headings of its own instead of those the parser brings along.
@@ -125,10 +128,22 @@ pub fn wrong(e: &clap::Error) -> String {
 pub fn commands(mut base: Command) -> Command {
     for (noun, about) in NOUNS {
         let mut c = Command::new(*noun).about(*about);
-        let alone = matches!(*noun, "chat" | "setup");
+        let alone = matches!(*noun, "chat" | "setup" | "update" | "uninstall");
         c = c.subcommand_required(!alone).arg_required_else_help(!alone);
         if *noun == "setup" {
             c = c.arg(Arg::new("yes").long("yes").short('y').action(ArgAction::SetTrue).help(tr!("Install everything without asking")));
+        }
+        let flag = |name: &'static str, about: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue).help(about);
+        if *noun == "update" {
+            c = c.arg(flag("again", AGAIN));
+        }
+        if *noun == "uninstall" {
+            c = c
+                .arg(flag("keep-data", tr!("Keep conversations, settings and logins, for the day you install it again")))
+                .arg(flag("delete-data", tr!("Delete all data of Rolica as well; your projects stay")).conflicts_with("keep-data"))
+                .arg(flag("yes", tr!("Do not ask")).short('y'))
+                .arg(flag("dry-run", tr!("Only show what would go away")))
+                .arg(flag("window", "").hide(true));
         }
         if *noun == "chat" {
             c = c
@@ -179,6 +194,8 @@ pub enum Call {
     Act { action: &'static Action, args: Value, json: bool },
     Talk { project: Option<String>, chat: Option<String> },
     Setup { yes: bool },
+    Update { again: bool },
+    Uninstall { wish: crate::remove::Wish, window: bool },
 }
 
 impl Call {
@@ -189,6 +206,15 @@ impl Call {
                 "chat" => Call::Talk {
                     project: m.get_one::<String>("project").cloned(),
                     chat: m.get_one::<String>("chat").cloned().or_else(|| m.get_flag("continue").then(|| "last".into())),
+                },
+                "update" => Call::Update { again: m.get_flag("again") },
+                "uninstall" => Call::Uninstall {
+                    wish: crate::remove::Wish {
+                        erase: if m.get_flag("delete-data") { Some(true) } else { m.get_flag("keep-data").then_some(false) },
+                        yes: m.get_flag("yes"),
+                        dry: m.get_flag("dry-run"),
+                    },
+                    window: m.get_flag("window"),
                 },
                 _ => Call::Setup { yes: m.get_flag("yes") },
             });
@@ -227,8 +253,41 @@ impl Call {
         let (action, mut args, json) = match self {
             Call::Talk { project, chat } => return talk(paths, project, chat),
             Call::Setup { yes } => return setup(paths, yes),
+            Call::Update { again } => return crate::update::from_terminal(paths, again),
+            Call::Uninstall { wish, window } => {
+                let r = crate::remove::from_terminal(paths, wish);
+                if window {
+                    if let Err(e) = &r {
+                        eprintln!("{}", local(&format!("{e:#}")));
+                    }
+                    crate::change::wait_for_enter();
+                }
+                return r;
+            }
             Call::Act { action, args, json } => (action, args, json),
         };
+        // These end the server, so they are done from here.
+        match action.name {
+            "update.now" => return crate::update::from_terminal(paths, args["again"] == json!(true)),
+            "uninstall.now" => {
+                let data = t(&args, "data");
+                ensure!(matches!(data, "keep" | "delete"), tr!("{0} cannot be {1}", "data", data));
+                let wish = crate::remove::Wish { erase: Some(data == "delete"), yes: args["sure"] == json!(true), dry: false };
+                return crate::remove::from_terminal(paths, wish);
+            }
+            "setup.install" => {
+                let mut names = strings(&args["names"]);
+                if let Some(i) = names.iter().position(|n| n == "app") {
+                    names.remove(i);
+                    if !names.is_empty() {
+                        args["names"] = json!(names);
+                        Call::Act { action, args, json }.run(paths)?;
+                    }
+                    return crate::update::from_terminal(paths, false);
+                }
+            }
+            _ => {}
+        }
         if let Some(x) = action.args.iter().find(|x| words(x) && args[x.name].is_null()) {
             args[x.name] = json!(if std::io::stdin().is_terminal() { line(&format!("{}:", x.about))? } else { "-".into() });
         }
@@ -934,7 +993,7 @@ fn follow(c: &Client, names: &[String]) -> Result<()> {
 fn ask(text: &str) -> Result<String> {
     Ok(line(text)?.to_lowercase())
 }
-fn line(text: &str) -> Result<String> {
+pub fn line(text: &str) -> Result<String> {
     print!("{} ", local(text));
     std::io::stdout().flush()?;
     let mut s = String::new();
@@ -990,14 +1049,14 @@ fn choose_way(cli: &str, way: &str) -> Result<Option<&'static crate::setup::Way>
 }
 
 /// Enter means yes.
-fn yes(text: &str) -> Result<bool> {
+pub fn yes(text: &str) -> Result<bool> {
     let keys = tr!("[Y/n]");
     let no = local(keys).to_lowercase().split('/').nth(1).and_then(|k| k.chars().next()).unwrap_or('n');
     Ok(!ask(&format!("{text} {keys}"))?.starts_with([no, 'n']))
 }
 
 /// Whether somebody typed one of these words, in their language, in English or without its accents.
-fn is(said: &str, words: &[&str]) -> bool {
+pub fn is(said: &str, words: &[&str]) -> bool {
     let plain = |s: &str| lang::bare(&s.to_lowercase());
     words.iter().any(|w| [local(w).as_str(), &lang::english(w)].iter().any(|w| plain(w) == plain(said)))
 }
@@ -1207,15 +1266,12 @@ fn talk(paths: &Paths, project: Option<String>, chat: Option<String>) -> Result<
 
 // ---- the daemon -------------------------------------------------------------
 
-pub fn running(paths: &Paths) -> bool {
-    Client::connect(paths).is_some()
-}
 pub fn stop(paths: &Paths) -> Result<()> {
     let Some(c) = Client::connect(paths) else {
         say!("Rolica is not running.");
         return Ok(());
     };
-    c.post("/api/shutdown", json!({}))?;
+    c.shutdown()?;
     for _ in 0..150 {
         if Client::connect(paths).is_none() {
             say!("Stopped.");
@@ -1269,6 +1325,7 @@ pub fn status(paths: &Paths) -> Result<()> {
 
 /// Works without a daemon too, because that may be what is broken.
 pub fn doctor(paths: &Paths) -> Result<()> {
+    crate::change::settle(paths)?;
     let v = match Client::connect(paths) {
         Some(c) => c.act("doctor.run", json!({}))?,
         None => {
@@ -1280,8 +1337,52 @@ pub fn doctor(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+/// A server that is being started in the background.
+pub struct Server {
+    child: std::process::Child,
+    log: std::path::PathBuf,
+    before: usize,
+}
+impl Server {
+    pub fn start(paths: &Paths, exe: &Path) -> Result<Server> {
+        let path = paths.data.join("rolica.log");
+        if path.metadata().is_ok_and(|m| m.len() > 5_000_000) {
+            let _ = std::fs::rename(&path, paths.data.join("rolica.old.log"));
+        }
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+        let before = log.metadata()?.len() as usize;
+        let mut c = std::process::Command::new(exe);
+        c.arg("serve")
+            .current_dir(&paths.home)
+            .env("PATH", os::login_path(&paths.home))
+            .stdin(std::process::Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log);
+        if exe == os::program(&paths.home) {
+            c.env_remove("ROLICA_EXE"); // that one knows where it is
+        }
+        os::detach(&mut c);
+        Ok(Server { child: c.spawn().with_context(|| exe.display().to_string())?, log: path, before })
+    }
+    pub fn ended(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
+    pub fn end(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+    /// What it said at its end.
+    pub fn why(&self) -> String {
+        let text = std::fs::read(&self.log).unwrap_or_default();
+        let text = String::from_utf8_lossy(text.get(self.before..).unwrap_or_default());
+        let text = text.find("Error: ").map_or(&*text, |i| &text[i + 7..]).trim();
+        if text.is_empty() { tr!("the reason is not known") } else { text }.into()
+    }
+}
+
 /// The daemon as seen from the command line.
 pub struct Client {
+    pub version: String,
     url: String,
     token: String,
     leader: String,
@@ -1297,27 +1398,20 @@ impl Client {
         let h: Value = Self::agent(3).get(format!("{url}/api/health")).call().ok()?.body_mut().read_json().ok()?;
         (h["app"] == "rolica").then_some(())?;
         let read = |n: &str| std::fs::read_to_string(paths.token(n)).ok().map(|s| s.trim().to_string());
-        Some(Client { url, token: read("user")?, leader: read("leader")? })
+        Some(Client { version: h["version"].as_str().unwrap_or("").into(), url, token: read("user")?, leader: read("leader")? })
     }
     pub fn ensure(paths: &Paths) -> Result<Client> {
+        if let Some(c) = Self::connect(paths).filter(|_| crate::change::Journal::read(paths).is_none()) {
+            return Ok(c);
+        }
+        // A change of the program may be going on, or have been cut short. It starts the server itself.
+        crate::change::settle(paths)?;
         if let Some(c) = Self::connect(paths) {
             return Ok(c);
         }
-        let log_path = paths.data.join("rolica.log");
-        if log_path.metadata().is_ok_and(|m| m.len() > 5_000_000) {
-            let _ = std::fs::rename(&log_path, paths.data.join("rolica.old.log"));
-        }
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
-        let before = log.metadata()?.len() as usize;
-        let mut c = std::process::Command::new(os::self_exe()?);
-        c.arg("serve")
-            .current_dir(&paths.home)
-            .env("PATH", os::login_path(&paths.home))
-            .stdin(std::process::Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log);
-        os::detach(&mut c);
-        let mut child = c.spawn()?;
+        let exe = os::self_exe()?;
+        ensure!(exe.exists(), tr!("Rolica has been taken off this computer"));
+        let mut server = Server::start(paths, &exe)?;
         // A busy hard disk can hold up the first write for half a minute, so give up late.
         for n in 0..1800 {
             std::thread::sleep(Duration::from_millis(100));
@@ -1327,14 +1421,22 @@ impl Client {
             if let Some(c) = Self::connect(paths) {
                 return Ok(c);
             }
-            if child.try_wait()?.is_some() {
+            if server.ended() {
                 break;
             }
         }
-        let text = std::fs::read(&log_path).unwrap_or_default();
-        let text = String::from_utf8_lossy(text.get(before..).unwrap_or_default());
-        let text = text.find("Error: ").map_or(&*text, |i| &text[i + 7..]).trim();
-        bail!(tr!("Rolica did not start: {0}", if text.is_empty() { tr!("the reason is not known") } else { text }))
+        // Another command, or a new version, may have been quicker.
+        if let Some(c) = Self::connect(paths) {
+            return Ok(c);
+        }
+        bail!(tr!("Rolica did not start: {0}", server.why()))
+    }
+    pub fn shutdown(&self) -> Result<Value> {
+        self.post("/api/shutdown", json!({}))
+    }
+    /// How many agents are at work now.
+    pub fn busy(&self) -> usize {
+        self.act("update.check", json!({"known":true})).ok().and_then(|v| v["busy"].as_u64()).unwrap_or(0) as usize
     }
     pub fn act(&self, name: &str, args: Value) -> Result<Value> {
         self.post(&format!("/api/do/{name}"), args)
@@ -1364,6 +1466,7 @@ impl Client {
 /// Run the CLI's own sign-in, confined like an agent. Where the keyring is out of
 /// reach the CLI keeps its login in its own folder, and agents can use it there.
 pub fn login(paths: &Paths, cli: &str, way: &str) -> Result<()> {
+    crate::change::settle(paths)?;
     let e = Engine::new(Config::load(paths)?, paths.clone(), String::new(), String::new())?;
     let Some(h) = e.cfg.harness.get(cli).filter(|h| !h.login_args.is_empty()) else {
         bail!(tr!("there is no CLI called {0}; choose: {1}", cli, e.cfg.harness.keys().cloned().collect::<Vec<_>>().join(", ")));

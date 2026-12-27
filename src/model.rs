@@ -12,6 +12,10 @@ pub type Time = Timestamp;
 pub fn now() -> Time {
     Timestamp::now()
 }
+/// A moment with its year.
+pub fn day(t: Time) -> String {
+    t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%H:%M %d/%m/%Y").to_string()
+}
 /// A moment as the user's clock shows it.
 pub fn clock(t: Time) -> String {
     t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%H:%M %d/%m").to_string()

@@ -35,6 +35,14 @@ class Store {
   /** Whether the setup fills the window. */
   first = $state(false)
   settings = $state.raw([])
+  /** What is known about a newer Rolica; see `update.check`. */
+  update = $state.raw(null)
+  /** While this window waits for Rolica to go away: 'update', 'keep' or 'delete'. */
+  leaving = $state('')
+  /** Another version runs than the one that this page came with. */
+  stale = $state(false)
+  /** Which of the two is asked about: 'update' or 'uninstall'. */
+  asking = $state('')
   /** Counts how often something in the toolbox was checked or changed. */
   kit = $state(0)
 
@@ -70,6 +78,9 @@ class Store {
       if (!document.hidden) this.now = Date.now() + this.#skew
     }, 1000)
     document.addEventListener('visibilitychange', () => ((this.hidden = document.hidden), this.#seen()))
+    // Fields that do not keep by themselves what is typed. The one for messages does.
+    document.addEventListener('focusin', ({ target: n }) => n.matches?.('textarea, input:not([type=checkbox], [type=range])') && !n.closest('[data-kept]') && !this.#edited.has(n) && this.#edited.set(n, n.value))
+    addEventListener('pagehide', () => this.#keep())
     this.connect()
   }
   /** While somebody looks, quotas are read more often. */
@@ -84,6 +95,12 @@ class Store {
       return false
     }
     const s = await r.json()
+    // After an update the page has to be the one that belongs to it.
+    if (this.meta.version && this.meta.version !== s.version) {
+      s.version = this.meta.version
+      this.stale = true
+      this.#renew()
+    } else if (this.meta.version && !this.online) this.leaving = ''
     if (!lang.all.length) await look.load().catch(() => {})
     this.#skew = new Date(s.now) - Date.now()
     for (const k of KINDS) this[k] = { ...this.#past[k], ...byId(s[k]) }
@@ -103,8 +120,49 @@ class Store {
         const on = this.setting('allow_unsandboxed')
         this.meta = { ...this.meta, blocked: !this.meta.sandboxed && !on }
       }, () => {})
+    if (!this.ready) this.#resume()
     this.ready = true
+    this.news()
     return true
+  }
+
+  /** How things stand with updates. With `ask`, on the Internet. */
+  async news(ask = false) {
+    const u = await get('update.check', { known: !ask }).catch((e) => ({ ...this.update, error: e.message }))
+    this.update = u
+    // How the last one ended is told once, by the first window that hears of it.
+    if (u.last?.at && u.last.at !== localStorage.getItem('changed')) {
+      localStorage.setItem('changed', u.last.at)
+      if (Date.now() - new Date(u.last.at) < 24 * 3600e3) this.toast(u.last.ok ? tr`Rolica ${u.last.to} is ready.` : u.last.error, !u.last.ok)
+    }
+    return u
+  }
+  #edited = new Map()
+  /** Whether something is typed or open that would be lost with this page. Messages are kept as drafts. */
+  get unsaved() {
+    for (const [n, was] of this.#edited) if (!n.isConnected || n.value === was) this.#edited.delete(n)
+    return this.#edited.size > 0 || !!document.querySelector('dialog[open]') || Object.values(this.bags).some((b) => b.length)
+  }
+  /** Load the new page as soon as nothing is lost by it. Until then a line offers it. */
+  #renew() {
+    if (this.asking === 'update') this.asking = ''
+    if (this.unsaved) setTimeout(() => this.#renew(), 1000)
+    else this.reload()
+  }
+  reload() {
+    this.#keep()
+    sessionStorage.setItem('view', JSON.stringify({ ...this.view, where: this.where }))
+    location.reload()
+  }
+  /** Back to where the page from before the update was. */
+  #resume() {
+    const was = JSON.parse(sessionStorage.getItem('view') ?? 'null')
+    sessionStorage.removeItem('view')
+    if (!was) return
+    this.where = this.project[was.where] ? was.where : 'desk'
+    if (was.page === 'work' && this.chat[was.chat]) this.openChat(was.chat, was.mission)
+    else if (was.page !== 'work') this.go(was.page)
+    this.asked++ // the cursor goes back to where one writes
   }
 
   async #settings() {
@@ -169,9 +227,21 @@ class Store {
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data)
       if (m.type === 'resync' || m.type === 'roles') return this.#sync().then((ok) => ok || ws.close())
+      if (m.type === 'update') return this.news()
       if (m.type === 'settings') return this.#settings().catch(() => {})
+      if (m.type === 'setup' && m.name === 'app' && this.update) {
+        this.update = { ...this.update, progress: m.progress }
+        // From here on it is up to the new one; this window only waits.
+        if (m.progress.stage === 'install') this.leaving = 'update'
+        if (['done', 'failed'].includes(m.progress.stage)) this.leaving = ''
+      }
       if (m.type === 'setup') {
         if (this.setup) this.setup = { ...this.setup, pieces: this.setup.pieces.map((p) => (p.name === m.name ? { ...p, progress: m.progress } : p)) }
+        if (m.name === 'app' && !this.first) {
+          if (m.progress.stage === 'failed') this.toast(m.progress.error)
+          else if (m.progress.stage === 'done' && m.progress.same) this.toast(tr`Rolica ${this.meta.version} is the newest version.`, false)
+          return
+        }
         if (['done', 'failed'].includes(m.progress.stage)) this.look().then(() => {
           const p = this.setup?.pieces.find((p) => p.name === m.name)
           if (this.first || !p) return
@@ -323,7 +393,11 @@ class Store {
   draft(id, text) {
     this.drafts[id] = text
     clearTimeout(this.#saving)
-    this.#saving = setTimeout(() => localStorage.setItem('drafts', JSON.stringify(Object.fromEntries(Object.entries(this.drafts).filter(([, t]) => t)))), 300)
+    this.#saving = setTimeout(() => this.#keep(), 300)
+  }
+  #keep() {
+    clearTimeout(this.#saving)
+    localStorage.setItem('drafts', JSON.stringify(Object.fromEntries(Object.entries(this.drafts).filter(([, t]) => t))))
   }
   /** Bring a file to Rolica; it goes along with the next message of `id`. */
   bring(id, file) {

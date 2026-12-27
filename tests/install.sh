@@ -1,5 +1,6 @@
 #!/bin/sh
-# Pack a build the way the release does, install it into a home of its own, and start it.
+# Pack a build the way the release does, install it into a home of its own, start it, run the installer once more,
+# and take it off again.
 #   tests/install.sh path/to/rolica[.exe]
 set -eu
 exe="$1"
@@ -9,6 +10,7 @@ trap 'rm -rf "$dir" 2>/dev/null || true' EXIT
 mkdir "$dir/pkg" "$dir/home"
 cp "$exe" "$dir/pkg/"
 cd "$dir/pkg"
+"./$(basename "$exe")" --version | sed 's/rolica //' | tr -d '\r' >VERSION
 case "$exe" in
     *.exe)
         7z a -tzip rolica-x86_64-pc-windows-msvc.zip rolica.exe >/dev/null
@@ -18,7 +20,8 @@ case "$exe" in
         server=$!
         trap 'kill $server; rm -rf "$dir" 2>/dev/null || true' EXIT
         sleep 2
-        ROLICA_FROM=http://127.0.0.1:8917 powershell -NoProfile -ExecutionPolicy Bypass -File "$top/install.ps1"
+        again() { ROLICA_FROM=http://127.0.0.1:8917 powershell -NoProfile -ExecutionPolicy Bypass -File "$top/install.ps1"; }
+        again
         rolica="$LOCALAPPDATA/Programs/Rolica/rolica.exe"
         ;;
     *)
@@ -27,8 +30,12 @@ case "$exe" in
         tar czf "rolica-$cpu-$sys.tar.gz" rolica
         rm rolica
         { command -v shasum >/dev/null && shasum -a 256 rolica-* || sha256sum rolica-*; } >SHA256SUMS
-        export HOME="$dir/home" DISPLAY= WAYLAND_DISPLAY=
-        ROLICA_FROM="file://$dir/pkg" sh "$top/install.sh"
+        # Nothing of whoever runs this is used: neither their settings nor their password store.
+        unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME DBUS_SESSION_BUS_ADDRESS ROLICA_HOME
+        mkdir -m 700 "$dir/run"
+        export HOME="$dir/home" XDG_RUNTIME_DIR="$dir/run" DISPLAY= WAYLAND_DISPLAY= ROLICA_PORT=8918
+        again() { ROLICA_FROM="file://$dir/pkg" sh "$top/install.sh"; }
+        again
         rolica="$HOME/.local/bin/rolica"
         # What the list of applications shows holds none of the marks that Rolica puts around its texts.
         entry="$HOME/.local/share/applications/rolica.desktop"
@@ -40,5 +47,14 @@ case "$exe" in
 esac
 "$rolica" status | grep -q "Rolica .* http"
 "$rolica" setup status
-"$rolica" stop
+"$rolica" rules set "always be kind"
+again | grep -Eq "is the newest version|la ban moi nhat|là bản mới nhất" || { echo "the second run does not say that it is the newest"; exit 1; }
+"$rolica" uninstall --dry-run
+[ -e "$rolica" ] || { echo "a dry run removed the program"; exit 1; }
+"$rolica" uninstall --keep-data --yes
+[ ! -e "$rolica" ] || { echo "the program is still there"; exit 1; }
+again
+"$rolica" rules show | grep -q "always be kind" || { echo "the data did not wait"; exit 1; }
+"$rolica" uninstall --delete-data --yes
+[ ! -e "$rolica" ] || { echo "the program is still there"; exit 1; }
 echo "the installer works"

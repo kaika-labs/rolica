@@ -84,6 +84,14 @@ pub fn give_back(home: &Path, paths: &[PathBuf]) {
     let _ = (home, paths);
 }
 
+/// Take every mark for agents off the user's folders. Only Windows needs them.
+pub fn let_go(home: &Path, places: &[PathBuf], user_home: &Path) -> Result<()> {
+    #[cfg(windows)]
+    system::let_go(home, places, user_home)?;
+    let _ = (home, places, user_home);
+    Ok(())
+}
+
 /// Whether `strength` found that this machine cannot hold agents back.
 static WEAK: AtomicBool = AtomicBool::new(false);
 pub const REFUSED: &str = tr!(

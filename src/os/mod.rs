@@ -53,11 +53,13 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let mut f = create_private(&tmp)?;
-    f.write_all(data)?;
-    f.sync_all()?;
+    let written = f.write_all(data).and_then(|_| f.sync_all());
     drop(f);
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let r = written.and_then(|_| std::fs::rename(&tmp, path));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(r?)
 }
 
 /// Find a program the way a shell would.
@@ -116,6 +118,65 @@ pub fn real(p: &Path) -> std::io::Result<PathBuf> {
         _ => p.clone(),
     })
 }
+
+/// Whether two files can be read and hold the same.
+pub fn same_content(a: &Path, b: &Path) -> bool {
+    size_of(a) == size_of(b) && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Folders that are empty now that `gone` has left them. Those that every system has stay.
+#[cfg(unix)]
+pub fn tidy_parents(gone: &Path, home: &Path) {
+    let stay = [
+        "",
+        ".config",
+        ".local",
+        ".local/bin",
+        ".local/share",
+        ".local/share/applications",
+        "Applications",
+        "Library",
+        "Library/Application Support",
+    ];
+    for d in gone.ancestors().skip(1).take_while(|d| d.starts_with(home) && !stay.iter().any(|s| **d == home.join(s))) {
+        if std::fs::remove_dir(d).is_err() {
+            return;
+        }
+    }
+}
+
+/// How much is in a file or folder. What is only linked there does not count.
+pub fn size_of(p: &Path) -> u64 {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
+    if m.is_dir() { std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| size_of(&e.path())).sum() } else { m.len() }
+}
+
+/// Remove a file, a link or a whole folder. Links are removed and never followed.
+pub fn wipe(p: &Path) -> std::io::Result<()> {
+    let go = |p: &Path| match std::fs::symlink_metadata(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
+        Ok(_) => std::fs::remove_file(p),
+    };
+    go(p).or_else(|e| {
+        if e.kind() != std::io::ErrorKind::PermissionDenied {
+            return Err(e);
+        }
+        // Some tools take away the right to write in the folders they keep.
+        open_up(p);
+        go(p)
+    })
+}
+#[cfg(unix)]
+fn open_up(p: &Path) {
+    if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
+        let _ = private_dir(p);
+        std::fs::read_dir(p).into_iter().flatten().flatten().for_each(|e| open_up(&e.path()));
+    }
+}
+#[cfg(windows)]
+fn open_up(_: &Path) {}
 
 pub fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
     std::fs::create_dir_all(dst)?;

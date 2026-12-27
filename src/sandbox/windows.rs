@@ -673,6 +673,34 @@ pub fn give_back(home: &Path, paths: &[PathBuf]) -> Result<()> {
     crate::os::write_private(&Book::at(&home), &serde_json::to_vec_pretty(&book)?)
 }
 
+/// Rolica leaves this computer: nothing of the user's keeps a mark that was for agents. `places` are those that may have
+/// one without standing in the book: what is hidden from agents, and what all of them share.
+pub fn let_go(home: &Path, places: &[PathBuf], user_home: &Path) -> Result<()> {
+    let home = crate::os::real(home)?;
+    let book: Book = std::fs::read(Book::at(&home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut all: Vec<PathBuf> = book.holders.iter().flat_map(|h| h.places.keys().cloned()).collect();
+    all.extend(places.iter().filter_map(|p| crate::os::real(p).ok()));
+    all.retain(|p| !p.starts_with(&home));
+    all.sort();
+    all.dedup();
+    give_back(&home, &all)?;
+    for p in &all {
+        // Only marks that Rolica sets. The folders on the way there may have one as well.
+        for a in p.ancestors().skip(1).take_while(|a| a.starts_with(user_home) && *a != user_home) {
+            if Rights::of(a).is_ok_and(|r| r.level.iter().any(|e| !flag(e, "ID") && flag(e, "IO") && e.contains("NR"))) {
+                take_back(a);
+            }
+        }
+        each(p, &mut 200_000, &mut |f| {
+            if Rights::of(f).is_ok_and(|r| r.level.iter().any(|e| !flag(e, "ID"))) {
+                take_back(f);
+            }
+            true
+        });
+    }
+    Ok(())
+}
+
 /// What a token says about itself, in a buffer as large and as aligned as it needs.
 unsafe fn about(token: HANDLE, what: TOKEN_INFORMATION_CLASS) -> Result<Vec<u64>> {
     let mut n = 0u32;

@@ -59,6 +59,8 @@ You can also take the file for your system from the [releases page](https://gith
 
 Unpack it and run `./rolica install` (`.\rolica.exe install` on Windows). The programs are not signed by Apple or Microsoft, so a copy downloaded with a browser may bring up a warning.
 
+To update, press *Update to …* in the window, type `rolica update`, or run the install command again. If the new version does not start, the one from before comes back with its data. To uninstall, press *Settings › Uninstall…* or type `rolica uninstall`; you choose whether your data stays. More in [the guide](docs/guide.md#files-backup-update-removal).
+
 To build it yourself you need Git, Rust 1.90 or later and Node 22 or later:
 
 ```bash

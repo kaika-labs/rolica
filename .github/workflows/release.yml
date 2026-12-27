@@ -70,6 +70,8 @@ jobs:
           path: out
           merge-multiple: true
       - run: cd out && sha256sum rolica-* > SHA256SUMS && cat SHA256SUMS
+      # Rolica and the install scripts ask this file whether there is something newer.
+      - run: echo "${GITHUB_REF_NAME#v}" > out/VERSION
       - run: gh release create "$GITHUB_REF_NAME" out/* install.sh install.ps1 --title "Rolica $GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

@@ -109,6 +109,16 @@ impl Vault {
         os::write_private(&self.file, &serde_json::to_vec_pretty(&s)?)
     }
 
+    /// Have the keeper throw the key away. What is encrypted with it can never be read again.
+    pub fn throw_away(&self) -> Result<()> {
+        let Some(s) = self.read()? else { return Ok(()) };
+        match s.keeper {
+            Keeper::Keyring | Keeper::Keychain => lose(&s.id),
+            // It is in the two files themselves.
+            Keeper::File | Keeper::Systemd | Keeper::Dpapi => Ok(()),
+        }
+    }
+
     fn read(&self) -> Result<Option<Safe>> {
         match std::fs::read(&self.file) {
             Ok(b) => {
@@ -291,6 +301,18 @@ mod system {
             Ok(BASE64.decode(i.get_secret().await?)?)
         })
     }
+
+    pub fn lose(id: &str) -> Result<()> {
+        let id = id.to_string();
+        talk(Duration::from_secs(120), async move |s| {
+            let found = s.search_items(HashMap::from([("application", "rolica"), ("vault", id.as_str())])).await?;
+            for i in found.locked.iter().chain(&found.unlocked) {
+                i.unlock().await?;
+                i.delete().await?;
+            }
+            Ok(())
+        })
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -310,6 +332,13 @@ mod system {
             through("/usr/bin/security", &["find-generic-password", "-a", &id, "-s", "rolica", "-w"], b"")
         })?;
         Ok(BASE64.decode(String::from_utf8(o)?.trim())?)
+    }
+
+    pub fn lose(id: &str) -> Result<()> {
+        let id = id.to_string();
+        let r = in_time(Duration::from_secs(120), move || through("/usr/bin/security", &["delete-generic-password", "-a", &id, "-s", "rolica"], b""));
+        // One that is not there any more needs no deleting.
+        r.map(drop).or_else(|e| if format!("{e:#}").contains("could not be found") { Ok(()) } else { Err(e) })
     }
 }
 
@@ -346,8 +375,11 @@ mod system {
     pub fn give(_: Keeper, _: &str, wrapped: &str) -> Result<Vec<u8>> {
         call(&BASE64.decode(wrapped)?, false)
     }
+    pub fn lose(_: &str) -> Result<()> {
+        Ok(())
+    }
 }
-use system::{give, keep};
+use system::{give, keep, lose};
 
 #[cfg(test)]
 mod tests {

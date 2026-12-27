@@ -19,6 +19,7 @@ Một binary Rust chạy nền, giữ trạng thái trong SQLite, và phục v�
 | CLI | `src/harness/`, `src/clis.rs` | Claude (stream-json), Codex (app-server), còn lại qua ACP; hạn mức |
 | Model | `src/models.rs`, `src/choose.rs` | Model, phiên bản, mức suy nghĩ mà CLI có; danh sách của người dùng; chọn cho từng việc |
 | Cài đặt máy | `src/setup.rs`, `src/official.rs`, `src/fetch.rs` | Tải CLI từ nhà phát hành, đối chiếu chữ ký |
+| Đổi phiên bản, gỡ | `src/update.rs`, `src/change.rs`, `src/remove.rs` | Tìm và tải bản mới; sao lưu, thay, quay lại; gỡ |
 | Kho | `src/store.rs`, `src/gate.rs`, `src/oauth.rs` | Skill, MCP server, plugin; cổng tới MCP server |
 | Cài và kiểm tra | `src/install.rs` | Thử sau khi cài, đọc hướng dẫn, sửa, ghi lại cách đã cài |
 | Hook và quy tắc công cụ | `src/hooks.rs` | Một cách gọi tên công cụ cho mọi CLI |
@@ -268,6 +269,8 @@ Mỗi adapter phân loại lỗi thành `Limited`, `Login` hoặc `Failed`. Vớ
 
 `tests/twice.rs` làm mỗi hành động hai lần liền: lần hai phải cho kết quả y như cũ hoặc nói rõ vì sao không còn gì để làm. Hành động mới mà không có mặt ở đó thì bài kiểm thử hỏng.
 
+`tests/upgrade.sh` chạy trọn việc nâng cấp, quay lại, cài lại và gỡ bằng chương trình thật, mỗi cảnh một HOME riêng và chạy cùng lúc: `tests/upgrade.sh target/debug/rolica [rolica-1.0.1] [cảnh…]`. "Bản mới hơn" là chính bản này với số khác. Cần Linux. `tests/install.sh` thử tập lệnh cài trên cả ba hệ: cài, chạy lại, gỡ giữ dữ liệu, cài lại, xoá hết.
+
 `tests/real.rs` còn thử OpenCode chính hãng với từng túi đã cạn (miễn phí, Go, Zen) và một danh sách model cũ để lại trong máy. `tests/real.rs` cài năm CLI bản mới nhất từ hãng rồi cho Claude Code, Codex, OpenCode và Copilot làm một nhiệm vụ với model giả lập (`tests/mock_model.py`), nên không cần tài khoản. Bài này cũng xem yêu cầu gửi đi có đúng model, phiên bản và mức không, và agent con của Claude Code có ở trong giới hạn không. Antigravity không cho đổi địa chỉ model, nên chỉ đọc lại được trạng thái phiên. Nó tải vài trăm MB, vì vậy chỉ chạy khi được gọi: `cargo test --test real -- --ignored --nocapture`. `ROLICA_TEST_HERE="claude codex"` dùng CLI có sẵn trên máy.
 
 `tests/distros.sh` chạy `everywhere` trong container của nhiều distro Linux. `ROLICA_OTHER_WAY=1` chạy cùng bộ kiểm thử với cách giới hạn dự phòng.
@@ -279,7 +282,9 @@ Mỗi adapter phân loại lỗi thành `Limited`, `Login` hoặc `Failed`. Vớ
 - không có từ chỉ người lập trình mới hiểu, trừ vài trang được ghi rõ trong tệp
 - từ lúc muốn tới lúc nhận thư không quá 6 lần bấm
 
-Cuối bài có phần dùng tay với chuyển động bật: kéo mép các khung, mở lại xem cỡ có được nhớ, phím tắt, bảng lệnh, thả tệp, chuột phải, thanh bên trong cửa sổ hẹp.
+Nửa sau của bài (`newer`) là lúc có bản mới: bấm cập nhật, cửa sổ tự trở lại với chữ đang viết, rồi gỡ Rolica.
+
+Cuối nửa đầu có phần dùng tay với chuyển động bật: kéo mép các khung, mở lại xem cỡ có được nhớ, phím tắt, bảng lệnh, thả tệp, chuột phải, thanh bên trong cửa sổ hẹp.
 
 ## Lời nói với người dùng
 
@@ -305,6 +310,31 @@ Khi `.git` hỏng hoặc biến mất, Git tự tìm lên thư mục cha và có
 ## Sao lưu
 
 Rolica chép CSDL sang `rolica.db.bak` sau khi chạy một phút, rồi mỗi giờ và mỗi lần dừng. Bản mới chỉ thay bản cũ sau khi được đọc lại và không hỏng. `rolica restore` dùng bản đó và giữ lại tệp hỏng; lệnh từ chối chạy khi máy chủ đang bật. Code nằm trong Git nên không phụ thuộc bản sao lưu này.
+
+Bản sao lưu trước khi đổi phiên bản là chuyện khác; xem mục dưới.
+
+## Đổi phiên bản
+
+Nút trên trang, `rolica update` và `install.sh`/`install.ps1` chỉ khác nhau ở chỗ tải về. Cả ba kết thúc bằng `rolica install` của chương trình **mới** (`change::install`), nên bản 1.0.1 không biết gì về việc này vẫn được bảo vệ.
+
+1. `update.rs` đọc tệp `VERSION` của trang phát hành. Không có tệp đó (các bản đầu) thì hỏi API của GitHub, rồi tới `gh`. Không hỏi được là lỗi, không bao giờ là "đã mới nhất". Sau đó: xem chỗ trống, tải vào `data/new`, đối chiếu SHA256, chạy thử `--version`.
+2. `change::install` giữ `data/change.lock` (`Turn`: mỗi lúc một người) và ghi từng bước vào `data/change.json` (`Journal`): `Stop` → `Backup` → `Swap` → `Start`. Hỏng hoặc bị ngắt từ `Swap` trở đi thì đi `Back` → `Program`.
+3. Trước khi sao lưu phải lấy được `data/lock`, tức máy chủ cũ đã dừng hẳn. Khoá được giữ tới lúc khởi động bản mới, nên cầu `rolica mcp` không chen vào được.
+4. Bản mới đạt khi `/api/health` hai lần báo đúng phiên bản. Máy chủ chạy ổn cũng tự đóng nhật ký (`proven`).
+
+`Client::ensure` gọi `settle` khi thấy còn nhật ký, nên lần mở sau làm nốt việc dở. Bản sao lưu nằm ở `data/backups/<giây>-<phiên bản>/`, giữ hai bản, không có `vault.*` và `tools/`; vì vậy quay lại không đè đăng nhập mới bằng token cũ. Khi ổ đĩa hết chỗ giữa chừng, việc quay lại đổi tên tệp thay vì chép.
+
+Khi viết phần này, đừng quên: việc trong `change.rs` phải làm lại được từ đầu ở mọi bước, vì có thể mất điện ở bất kỳ dòng nào. `ROLICA_DIE_AT=<bước>` làm chương trình tự chết ở bước đó để thử.
+
+## Gỡ
+
+`remove.rs` dùng chung khoá và nhật ký với phần trên. `look` chỉ đọc; `steps` làm và gom những gì chưa dọn được thay vì dừng lại. Xoá thư mục không bao giờ đi theo symlink (`os::wipe`), và `apart` từ chối nếu có dự án nằm trong thư mục của Rolica. Nhánh chưa gộp thì để lại.
+
+Dòng Rolica thêm vào tệp shell có dấu `# added by Rolica`. Tệp vốn trống hoặc không có dấu xuống dòng ở cuối được đánh dấu thêm, để gỡ xong tệp giống hệt lúc đầu.
+
+Máy chủ có thể được gọi dậy ngay trước khi chương trình biến mất. `Paths::resolve` và `may_serve` vì thế xem chương trình của mình còn đó không.
+
+Agent không gọi được hai hành động này: `not_for_agents` chặn ở terminal, và token của agent không vào được API của người dùng.
 
 ## Trưởng nhóm quên việc
 

@@ -44,6 +44,14 @@
     const r = await act('backup.now')
     if (r) store.toast(tr`Backed up to ${r.path}`, false)
   }
+  let looking = $state(false)
+  let known = $state(false)
+  async function news() {
+    looking = true
+    const u = await store.news(true)
+    known = !u.error
+    looking = false
+  }
   async function quit() {
     await fetch('/api/shutdown', { method: 'POST' }).catch(() => {})
     store.toast(tr`Rolica is off. Open it again from its icon.`, false)
@@ -98,6 +106,13 @@
       <Sure onsure={quit} ask={tr`Press again to switch off`}>{tr`Switch Rolica off`}</Sure>
     </div>
     {#if health}<ul>{#each health as h}<li><span style:color={h.ok ? 'var(--ok)' : 'var(--bad)'}><Icon name={h.ok ? 'check' : 'warn'} size={18} /></span><b>{h.name}</b><span class="soft">{h.text}</span></li>{/each}</ul>{/if}
+    <div class="pick"><span>{tr`Version ${store.meta.version}`}{#if store.update?.error}<br /><small class="hint" role="status">{store.update.error}</small>{:else if known && !store.update?.update}<br /><small class="hint" role="status">{tr`This is the newest version.`}</small>{/if}</span>
+      <span class="row wrap">
+        {#if store.update?.update}<button class="btn main" onclick={() => (store.asking = 'update')}><Icon name="down" size={17} />{tr`Update to ${store.update.newest}`}</button>
+        {:else if known && !store.update?.error}<button class="btn quiet" onclick={() => (store.asking = 'update')}>{tr`Install again`}</button>{/if}
+        {#if !store.update?.update}<button class="btn" disabled={looking} onclick={news}><Icon name="refresh" size={17} />{looking ? tr`Looking…` : tr`Look for updates`}</button>{/if}
+      </span></div>
+    <div class="pick"><span>{tr`Uninstall Rolica`}<br /><small class="hint">{tr`You choose whether your data stays.`}</small></span><button class="btn quiet danger" onclick={() => (store.asking = 'uninstall')}><Icon name="trash" size={17} />{tr`Uninstall…`}</button></div>
     <p class="hint">{tr`Rolica ${store.meta.version}. Everything here can be done in a terminal window as well; type`} <code>rolica --help</code>.</p>
   </div>
 </div></div>

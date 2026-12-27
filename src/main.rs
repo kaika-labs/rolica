@@ -3,6 +3,7 @@
 mod lang;
 mod actions;
 mod api;
+mod change;
 mod chats;
 mod checks;
 mod choose;
@@ -33,6 +34,7 @@ mod official;
 mod os;
 mod plain;
 mod prompts;
+mod remove;
 mod roles;
 mod sandbox;
 mod setup;
@@ -41,6 +43,7 @@ mod store;
 mod team;
 mod terminal;
 mod translate;
+mod update;
 mod vault;
 
 use anyhow::{Context, Result, bail};
@@ -79,7 +82,14 @@ enum Cmd {
     #[command(about = tr!("Check this computer: Git, safety limits, CLIs, roles, store"))]
     Doctor,
     #[command(about = tr!("Bring the data back from the latest backup; the present file is kept"))]
-    Restore,
+    Restore {
+        #[arg(help = tr!("One that was made before a change of the version; its name is in the list"))]
+        backup: Option<String>,
+        #[arg(long, help = tr!("List the backups that were made before a change of the version"))]
+        list: bool,
+        #[arg(long, requires = "backup", help = tr!("Bring back the program of that time as well"))]
+        program: bool,
+    },
     #[command(about = tr!("Sign in to a CLI with its own command, where its agents will find the login"))]
     Login {
         #[arg(help = tr!("Name of the CLI"))]
@@ -185,11 +195,7 @@ fn start() -> Result<()> {
             })
         }
         Cmd::Install => {
-            // An older one that still runs would keep the page of its own version.
-            if terminal::running(&paths) {
-                terminal::stop(&paths)?;
-            }
-            let to = setup::install_self(&paths)?;
+            let to = change::install(&paths)?;
             say!("Rolica is now in {0}", to.display());
             if os::which("rolica", &std::env::var("PATH").unwrap_or_default()).is_none() {
                 say!(
@@ -199,7 +205,24 @@ fn start() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Restore => restore(&paths),
+        Cmd::Restore { list: true, .. } => {
+            let all = change::list(&paths);
+            for b in &all {
+                println!(
+                    "{}  Rolica {}  {}  {} MB",
+                    b["id"].as_str().unwrap_or(""),
+                    b["version"].as_str().unwrap_or(""),
+                    change::day(&b["at"]),
+                    b["bytes"].as_u64().unwrap_or(0) >> 20
+                );
+            }
+            if all.is_empty() {
+                say!("(empty)");
+            }
+            Ok(())
+        }
+        Cmd::Restore { backup: Some(id), program, .. } => change::restore(&paths, &id, program),
+        Cmd::Restore { .. } => restore(&paths),
         Cmd::Stop => terminal::stop(&paths),
         Cmd::Status => terminal::status(&paths),
         Cmd::Doctor => terminal::doctor(&paths),
@@ -211,6 +234,7 @@ fn start() -> Result<()> {
 }
 
 fn restore(paths: &Paths) -> Result<()> {
+    change::settle(paths)?;
     let lock = std::fs::File::create(paths.data.join("lock"))?;
     if lock.try_lock().is_err() {
         bail!(tr!("Rolica is running; run `rolica stop` first"));
@@ -247,6 +271,7 @@ async fn serve(paths: Paths) -> Result<()> {
     if lock.try_lock().is_err() {
         bail!(tr!("Rolica is running already"));
     }
+    change::may_serve(&paths)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port))
         .await
         .with_context(|| tr!("port {0} is taken; change `port` in config.toml", cfg.port))?;
@@ -267,6 +292,7 @@ async fn serve(paths: Paths) -> Result<()> {
     e.start()?;
     config::write_private(&paths.daemon_file(), json!({"url":url,"pid":std::process::id()}).to_string().as_bytes())?;
     tracing::info!("Rolica {} at {url}", env!("CARGO_PKG_VERSION"));
+    change::proven(paths.clone());
     let stop = e.clone();
     let signals = async move {
         os::asked_to_stop().await;

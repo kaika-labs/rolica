@@ -456,6 +456,26 @@ impl Logins {
         }
     }
 
+    /// Leave nothing in memory. With `keep`, a login that cannot be put into the vault stays there instead.
+    pub fn clear(&self, keep: bool) -> Result<()> {
+        if keep {
+            self.tidy();
+            let lost = self.lost.lock().unwrap();
+            let names: Vec<&str> = lost.iter().map(String::as_str).collect();
+            anyhow::ensure!(
+                names.is_empty(),
+                tr!("the login of {0} could not be put away; it will be gone when the computer restarts", names.join(", "))
+            );
+        }
+        if self.in_memory {
+            os::wipe(&self.here)?;
+            if let Some(d) = self.here.parent() {
+                let _ = std::fs::remove_dir(d); // only when it is empty
+            }
+        }
+        Ok(())
+    }
+
     fn settle(&self, cli: &str, k: &Kind) -> Result<()> {
         let (here, disk) = (self.here.join(cli), self.disk.join(cli));
         let open = open_folders(k);

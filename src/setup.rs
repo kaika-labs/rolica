@@ -104,11 +104,34 @@ fn program(name: &str) -> &str {
 
 /// This very program, as a command and in the list of applications.
 pub fn install_self(paths: &Paths) -> Result<PathBuf> {
+    let to = os::program(&paths.home);
+    os::put_program(&os::self_exe()?, &to)?;
+    announce(paths)?;
+    Ok(to)
+}
+
+/// The command and the icon that lead to the installed program. It works without them, so what fails here is only told.
+pub fn announce(paths: &Paths) -> Result<()> {
+    let to = os::program(&paths.home);
     // The list of applications shows it as it is written there.
     let about = lang::local(tr!("A team of AI agents that works for you"));
-    let to = os::install_app(&paths.home, &os::self_exe()?, include_str!("../ui/public/icon.svg"), &about)?;
+    match os::add_app(&paths.home, &to, include_str!("../ui/public/icon.svg"), &about) {
+        // Where these are depends on settings of the shells, which may be others on the day when they are taken back.
+        Ok(files) => {
+            let mut all = placed(paths);
+            all.extend(files);
+            all.sort();
+            all.dedup();
+            std::fs::write(paths.data.join("placed.json"), json!(all).to_string())?;
+        }
+        Err(e) => eprintln!("{}", lang::local(&tr!("Rolica could not be put into the list of apps: {0}", format!("{e:#}")))),
+    }
     std::fs::write(paths.data.join("installed"), env!("CARGO_PKG_VERSION"))?;
-    Ok(to)
+    Ok(())
+}
+/// The files of the user that hold something from `announce`.
+pub fn placed(paths: &Paths) -> Vec<PathBuf> {
+    std::fs::read(paths.data.join("placed.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 impl Engine {
@@ -117,13 +140,22 @@ impl Engine {
         // One that the settings replaced by another program has no publisher to ask.
         let usual = |(n, h): &(&String, &crate::config::HarnessConfig)| h.enabled && *n == &h.command && PIECES.iter().any(|p| p.name == *n);
         let old = |n: &String| self.newest.lock().unwrap().get(n).is_none_or(|(t, _)| now || t.elapsed().as_secs() > 6 * 3600);
-        let ask: Vec<String> = self.cfg.harness.iter().filter(usual).map(|(n, _)| n.clone()).filter(old).collect();
+        let ask: Vec<String> = self.cfg.harness.iter().filter(usual).map(|(n, _)| n.clone()).chain(["app".into()]).filter(old).collect();
         futures_util::future::join_all(ask.into_iter().map(|n| async move {
             let name = n.clone();
-            let r = tokio::task::spawn_blocking(move || official::latest(&name)).await;
+            let r = tokio::task::spawn_blocking(move || match name.as_str() {
+                "app" => crate::update::newest().map(|r| r.version),
+                _ => official::latest(&name).map(|r| r.version),
+            })
+            .await;
             let mut all = self.newest.lock().unwrap();
             match r {
-                Ok(Ok(r)) => drop(all.insert(n, (std::time::Instant::now(), r.version))),
+                Ok(Ok(v)) => {
+                    if n == "app" && older(env!("CARGO_PKG_VERSION"), &v) {
+                        self.db.publish(json!({"type":"update"})); // the page has a line for that
+                    }
+                    all.insert(n, (std::time::Instant::now(), v));
+                }
                 // Without internet what was known stays, and the next round asks again.
                 Ok(Err(e)) => tracing::debug!("newest {n}: {e:#}"),
                 Err(e) => tracing::warn!("newest {n}: {e}"),
@@ -141,7 +173,8 @@ impl Engine {
                 continue;
             }
             let version = match p.name {
-                "app" => std::fs::read_to_string(self.paths.data.join("installed")).unwrap_or_default(),
+                "app" if !os::program(&self.paths.home).exists() || !os::has_app(&self.paths.home) => String::new(),
+                "app" => env!("CARGO_PKG_VERSION").into(),
                 // On a Mac without the developer tools, asking the stand-in for Git opens a dialog.
                 "git" if os::OS == "macos" && !os::has_developer_tools() => String::new(),
                 _ if p.kind == "cli" => cli.iter().find(|h| h.name == p.name).map(|h| h.version.clone()).unwrap_or_default(),
@@ -195,31 +228,68 @@ impl Engine {
         tokio::spawn(async move {
             // Two at a time: they are large, and one slow server should not hold up the rest.
             let gate = Arc::new(tokio::sync::Semaphore::new(2));
-            futures_util::future::join_all(todo.into_iter().map(|name| {
-                let (me, gate) = (me.clone(), gate.clone());
-                async move {
-                    let _turn = gate.acquire().await;
-                    let (e, n) = (me.clone(), name);
-                    let r = tokio::task::spawn_blocking(move || e.install_piece(n)).await.unwrap_or_else(|e| Err(e.into()));
-                    if let Err(e) = &r {
-                        tracing::warn!("install {name}: {e:#}");
+            // A new Rolica ends this one, so it comes when everything else is there.
+            let (app, others): (Vec<_>, Vec<_>) = todo.into_iter().partition(|n| *n == "app");
+            for some in [others, app] {
+                futures_util::future::join_all(some.into_iter().map(|name| {
+                    let (me, gate) = (me.clone(), gate.clone());
+                    async move {
+                        let _turn = gate.acquire().await;
+                        let (e, n) = (me.clone(), name);
+                        let r = tokio::task::spawn_blocking(move || e.install_piece(n)).await.unwrap_or_else(|e| Err(e.into()));
+                        if let Err(e) = &r {
+                            tracing::warn!("install {name}: {e:#}");
+                        }
+                        let same = matches!(r, Ok(false));
+                        let error = r.err().map(|e| plain::error(&e)).unwrap_or_default();
+                        if let Some(h) = me.cfg.harness.get(name) {
+                            me.probe(name, h).await;
+                        }
+                        if name == "git" && error.is_empty() {
+                            crate::git::use_program(os::which("git", &me.path()));
+                            let _ = me.ensure_desk().await;
+                        }
+                        me.progress(
+                            name,
+                            Progress { stage: if error.is_empty() { "done" } else { "failed" }.into(), same, error, ..Default::default() },
+                        );
+                        me.poke();
                     }
-                    let same = matches!(r, Ok(false));
-                    let error = r.err().map(|e| plain::error(&e)).unwrap_or_default();
-                    if let Some(h) = me.cfg.harness.get(name) {
-                        me.probe(name, h).await;
-                    }
-                    if name == "git" && error.is_empty() {
-                        crate::git::use_program(os::which("git", &me.path()));
-                        let _ = me.ensure_desk().await;
-                    }
-                    me.progress(name, Progress { stage: if error.is_empty() { "done" } else { "failed" }.into(), same, error, ..Default::default() });
-                    me.poke();
-                }
-            }))
-            .await;
+                }))
+                .await;
+            }
         });
         Ok(())
+    }
+
+    /// Rolica itself, in the background. This server ends when the new version is there.
+    pub fn update_now(self: &Arc<Self>, again: bool) -> Result<()> {
+        {
+            let mut s = self.setups.lock().unwrap();
+            let busy = s.get("app").is_some_and(|s| matches!(s.stage.as_str(), "wait" | "check" | "download" | "install"));
+            ensure!(!busy, tr!("Rolica is being changed right now; please wait a moment"));
+            s.insert("app".into(), Progress { stage: "check".into(), ..Default::default() });
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            let e = me.clone();
+            let r = tokio::task::spawn_blocking(move || e.update_app(again)).await.unwrap_or_else(|e| Err(e.into()));
+            let same = matches!(r, Ok(false));
+            let error = r.err().map(|e| plain::error(&e)).unwrap_or_default();
+            me.progress("app", Progress { stage: if error.is_empty() { "done" } else { "failed" }.into(), same, error, ..Default::default() });
+        });
+        Ok(())
+    }
+    fn update_app(&self, again: bool) -> Result<bool> {
+        let last = std::sync::Mutex::new(None::<std::time::Instant>);
+        let show = |done: u64, total: u64| {
+            let mut l = last.lock().unwrap();
+            if l.is_none_or(|l| l.elapsed().as_millis() > 200) {
+                *l = Some(std::time::Instant::now());
+                self.progress("app", Progress { stage: "download".into(), done, total, ..Default::default() });
+            }
+        };
+        crate::update::from_server(self, again, &show, &|| self.progress("app", Progress { stage: "install".into(), ..Default::default() }))
     }
 
     /// Bring a tool that something in the store needs, and wait for it.
@@ -264,7 +334,7 @@ impl Engine {
         r.map(|_| ())
     }
 
-    fn progress(&self, name: &str, p: Progress) {
+    pub fn progress(&self, name: &str, p: Progress) {
         self.db.publish(json!({"type":"setup","name":name,"progress":p}));
         self.setups.lock().unwrap().insert(name.into(), p);
     }
@@ -285,7 +355,8 @@ impl Engine {
         std::fs::create_dir_all(&scratch)?;
         let installing = || self.progress(name, Progress { stage: "install".into(), ..Default::default() });
         let r = match name {
-            "app" => install_self(&self.paths).map(|_| true),
+            "app" if !os::program(&self.paths.home).exists() || !os::has_app(&self.paths.home) => install_self(&self.paths).map(|_| true),
+            "app" => crate::update::from_server(self, false, &show, &installing),
             // What the system brings along, the system keeps up to date as well.
             "git" | "node" | "uv" if self.is_the_systems(name) => Ok(false),
             "git" => self.install_git(&scratch, &show, &installing),
@@ -519,7 +590,7 @@ struct Tool {
 }
 
 /// Is version `a` before `b`? What stands behind the numbers only counts when these are the same.
-fn older(a: &str, b: &str) -> bool {
+pub fn older(a: &str, b: &str) -> bool {
     let parts = |v: &str| -> (Vec<u64>, String) {
         let v = v.trim().trim_start_matches('v');
         let v = v.split('+').next().unwrap_or(v);

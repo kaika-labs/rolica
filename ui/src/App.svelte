@@ -13,6 +13,8 @@
   import Setup from './Setup.svelte'
   import Talks from './Talks.svelte'
   import Team from './Team.svelte'
+  import Uninstall from './Uninstall.svelte'
+  import Update from './Update.svelte'
   import Work from './Work.svelte'
   import { lang, tr } from './lang.svelte.js'
   import { harness, left, windowName, keys as keyNames } from './lib.js'
@@ -89,6 +91,9 @@
 {#key lang.code}
 {#if store.denied}
   <div class="shut"><img src="/icon.svg" alt="" /><h1>{tr`Open Rolica from its icon`}</h1><p>{tr`This window is not allowed in yet. Close it, then press the Rolica icon in your list of apps, or type this in a terminal window:`} <code>rolica</code></p></div>
+{:else if ['keep', 'delete'].includes(store.leaving)}
+  <div class="shut"><img src="/icon.svg" alt="" /><h1>{tr`Rolica is off this computer`}</h1>
+    <p>{store.leaving === 'keep' ? tr`Your data is kept. Install Rolica again at any time and go on where you left off.` : tr`Its data is deleted as well. Your projects and files are where they were.`}</p><p>{tr`You can close this window.`}</p></div>
 {:else if store.ready && store.first}
   <Setup onlater={() => ((later = true), (store.first = false))} />
 {:else if store.ready}
@@ -105,6 +110,11 @@
       <button class="to" class:on={v.page === 'talks'} aria-current={v.page === 'talks' ? 'page' : undefined} onclick={() => store.search()} title={tr`All conversations`}><Icon name="chat" size={18} /><span class="cut">{tr`All conversations`}</span></button>
       <Rail onadd={() => (adding = true)} />
       <div class="pages">
+        {#if store.stale}
+          <button class="to news" onclick={() => store.reload()} title={tr`Rolica was updated. This window still shows the version from before; what is typed in open fields is lost when it loads anew.`}><Icon name="refresh" size={18} /><span class="cut">{tr`Show the new version`}</span></button>
+        {:else if store.update?.update}
+          <button class="to news" onclick={() => (store.asking = 'update')} title={tr`A new version of Rolica is there`}><Icon name="down" size={18} /><span class="cut">{tr`Update to ${store.update.newest}`}</span></button>
+        {/if}
         {#each PAGES as [k, name, icon]}
           <button class="to" class:on={v.page === k} aria-current={v.page === k ? 'page' : undefined} onclick={() => store.go(k)} title={name}><Icon name={icon} size={18} /><span class="cut">{name}</span></button>
         {/each}
@@ -135,11 +145,13 @@
   {#if v.review && store.mission[v.review]}<Result mission={store.mission[v.review]} onclose={() => (v.review = '')} />{/if}
   {#if adding}<Folder onclose={() => (adding = false)} />{/if}
   {#if finding}<Palette onclose={() => (finding = false)} onadd={() => (adding = true)} onkeys={() => (keysShown = true)} />{/if}
+  {#if store.asking === 'update'}<Update onclose={() => (store.asking = '')} />
+  {:else if store.asking === 'uninstall'}<Uninstall onclose={() => (store.asking = '')} />{/if}
   {#if keysShown}<Keys onclose={() => (keysShown = false)} />{/if}
 {/if}
 
-{#if !store.online && !store.denied}
-  <div class="lost" class:first={!store.ready} role="status">{store.ready ? tr`Lost the connection to Rolica, connecting again…` : tr`Connecting to Rolica…`}</div>
+{#if !store.online && !store.denied && !['keep', 'delete'].includes(store.leaving)}
+  <div class="lost" class:first={!store.ready || store.leaving} role="status">{store.leaving ? tr`Rolica is being updated and will be back in a moment…` : store.ready ? tr`Lost the connection to Rolica, connecting again…` : tr`Connecting to Rolica…`}</div>
 {/if}
 <div class="toasts" role="status">
   {#each store.toasts as t (t.id)}<button class:bad={t.bad} animate:flip={move} in:pop={{ y: 16 }} out:fold onclick={() => (store.toasts = store.toasts.filter((x) => x.id !== t.id))}><Icon name={t.bad ? 'warn' : 'check'} size={18} />{t.text}</button>{/each}
@@ -165,6 +177,8 @@
   .to:active :global(svg) { transform: scale(0.88); }
   .to.on { background: var(--lift); color: var(--text); font-weight: 600; }
   .start { color: var(--text); }
+  .news { color: var(--text); font-weight: 600; }
+  .news :global(svg) { background: var(--run); color: var(--panel); border-radius: 50%; padding: 0.12rem; }
   .start :global(svg) { background: var(--ink); color: var(--ink-text); border-radius: 50%; padding: 0.12rem; }
   .start:hover :global(svg) { transform: rotate(90deg); }
   kbd { font: 500 var(--tiny) var(--sans); color: var(--dim); opacity: 0; transition: opacity var(--fast); }

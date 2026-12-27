@@ -563,6 +563,7 @@ Mọi thứ làm được trên giao diện đều có lệnh: `rolica NHÓM VI�
 | `rolica cli` | CLI, hạn mức, model |
 | `rolica proposal`, `rules`, `settings`, `text` | Đề xuất, quy tắc, cài đặt, dịch |
 | `rolica backup now`, `rolica restore` | Sao lưu và lấy lại dữ liệu |
+| `rolica update`, `rolica uninstall` | Lên bản mới nhất; gỡ Rolica khỏi máy |
 | `rolica mcp` | Cầu nối cho Claude Code |
 | `rolica completions SHELL` | In phần gợi ý lệnh cho một shell |
 
@@ -674,15 +675,28 @@ Giao diện chỉ mở được trên máy này, bằng liên kết dùng một 
 
 **Sao lưu.** Rolica tự sao lưu dữ liệu mỗi giờ và mỗi lần tắt. `rolica backup now` sao lưu ngay. Nếu dữ liệu bị hỏng, gõ `rolica stop` rồi `rolica restore`; tệp hỏng vẫn được giữ lại.
 
-**Cập nhật.** Gõ `rolica stop` rồi chạy lại lệnh cài. Cài đặt và nhiệm vụ của bạn vẫn còn.
+Trước mỗi lần đổi phiên bản, Rolica còn giữ một bản sao của chương trình, dữ liệu và cài đặt; hai bản gần nhất được giữ lại. `rolica restore --list` liệt kê các bản đó, `rolica restore TÊN` đưa dữ liệu và cài đặt của một bản trở lại. Thêm `--program` để lấy lại cả chương trình của lúc đó. Các bản sao này không chứa đăng nhập; đăng nhập hiện tại được giữ nguyên.
 
-**Gỡ bỏ.** Gõ `rolica stop` rồi xoá chương trình:
+**Cập nhật.** Khi có bản mới, nút *Cập nhật lên …* hiện ở cuối thanh bên và trong *Cài đặt*. Bạn cũng có thể gõ `rolica update` hoặc chạy lại lệnh cài: cả ba cách làm cùng một việc.
 
-- Linux: `~/.local/bin/rolica`, `~/.local/share/applications/rolica.desktop`
-- macOS: `~/.local/bin/rolica`, `~/Applications/Rolica.app`
-- Windows: `%LOCALAPPDATA%\Programs\Rolica` và *Rolica* trong menu Start
+- Rolica tắt một lát rồi tự mở lại. Agent đang chạy tạm dừng rồi chạy tiếp; nút cập nhật nói trước có mấy việc. Cửa sổ tự tải bản mới, tin nhắn bạn đang viết vẫn còn.
+- Nếu tệp tải về bị hỏng, ổ đĩa đầy hoặc bản mới không khởi động được, bản cũ tự trở lại cùng dữ liệu và bạn được báo lý do. Mất điện giữa chừng thì lần mở sau tự làm nốt hoặc quay lại.
+- Đã là bản mới nhất thì không tải gì. `rolica update --again` cài lại bản đó. Bản cũ hơn không bao giờ thay bản mới hơn.
 
-Muốn xoá cả cài đặt, lịch sử và đăng nhập thì xoá thêm hai thư mục ở trên. Trước đó hãy nhận hoặc lưu lại các kết quả còn dở. Dự án của bạn không bị đụng tới. Mấy dòng Rolica thêm vào tệp khởi động của shell không gây hại, bạn có thể tự xoá.
+Cửa sổ đang mở từ bản 1.0.1 thì phải tự tải lại sau khi cập nhật.
+
+**Gỡ bỏ.** Bấm *Cài đặt › Gỡ…*, hoặc gõ `rolica uninstall`. Trên Windows, Rolica cũng có trong *Settings › Apps*. Trước tiên bạn thấy các kết quả chưa nhận và việc còn dở, rồi chọn:
+
+| | Giữ dữ liệu của tôi | Xoá hết |
+|---|---|---|
+| Chương trình, biểu tượng, các dòng trong tệp shell, gợi ý lệnh | gỡ | gỡ |
+| Cuộc trò chuyện, cài đặt, đăng nhập, lịch sử hoàn tác, các trợ lý Rolica đã tải | còn; cài lại Rolica là dùng tiếp | xoá, cùng mọi bản sao lưu |
+| Bản sao làm việc của Rolica trong dự án | còn | gỡ |
+| Dự án, thư mục `~/Rolica`, đăng nhập riêng của các trợ lý | không đụng tới | không đụng tới |
+
+Nhánh `rolica/…` có phần việc bạn chưa gộp thì vẫn ở lại trong dự án, và Rolica kể tên các nhánh đó.
+
+Trong tập lệnh: `rolica uninstall --yes --keep-data` hoặc `--delete-data`. `--dry-run` chỉ cho xem những gì sẽ bị gỡ.
 
 ## Khi có trục trặc
 

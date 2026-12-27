@@ -59,6 +59,8 @@ Cũng có thể tự tải tệp cho hệ của bạn từ [trang phát hành](h
 
 Giải nén rồi chạy `./rolica install` (trên Windows là `.\rolica.exe install`). Chương trình chưa có chữ ký của Apple hay Microsoft, nên bản tải bằng trình duyệt có thể bị hệ điều hành cảnh báo.
 
+Muốn cập nhật thì bấm *Cập nhật lên …* trong cửa sổ, gõ `rolica update`, hoặc chạy lại lệnh cài. Nếu bản mới không khởi động được, bản cũ tự trở lại cùng dữ liệu. Muốn gỡ thì bấm *Cài đặt › Gỡ…* hoặc gõ `rolica uninstall`; bạn chọn giữ hay xoá dữ liệu. Xem thêm trong [hướng dẫn](docs/guide.vi.md#tệp-sao-lưu-cập-nhật-gỡ-bỏ).
+
 Muốn tự build thì cần Git, Rust 1.90 trở lên và Node 22 trở lên:
 
 ```bash
