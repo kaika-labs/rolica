@@ -94,6 +94,8 @@ More in [Safety](docs/guide.md#safety).
 
 Changes are tested on Linux, macOS and Windows machines and in containers of 17 Linux distributions, from Ubuntu 20.04 to Arch and Alpine. On all three systems Rolica fetches Claude Code, Codex, OpenCode and GitHub Copilot from their makers and has them finish a whole mission with a simulated model.
 
+Installing, updating while Rolica runs, uninstalling and installing again are tested on all three systems. Going back by itself after a failed update is tested on Linux only.
+
 With real accounts, only Linux has been tried: Claude Code, Codex, GitHub Copilot and Antigravity. Signing in with a real account on Windows and macOS has not been tried yet. The Windows tests run on Windows Server 2025, not on Windows 10 or 11.
 
 ## Development

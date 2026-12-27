@@ -90,6 +90,8 @@ Xem thêm ở mục [An toàn](docs/guide.vi.md#an-toàn).
 
 Các thay đổi được thử trên máy Linux, macOS, Windows và trong container của 17 bản Linux, từ Ubuntu 20.04 tới Arch và Alpine. Ở cả ba hệ, Rolica tự tải Claude Code, Codex, OpenCode và GitHub Copilot từ hãng rồi cho chúng làm trọn một nhiệm vụ với một model giả lập.
 
+Việc cài, cập nhật khi Rolica đang chạy, gỡ và cài lại được thử trên cả ba hệ. Việc tự quay về bản cũ khi cập nhật hỏng mới được thử trên Linux.
+
 Bằng tài khoản thật thì mới thử trên Linux: Claude Code, Codex, GitHub Copilot và Antigravity. Việc đăng nhập bằng tài khoản thật trên Windows và macOS chưa được thử. Bộ thử cho Windows chạy trên Windows Server 2025, không phải Windows 10 hay 11.
 
 ## Phát triển
