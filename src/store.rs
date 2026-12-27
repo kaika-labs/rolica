@@ -5,7 +5,9 @@
 //! fetched is ever executed by either step.
 use crate::{
     config::Paths,
-    fetch, lang,
+    fetch,
+    install::{Guide, Recipe},
+    lang,
     model::{Time, now},
     os, plain,
     roles::valid_name,
@@ -132,10 +134,16 @@ pub struct Offer {
     pub runs: Vec<String>,
     pub needs: Vec<Need>,
     pub holds: Vec<String>,
+    /// What the user should know before agreeing.
+    pub warns: Vec<String>,
+    /// Out of the ordinary, so that somebody should read its instructions first.
+    pub odd: bool,
+    /// How it was installed the last time, if that went well.
+    pub known: Option<Recipe>,
     #[serde(skip)]
-    path: PathBuf,
+    pub path: PathBuf,
     #[serde(skip)]
-    def: Option<McpDef>,
+    pub def: Option<McpDef>,
     #[serde(skip)]
     secrets: BTreeMap<String, String>,
 }
@@ -191,6 +199,17 @@ pub struct Item {
     pub only: String,
     pub tools: Vec<String>,
     pub path: PathBuf,
+    /// The MCP servers it brings, as the gate calls them.
+    pub servers: Vec<Door>,
+}
+
+/// One MCP server of something in the store.
+#[derive(Clone, Debug, Serialize)]
+pub struct Door {
+    pub name: String,
+    pub runs: String,
+    /// On the web, so that somebody may have to sign in.
+    pub web: bool,
 }
 
 /// An offer as it waits to be taken.
@@ -200,6 +219,12 @@ pub type Values = BTreeMap<String, String>;
 
 /// The item in the vault with what the user gave for servers and plugins.
 const VALUES: &str = "values";
+
+/// Held by whoever reads one of the store's files to write it again.
+pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Clone)]
 pub struct Store {
@@ -265,13 +290,13 @@ fn word(v: &Value) -> String {
     v.as_str().unwrap_or("").trim().to_string()
 }
 
-fn is_secret(name: &str) -> bool {
+pub fn is_secret(name: &str) -> bool {
     let n = name.to_uppercase();
     ["KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL"].iter().any(|w| n.contains(w))
 }
 
 /// Variables that a definition mentions: `${NAME}` and `${NAME:-default}`.
-fn mentioned(texts: &[&str]) -> Vec<(String, String)> {
+pub fn mentioned(texts: &[&str]) -> Vec<(String, String)> {
     let re = regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)(?::-([^}]*))?\}").expect("valid");
     let mut out: Vec<(String, String)> = vec![];
     for c in texts.iter().flat_map(|t| re.captures_iter(t)) {
@@ -302,6 +327,11 @@ fn server(v: &Value) -> Result<McpDef> {
         let mut w = d.command.split_whitespace().map(String::from).collect::<Vec<_>>();
         d.command = w.remove(0);
         d.args = w;
+    }
+    // Written for Windows, where some programs only start through its command line. Rolica knows that by itself.
+    if d.command.eq_ignore_ascii_case("cmd") && d.args.len() > 1 && d.args[0].eq_ignore_ascii_case("/c") {
+        d.command = d.args.remove(1);
+        d.args.remove(0);
     }
     let map = |v: &Value| -> BTreeMap<String, String> {
         v.as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect()
@@ -337,6 +367,44 @@ fn hide_keys(d: &mut McpDef) -> Values {
         hide(k, v);
     }
     out
+}
+
+/// A pasted configuration as a document.
+fn pasted(t: &str) -> Result<Value> {
+    if t.starts_with('{') {
+        serde_json::from_str(t).context(tr!("the configuration is not valid JSON"))
+    } else {
+        Ok(serde_json::to_value(toml::from_str::<toml::Table>(t)?)?)
+    }
+}
+
+/// A pasted configuration with the names of its keys in the place of the keys.
+fn without_keys(source: &str) -> String {
+    let mut out = source.trim().to_string();
+    if !out.starts_with('{') && !out.contains("[mcp_servers") {
+        return out;
+    }
+    let all = pasted(&out).and_then(|v| servers(&v)).unwrap_or_default();
+    let mut keys: Vec<(String, String)> = all.into_values().flat_map(|mut d| hide_keys(&mut d)).collect();
+    // One key may be the beginning of another.
+    keys.sort_by_key(|(_, k)| std::cmp::Reverse(k.len()));
+    for (name, key) in keys {
+        let quoted = json!(key).to_string();
+        for k in [key.as_str(), &quoted[1..quoted.len() - 1]] {
+            out = out.replace(k, &format!("${{{name}}}"));
+        }
+    }
+    out
+}
+
+/// One name for a place, however it is written, and whatever version is asked for.
+pub fn place(source: &str, home: &Path) -> String {
+    match parse(source, home) {
+        Ok(Source::Git { url, sub, .. }) => format!("{}#{sub}", url.trim_end_matches(".git").to_lowercase()),
+        Ok(Source::Npm(p, _)) => format!("npm:{}", crate::install::package(&p)),
+        Ok(Source::Pypi(p, _)) => format!("pypi:{}", crate::install::package(&p)),
+        _ => source.trim().into(),
+    }
 }
 
 /// All servers in a settings file of any CLI.
@@ -802,6 +870,13 @@ impl Store {
     pub fn new(paths: &Paths, vault: Arc<Vault>) -> Self {
         Store { paths: paths.clone(), vault }
     }
+    /// Where everything of the store lies.
+    pub fn config(&self) -> &Path {
+        &self.paths.config
+    }
+    pub fn user_home(&self) -> &Path {
+        &self.paths.home
+    }
     fn plugins(&self) -> PathBuf {
         self.paths.config.join("plugins")
     }
@@ -835,6 +910,17 @@ impl Store {
     }
     /// Earlier versions kept these in a file as they were.
     pub fn adopt_old_values(&self) -> Result<()> {
+        // And they noted a pasted configuration together with the keys in it.
+        let mut known = self.records();
+        let mut changed = false;
+        for o in known.values_mut().flat_map(|m| m.values_mut()) {
+            let clean = without_keys(&o.source);
+            changed |= clean != o.source;
+            o.source = clean;
+        }
+        if changed {
+            std::fs::write(self.records_file(), toml::to_string_pretty(&known)?)?;
+        }
         let old = self.paths.data.join("secrets.toml");
         let Ok(text) = std::fs::read_to_string(&old) else { return Ok(()) };
         let mut all: BTreeMap<String, Values> = toml::from_str(&text)?;
@@ -854,6 +940,10 @@ impl Store {
     }
     /// An empty value takes a setting back.
     pub fn set_values(&self, name: &str, values: &Values) -> Result<()> {
+        let _one = one_at_a_time();
+        self.put_values(name, values)
+    }
+    fn put_values(&self, name: &str, values: &Values) -> Result<()> {
         let mut all = self.all_values()?;
         let m = all.entry(name.into()).or_default();
         for (k, v) in values {
@@ -867,6 +957,12 @@ impl Store {
             all.remove(name);
         }
         self.save_values(&all)
+    }
+
+    /// What the user set for a plugin, as Claude Code hands it on.
+    pub fn plugin_options(&self, plugin: &str) -> Vec<(String, String)> {
+        let name = |k: &str| Some(format!("CLAUDE_PLUGIN_OPTION_{}", k.strip_prefix("user_config.")?.to_uppercase()));
+        self.values(plugin).into_iter().filter_map(|(k, v)| Some((name(&k)?, v))).collect()
     }
 
     // ---- what is there
@@ -901,7 +997,46 @@ impl Store {
     }
 
     pub fn plugin(&self, name: &str) -> Result<Parts> {
-        read_plugin(&self.plugin_dir(name).with_context(|| tr!("there is no plugin {0}", name))?)
+        self.parts(&self.plugin_dir(name).with_context(|| tr!("there is no plugin {0}", name))?)
+    }
+
+    /// A plugin as it is used here: with what had to be changed so that its servers start.
+    fn parts(&self, dir: &Path) -> Result<Parts> {
+        let mut p = read_plugin(dir)?;
+        let fixes = self.fixes();
+        for (n, d) in &mut p.mcps {
+            if let Some(now) = fixes.get(&format!("{}-{n}", p.name)).and_then(|f| f.on(d)) {
+                p.needs.extend(now.needs.iter().filter(|n| !d.needs.contains(n)).cloned());
+                *d = now;
+            }
+        }
+        let mut seen = BTreeSet::new();
+        p.needs.retain(|n| seen.insert(n.name.clone()));
+        Ok(p)
+    }
+
+    /// The server that the gate calls by this name: one of its own, or PLUGIN-SERVER with the plugin it belongs to.
+    pub fn server(&self, name: &str) -> Result<(McpDef, Option<(PathBuf, Parts)>)> {
+        if let Some(d) = self.mcps()?.remove(name) {
+            return Ok((d, None));
+        }
+        let mut plugins: Vec<_> = std::fs::read_dir(self.plugins()).into_iter().flatten().flatten().collect();
+        plugins.sort_by_key(|e| e.file_name());
+        for e in plugins {
+            let plugin = e.file_name().to_string_lossy().into_owned();
+            let Some(inner) = name.strip_prefix(&format!("{plugin}-")).filter(|_| valid_name(&plugin)) else { continue };
+            if let Ok(p) = self.parts(&e.path())
+                && let Some(d) = p.mcps.get(inner).cloned()
+            {
+                return Ok((d, Some((e.path(), p))));
+            }
+        }
+        bail!(tr!("there is no MCP server {0}", name))
+    }
+
+    /// Whose values a server uses: its own, or those of its plugin.
+    pub fn owner(&self, name: &str) -> String {
+        self.server(name).ok().and_then(|s| s.1).map_or_else(|| name.to_string(), |(_, p)| p.name)
     }
 
     pub fn has(&self, what: What, name: &str) -> bool {
@@ -964,12 +1099,14 @@ impl Store {
                     only: String::new(),
                     tools: vec![],
                     path: d.path.parent().unwrap_or(&dir).into(),
+                    servers: vec![],
                 });
             }
         }
         match self.mcps() {
             Ok(m) => {
                 for (name, d) in m {
+                    let door = Door { name: name.clone(), runs: d.runs(), web: !d.url.is_empty() };
                     out.push(Item {
                         what: What::Mcp,
                         title: if d.title.is_empty() { name.clone() } else { d.title.clone() },
@@ -982,6 +1119,7 @@ impl Store {
                         only: String::new(),
                         tools: d.tools,
                         path: PathBuf::new(),
+                        servers: vec![door],
                         name,
                     });
                 }
@@ -993,8 +1131,9 @@ impl Store {
             if !valid_name(&name) {
                 continue;
             }
-            match read_plugin(&e.path()) {
+            match self.parts(&e.path()) {
                 Ok(p) => out.push(Item {
+                    servers: p.mcps.iter().map(|(n, d)| Door { name: format!("{name}-{n}"), runs: d.runs(), web: !d.url.is_empty() }).collect(),
                     what: What::Plugin,
                     title: name.clone(),
                     about: p.about.clone(),
@@ -1034,14 +1173,18 @@ impl Store {
         std::fs::create_dir_all(&dir)?;
         let r = self.look_into(source, &dir);
         match r {
-            Ok((version, offers, list)) => {
+            Ok((version, mut offers, list)) => {
                 ensure!(!offers.is_empty() || !list.is_empty(), tr!("no skill, MCP server or plugin was found there"));
-                std::fs::write(dir.join("source"), source.trim())?;
+                // Told apart by what it is and not by what was learned about it, or an update would find news where there is none.
+                let mark = if version.is_empty() { mark(&dir.join("files"), &offers)? } else { version.clone() };
+                // Keys that somebody pasted are kept with the values, encrypted, and nowhere else.
+                let source = without_keys(source);
+                self.recall(&source, &mut offers);
+                std::fs::write(dir.join("source"), &source)?;
                 let keep: Vec<Kept> =
                     offers.iter().map(|o| (o.what, o.name.clone(), o.needs.clone(), o.path.clone(), o.def.clone(), o.secrets.clone())).collect();
-                let mark = if version.is_empty() { mark(&dir.join("files"), &offers)? } else { version.clone() };
                 os::write_private(&dir.join("offers.json"), &serde_json::to_vec(&(&mark, keep))?)?;
-                Ok(Found { id, source: source.trim().into(), version, offers, list, mark })
+                Ok(Found { id, source, version, offers, list, mark })
             }
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -1061,12 +1204,7 @@ impl Store {
                 Ok((String::new(), discover(&tree)?, vec![]))
             }
             Source::Text(t) => {
-                let v: Value = if t.starts_with('{') {
-                    serde_json::from_str(&t).context(tr!("the configuration is not valid JSON"))?
-                } else {
-                    serde_json::to_value(toml::from_str::<toml::Table>(&t)?)?
-                };
-                let offers = servers(&v)?
+                let offers = servers(&pasted(&t)?)?
                     .into_iter()
                     .map(|(n, mut d)| {
                         let s = hide_keys(&mut d);
@@ -1180,8 +1318,42 @@ impl Store {
         discover(tree)
     }
 
+    /// What waits under this id, to be read and not to be taken. Values stay where they are.
+    pub fn waiting(&self, id: &str) -> Result<Vec<Offer>> {
+        ensure!(self.waits(id), tr!("this preview has expired, please look at the source again"));
+        let (_, kept): (String, Vec<Kept>) = serde_json::from_slice(&std::fs::read(self.stage().join(id).join("offers.json"))?)?;
+        Ok(kept
+            .into_iter()
+            .map(|(what, name, needs, path, def, _)| Offer {
+                what,
+                name,
+                about: String::new(),
+                runs: vec![],
+                needs,
+                holds: vec![],
+                warns: vec![],
+                odd: false,
+                known: None,
+                path,
+                def,
+                secrets: Values::new(),
+            })
+            .collect())
+    }
+    /// What an AI read about the things that wait there, by KIND:NAME.
+    pub fn guides(&self, id: &str) -> BTreeMap<String, Guide> {
+        if !self.waits(id) {
+            return BTreeMap::new();
+        }
+        std::fs::read(self.stage().join(id).join("guides.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    pub fn keep_guides(&self, id: &str, g: &BTreeMap<String, Guide>) -> Result<()> {
+        ensure!(self.waits(id), tr!("this preview has expired, please look at the source again"));
+        Ok(std::fs::write(self.stage().join(id).join("guides.json"), serde_json::to_vec(g)?)?)
+    }
+
     pub fn waits(&self, id: &str) -> bool {
-        !id.is_empty() && self.stage().join(id).join("offers.json").is_file()
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && self.stage().join(id).join("offers.json").is_file()
     }
 
     /// Put things from the waiting area into the store. `names` empty means all of them.
@@ -1190,6 +1362,7 @@ impl Store {
         let dir = self.stage().join(id);
         let source = std::fs::read_to_string(dir.join("source")).context(tr!("this preview has expired, please look at the source again"))?;
         let (version, kept): (String, Vec<Kept>) = serde_json::from_slice(&std::fs::read(dir.join("offers.json"))?)?;
+        let guides = self.guides(id);
         let offers = kept.into_iter().map(|k| Offer {
             what: k.0,
             name: k.1,
@@ -1197,11 +1370,14 @@ impl Store {
             runs: vec![],
             needs: k.2,
             holds: vec![],
+            warns: vec![],
+            odd: false,
+            known: None,
             path: k.3,
             def: k.4,
             secrets: k.5,
         });
-        let chosen: Vec<Offer> =
+        let mut chosen: Vec<Offer> =
             offers.filter(|o| names.is_empty() || names.contains(&o.name) || names.contains(&format!("{}:{}", o.what, o.name))).collect();
         ensure!(!chosen.is_empty(), tr!("nothing was chosen"));
         for o in &chosen {
@@ -1214,6 +1390,20 @@ impl Store {
                 replace || same || !there,
                 tr!("the store already has the {0} {1} from another source; choose to replace it if you want", o.what, o.name)
             );
+        }
+        // Several things may be installed at once, and all of them are noted in the same files.
+        let _one = one_at_a_time();
+        for o in &mut chosen {
+            // Keys that its instructions speak of and its definition does not.
+            if let (Some(d), Some(g)) = (&o.def, guides.get(&format!("{}:{}", o.what, o.name)))
+                && let Some(now) = g.asks_for(d)
+            {
+                let more: Vec<Need> = now.needs.iter().filter(|n| !d.needs.contains(n)).cloned().collect();
+                let names = more.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ");
+                self.note_fix(&o.name, d, &now, &tr!("its instructions also ask for {0}", names))?;
+                o.needs.extend(more);
+                o.def = Some(now);
+            }
         }
         for o in &chosen {
             let target = match o.what {
@@ -1243,7 +1433,7 @@ impl Store {
             let mut mine: Values = o.secrets.clone();
             mine.extend(values.iter().filter(|(k, _)| o.needs.iter().any(|n| n.name == **k)).map(|(k, v)| (k.clone(), v.clone())));
             if !mine.is_empty() {
-                self.set_values(&o.name, &mine)?;
+                self.put_values(&o.name, &mine)?;
             }
             self.record(o.what, &o.name, Some(Origin { source: source.clone(), version: version.clone(), at: Some(now()), by: by.into() }))?;
         }
@@ -1253,13 +1443,21 @@ impl Store {
 
     pub fn remove(&self, what: What, name: &str) -> Result<()> {
         ensure!(valid_name(name), tr!("not a valid name"));
+        let _one = one_at_a_time();
+        let mut gone = vec![name.to_string()];
         match what {
             What::Skill => {
                 let d = self.paths.skills().join(name);
                 ensure!(d.is_dir(), tr!("Rolica's store has no skill {0}", name));
                 std::fs::remove_dir_all(d)?;
             }
-            What::Plugin => std::fs::remove_dir_all(self.plugin_dir(name).with_context(|| tr!("there is no plugin {0}", name))?)?,
+            What::Plugin => {
+                let d = self.plugin_dir(name).with_context(|| tr!("there is no plugin {0}", name))?;
+                // Its servers may have sign-ins of their own.
+                let own = |n: &String| self.has(What::Mcp, n) || self.has(What::Plugin, n);
+                gone.extend(self.parts(&d).into_iter().flat_map(|p| p.mcps.into_keys()).map(|n| format!("{name}-{n}")).filter(|n| !own(n)));
+                std::fs::remove_dir_all(d)?
+            }
             What::Mcp => {
                 let mut m = self.mcps()?;
                 ensure!(m.remove(name).is_some(), tr!("there is no MCP server {0}", name));
@@ -1269,15 +1467,32 @@ impl Store {
         }
         if what != What::Skill {
             let mut all = self.all_values()?;
-            if all.remove(name).is_some() {
+            let had = all.len();
+            all.retain(|n, _| !gone.contains(n));
+            if all.len() < had {
                 self.save_values(&all)?;
             }
         }
         self.record(what, name, None)
     }
 
+    /// Start a server in another way from now on.
+    pub fn redefine(&self, name: &str, was: &McpDef, now: &McpDef, why: &str) -> Result<()> {
+        let _one = one_at_a_time();
+        let (d, plugin) = self.server(name)?;
+        ensure!(d == *was, tr!("{0} was changed meanwhile, please check it again", name));
+        self.note_fix(name, was, now, why)?;
+        if plugin.is_none() {
+            let mut m = self.mcps()?;
+            m.insert(name.into(), now.clone());
+            self.save_mcps(&m)?;
+        }
+        Ok(())
+    }
+
     /// Limit a server to some of its tools, or let it change more folders.
     pub fn tune(&self, name: &str, tools: Option<Vec<String>>, write: Option<Vec<String>>) -> Result<()> {
+        let _one = one_at_a_time();
         let mut m = self.mcps()?;
         let d = m.get_mut(name).with_context(|| tr!("there is no MCP server {0}", name))?;
         if let Some(t) = tools {
@@ -1294,6 +1509,7 @@ impl Store {
         ensure!(valid_name(name), tr!("the name of a skill may only have a-z, 0-9 and dashes"));
         ensure!(about.trim().len() >= 20, tr!("please say when to use this skill"));
         ensure!((50..60_000).contains(&body.trim().len()), tr!("the text of the skill is too short or too long"));
+        let _one = one_at_a_time();
         let d = self.paths.skills().join(name);
         let f = d.join("SKILL.md");
         let text = format!("---\nname: {name}\ndescription: {}\n---\n\n{}\n", about.trim().replace(['\n', '\r'], " "), body.trim());
@@ -1521,6 +1737,9 @@ fn offer_mcp(name: String, d: McpDef, secrets: Values) -> Offer {
         runs: vec![d.runs()],
         needs: d.needs.iter().filter(|n| !secrets.contains_key(&n.name)).cloned().collect(),
         holds: vec![],
+        warns: vec![],
+        odd: false,
+        known: None,
         path: PathBuf::new(),
         def: Some(d),
         secrets,
@@ -1576,6 +1795,9 @@ fn discover(root: &Path) -> Result<Vec<Offer>> {
                 runs: runs(&p),
                 needs: p.needs.clone(),
                 holds: holds(&p),
+                warns: vec![],
+                odd: false,
+                known: None,
                 path: d,
                 def: None,
                 secrets: Values::new(),
@@ -1595,6 +1817,9 @@ fn discover(root: &Path) -> Result<Vec<Offer>> {
                 runs: vec![],
                 needs: vec![],
                 holds: vec![],
+                warns: vec![],
+                odd: false,
+                known: None,
                 path: d,
                 def: None,
                 secrets: Values::new(),

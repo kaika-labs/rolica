@@ -387,11 +387,32 @@ Cài một lần, CLI nào cũng dùng được. Ở trang **Kho công cụ**, b
 
 Trước khi cài, bạn được xem trong đó có gì và nó sẽ chạy gì. Chỉ cài những gì đến từ nơi bạn tin.
 
+**Cài xong là thử ngay.** Rolica tải chương trình còn thiếu (Node.js, uv), tải thư viện mà plugin liệt kê, rồi chạy thử một lần trong giới hạn an toàn. Trên thẻ của món đó hiện một trong các kết quả:
+
+| Kết quả | Bạn làm gì |
+|---|---|
+| Đã chạy được | Trao cho vai trò cần dùng |
+| Còn một bước cho bạn | Nhập khoá |
+| Cần bạn đăng nhập | Bấm đăng nhập; trang của dịch vụ sẽ mở ra. Server nằm trong plugin cũng vậy |
+| Có cách sửa đang chờ bạn đồng ý | Xem lệnh trước và sau khi sửa, rồi chọn *Sửa và thử lại* hoặc *Không* |
+| Chưa dùng được | Đọc lý do. Trưởng nhóm không trao món này cho ai |
+
+"Chạy được" không có nghĩa là "an toàn".
+
+**AI đọc hướng dẫn.** Trước khi cài, bấm *Cho AI đọc hướng dẫn* để biết món đó làm gì, cần khoá nào, lấy ở đâu và có gì phải cẩn thận. Khi một server không khởi động được, AI đọc lỗi và gợi ý cách sửa, nhiều nhất hai lần. AI chỉ đọc: nó không chạy gì, không thấy khoá của bạn, và không đổi được sang chương trình hay gói khác. Việc này dùng một ít lượt của tài khoản AI. Tắt bằng `rolica settings set read_guides false`.
+
+**Cách đã cài.** Món nào cài xong và chạy được thì Rolica ghi lại các bước: phiên bản, chương trình cần có, tên các khoá, chỗ đã sửa và lỗi đã gặp. Lần sau cài lại, Rolica làm theo đúng cách đó. Xem ở nút *Cách đã cài*. Khoá không được ghi, chỉ ghi tên của khoá.
+
 ```bash
 rolica store search notion
 rolica store look anthropics/skills                     # chỉ xem, chưa cài
 rolica store add anthropics/skills --names pdf xlsx     # chỉ lấy những mục này
 rolica store add npm:@playwright/mcp
+rolica store read npm:@playwright/mcp                   # cho AI đọc hướng dẫn, chưa cài
+rolica store check playwright-mcp                       # kiểm tra lại xem có chạy được không
+rolica store fix playwright-mcp                         # đồng ý với cách sửa; thêm --no để từ chối
+rolica store recipes                                    # cách đã cài từng món
+rolica store forget playwright-mcp                      # quên cách đó
 rolica store try playwright-mcp                         # chạy thử và liệt kê công cụ
 rolica store tune playwright-mcp --tools browser_navigate browser_click
 rolica store set github GITHUB_TOKEN=…                  # khoá nó cần
@@ -592,6 +613,7 @@ rolica settings set marketplaces '["anthropics/skills","nhom-toi/skills"]'
 | `min_free_mb` | `500` | Đĩa còn ít hơn mức này thì không giao việc |
 | `home_folder` | `Rolica` | Nơi đặt dự án mới và việc chung |
 | `marketplaces` | hai danh sách của Anthropic | Các danh sách kho công cụ tìm trong đó |
+| `read_guides` | `true` | Cho AI đọc hướng dẫn trong kho công cụ và gợi ý cách sửa món chưa chạy được |
 | `official_only` | `true` | Chỉ chạy CLI chưa bị sửa |
 | `hidden_paths` | khoá, trình duyệt, kho mật khẩu… | Nơi agent không bao giờ được đọc. Đặt giá trị mới là thay cả danh sách |
 | `cache_dirs` | cache của các trình quản lý gói | Thư mục khác mà agent được ghi |

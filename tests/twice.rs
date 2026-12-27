@@ -120,13 +120,27 @@ fn everything_can_be_pressed_twice() {
     b.unwrap();
     let (_, b) = two("store.add", json!({"source":source}));
     assert_eq!(b.unwrap().as_array().unwrap().len(), 1);
+    // What was installed or changed is tried in the background.
+    let quiet = || {
+        for _ in 0..600 {
+            let l = w.act("store.list", json!({})).unwrap();
+            if l["items"].as_array().unwrap().iter().all(|i| i["proof"]["stage"] != "checking") {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the check does not end");
+    };
     same("store.set", json!({"name":"x","values":{"K":"1"}}));
     same("store.tune", json!({"name":"x","tools":["a"]}));
     for args in [json!({}), json!({"name":"x"})] {
         assert_eq!(same("store.update", args), json!([{"what":"mcp","name":"x","updated":false}]));
     }
     same("store.logout", json!({"name":"x"}));
+    same("store.check", json!({"name":"x"}));
+    quiet();
     same("store.list", json!({}));
+    same("store.recipes", json!({}));
     once("store.remove", json!({"name":"x"}));
 
     same("hook.save", json!({"on":"mission.approved","name":"h","run":"true"}));
@@ -184,7 +198,10 @@ fn everything_can_be_pressed_twice() {
         "question.answer",
         "run.stop",
         "setup.login",
+        "store.fix",
+        "store.forget",
         "store.login",
+        "store.read",
         "store.search",
         "store.try",
         "text.translate",

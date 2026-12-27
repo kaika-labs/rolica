@@ -83,8 +83,9 @@ pub fn forget(store: &Store, name: &str) -> Result<()> {
 
 /// Start a sign-in. Returns the page the user has to open.
 pub fn begin(store: &Store, name: &str, base: &str) -> Result<String> {
-    let def = store.mcps()?.remove(name).with_context(|| tr!("there is no MCP server {0}", name))?;
+    let mut def = store.server(name)?.0;
     ensure!(!def.url.is_empty(), tr!("{0} runs on this computer, so it needs no sign-in", name));
+    def.url = crate::gate::fill(&def.url, &store.values(&store.owner(name)), &[])?;
     let (origin, path) = split(safe(&def.url)?);
     let r = agent()
         .post(&def.url)

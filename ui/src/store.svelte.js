@@ -35,6 +35,8 @@ class Store {
   /** Whether the setup fills the window. */
   first = $state(false)
   settings = $state.raw([])
+  /** Counts how often something in the toolbox was checked or changed. */
+  kit = $state(0)
 
   /** Who would work on each task and with which model, as things stand; see `askWho`. */
   who = $state.raw({})
@@ -207,6 +209,7 @@ class Store {
     const edit = (k) => (changed[k] ??= { ...this[k] })
     let entries
     for (const m of q) {
+      if (m.kind === 'proof') this.kit++
       if (m.type === 'entity') {
         if (!KINDS.includes(m.kind)) continue
         const old = this[m.kind][m.data.id ?? m.data.name]

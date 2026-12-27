@@ -7,6 +7,7 @@
   import Tool from './Tool.svelte'
   import { tr } from './lang.svelte.js'
   import { KIND } from './lib.js'
+  import Recipe from './Recipe.svelte'
   import { act, get, store } from './store.svelte.js'
 
   let kit = $state.raw({ items: [], errors: [], signed_in: [], used_by: {} })
@@ -20,11 +21,15 @@
   let picked = $state('')
   let writing = $state(false)
   let skill = $state({ name: '', about: '', body: '' })
+  let read = $state.raw({})
+  let reading = $state(false)
+  let recipes = $state.raw(null)
   let item = $derived(kit.items.find((i) => `${i.what}:${i.name}` === picked))
 
   const load = () => get('store.list').then((r) => (kit = r), (e) => store.toast(e.message))
   $effect(() => {
     store.roles
+    store.kit
     load()
   })
   let turn = 0
@@ -56,8 +61,21 @@
     }
     found = f
     values = {}
+    read = {}
+    reading = false
     taking = f.offers.length > 12 ? [] : f.offers.map((o) => `${o.what}:${o.name}`)
+    // What is out of the ordinary is worth a look before anybody agrees; what worked before is not.
+    if (store.setting('read_guides') !== false && f.offers.length <= 3 && f.offers.some((o) => o.odd && !o.known)) study(true)
   }
+  async function study(quiet) {
+    const id = found.id
+    reading = true
+    const r = await (quiet ? get('store.read', { source: id }).catch(() => null) : act('store.read', { source: id }))
+    if (found?.id !== id) return
+    reading = false
+    if (r) read = r.guides
+  }
+  const asked = (o) => [...o.needs, ...(o.what === 'mcp' && o.runs.every((r) => !/^https?:/.test(r)) ? (read[`${o.what}:${o.name}`]?.keys ?? []).filter((k) => k.new) : [])]
   function go(e) {
     e.preventDefault()
     const w = words.trim()
@@ -73,7 +91,7 @@
     if (!r) return
     found = null
     await load()
-    store.toast(tr`Installed. You or the leader can give it to roles.`, false)
+    store.toast(tr`Installed. Rolica now tries whether it works.`, false)
   }
   async function update() {
     busy = 'update'
@@ -85,6 +103,10 @@
     else store.toast(r.some((x) => x.updated) ? tr`${r.filter((x) => x.updated).map((x) => x.name).join(', ')} was updated.` : tr`Everything is up to date.`, false)
     load()
   }
+  async function remember() {
+    recipes = await act('store.recipes', {})
+  }
+  const STAGE = { checking: tr`Being checked…`, key: tr`Needs a key before it can be used`, login: tr`Needs you to sign in`, fix: tr`Does not start yet. A repair waits for your yes`, failed: tr`Does not work` }
   async function write(e) {
     e.preventDefault()
     if (kit.items.some((i) => i.what === 'skill' && i.name === skill.name)) return store.toast(tr`There is already one called “${skill.name}”. Please choose another name.`)
@@ -109,14 +131,14 @@
   <p class="hint">{tr`You can also paste a GitHub address, a web page, a folder on this computer, npm:package, pypi:package or an MCP configuration.`}</p>
 
   {#if kit.items.length || kit.errors.length}
-    <div class="row h"><h2 class="grow">{tr`In the toolbox`}</h2><button class="btn small quiet" onclick={() => (writing = true)}><Icon name="plus" size={16} />{tr`Write a skill`}</button><button class="btn small quiet" disabled={busy === 'update'} onclick={update}><Icon name="refresh" size={16} />{busy === 'update' ? tr`Updating…` : tr`Update all`}</button></div>
+    <div class="row h"><h2 class="grow">{tr`In the toolbox`}</h2>{#if kit.recipes}<button class="btn small quiet" onclick={remember}><Icon name="list" size={16} />{tr`How it was installed`}</button>{/if}<button class="btn small quiet" onclick={() => (writing = true)}><Icon name="plus" size={16} />{tr`Write a skill`}</button><button class="btn small quiet" disabled={busy === 'update'} onclick={update}><Icon name="refresh" size={16} />{busy === 'update' ? tr`Updating…` : tr`Update all`}</button></div>
     {#each kit.errors as e}<p class="bad"><Icon name="warn" size={18} />{e}</p>{/each}
     <div class="grid">
       {#each kit.items as i (`${i.what}:${i.name}`)}
         <button class="card it" onclick={() => (picked = `${i.what}:${i.name}`)}>
           <span class="ic"><Icon name={KIND[i.what][2]} size={22} /></span>
           <span class="grow"><b class="cut">{i.title || i.name}</b><small class="two">{i.about || KIND[i.what][0]}</small>
-            {#if i.missing.length}<small class="you">{tr`Needs a key before it can be used`}</small>{:else}<small>{KIND[i.what][0]}{kit.used_by[`${i.what}:${i.name}`] ? tr`, used by ${kit.used_by[`${i.what}:${i.name}`].length} {0:person|people}` : ''}</small>{/if}</span>
+            {#if i.proof && STAGE[i.proof.stage]}<small class={i.proof.stage === 'checking' ? 'wait' : i.proof.stage === 'failed' ? 'no' : 'you'}>{STAGE[i.proof.stage]}</small>{:else if i.missing.length}<small class="you">{tr`Needs a key before it can be used`}</small>{:else}<small>{KIND[i.what][0]}{kit.used_by[`${i.what}:${i.name}`] ? tr`, used by ${kit.used_by[`${i.what}:${i.name}`].length} {0:person|people}` : ''}</small>{/if}</span>
         </button>
       {/each}
     </div>
@@ -143,15 +165,34 @@
         <label class="row"><input type="checkbox" checked={taking.includes(id)} onchange={() => (taking = taking.includes(id) ? taking.filter((x) => x !== id) : [...taking, id])} /><Icon name={KIND[o.what][2]} size={20} /><b class="grow">{o.name}</b><small>{KIND[o.what][0]}</small></label>
         {#if o.about}<Said text={o.about}>{#snippet show([t])}<p class="soft">{t}</p>{/snippet}</Said>{/if}
         {#if o.holds.length}<p class="small dim">{tr`Contains: ${o.holds.join(', ')}`}</p>{/if}
-        {#if o.runs.length}<details><summary>{tr`It will run or connect to`}</summary>{#each o.runs as r}<code>{r}</code>{/each}</details>{/if}
-        {#if taking.includes(id) && o.needs.length}<Needs needs={o.needs} bind:values /><p class="hint">{tr`Keys stay on this computer and are only given to that tool. You can leave them empty and fill them in later.`}</p>{/if}
+        {#each o.warns as w}<p class="small warn"><Icon name="warn" size={16} /><span>{w}</span></p>{/each}
+        {#if o.known}<div class="known"><p class="small"><Icon name="check" size={16} /><span>{tr`Rolica has installed this before and does it the same way again.`}</span></p><Recipe recipe={o.known} /></div>{/if}
+        {#if read[id]}{@const g = read[id]}<div class="guide">
+            <b><Icon name="eye" size={17} />{tr`What the instructions say`}</b>
+            <p>{g.about}</p>
+            {#each g.software as s}<p class="small" class:no={!s.here}><Icon name={s.here ? 'check' : 'warn'} size={15} /><span>{s.name}: {s.why}{s.here ? '' : ` ${tr`This program is not on this computer.`}`}</span></p>{/each}
+            {#each g.keys as k}<p class="small"><Icon name="key" size={15} /><span><code>{k.name}</code> {k.about}{#if k.where}{' '}<a href={k.where} target="_blank" rel="noopener noreferrer">{k.where}</a>{/if}</span></p>{/each}
+            {#each g.warnings as w}<p class="small warn"><Icon name="warn" size={15} /><span>{w}</span></p>{/each}
+            <p class="hint">{tr`An AI read this out of what its authors wrote. It can be wrong, and it did not run anything.`}</p>
+          </div>{/if}
+        {#if o.runs.length}<details open={o.runs.length < 7}><summary>{tr`It will run or connect to`}</summary>{#each o.runs as r}<code>{r}</code>{/each}</details>{/if}
+        {#if taking.includes(id) && asked(o).length}<Needs needs={asked(o)} bind:values /><p class="hint">{tr`Keys stay on this computer and are only given to that tool. You can leave them empty and fill them in later.`}</p>{/if}
       </div>
     {/each}
     <p class="hint"><Icon name="warn" size={15} /> {tr`Only install what comes from places you trust. It runs within Rolica's safety limits but still sees what the team sends to it.`}</p>
-    <div class="row"><button class="btn main big" disabled={!taking.length || busy === 'add'} onclick={add}>{busy === 'add' ? tr`Installing…` : tr`Install${taking.length > 1 ? tr` ${taking.length} {0:item|items}` : ''}`}</button><button class="btn quiet" onclick={() => (found = null)}>{tr`Never mind`}</button></div>
+    <p class="hint">{tr`Right after installing, Rolica starts it once to see whether it works.`}</p>
+    <div class="row wrap"><button class="btn main big" disabled={!taking.length || busy === 'add'} onclick={add}>{busy === 'add' ? tr`Installing…` : tr`Install${taking.length > 1 ? tr` ${taking.length} {0:item|items}` : ''}`}</button>{#if found.offers.length <= 12 && found.offers.some((o) => !read[`${o.what}:${o.name}`])}<button class="btn" disabled={reading} onclick={() => study(false)}><Icon name="eye" size={17} />{reading ? tr`An AI is reading the instructions…` : tr`Let an AI read the instructions`}</button>{/if}<button class="btn quiet" onclick={() => (found = null)}>{tr`Never mind`}</button></div>
   </Modal>
 {/if}
-{#if item}<Tool {item} used={kit.used_by[picked] ?? []} signed={kit.signed_in.includes(item.name)} onchange={load} onclose={() => (picked = '')} />{/if}
+{#if recipes}
+  <Modal title={tr`How it was installed`} onclose={() => (recipes = null)} width="42rem">
+    <p class="soft">{tr`Each time something works after installing, Rolica writes down how. The next installation of the same thing goes by this. Keys are never written here, only their names.`}</p>
+    {#each recipes as r (r.id)}
+      <div class="card offer"><div class="row"><b class="grow">{r.name}</b><small>{KIND[r.what]?.[0]}</small></div><Recipe recipe={r} open onforget={remember} /></div>
+    {:else}<p class="dim">{tr`There is nothing here yet.`}</p>{/each}
+  </Modal>
+{/if}
+{#if item}<Tool {item} used={kit.used_by[picked] ?? []} signed={kit.signed_in} onchange={load} onclose={() => (picked = '')} />{/if}
 {#if writing}
   <Modal title={tr`Write a skill`} onclose={() => (writing = false)} width="42rem">
     <p class="soft">{tr`A skill is your own way of doing something, written down once for the whole team. For example: how your company lays out a quotation.`}</p>
@@ -179,6 +220,14 @@
   small { display: block; color: var(--dim); font-size: var(--tiny); line-height: 1.45; }
   .two { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--soft); }
   .you { color: var(--you-text); font-weight: 600; }
+  small.no, p.no { color: var(--bad); }
+  .wait { color: var(--run); }
+  .small { display: flex; gap: 0.5rem; align-items: start; }
+  .small :global(svg) { flex: none; margin-top: 0.2rem; }
+  .warn { color: var(--you-text); }
+  .known, .guide { background: var(--raise); border-radius: 0.8rem; padding: 0.8rem 0.95rem; display: grid; gap: 0.5rem; }
+  .known :global(svg) { color: var(--ok); }
+  .guide b { display: flex; gap: 0.5rem; align-items: center; }
   .list { margin-top: 0.7rem; padding: 0.3rem 1.1rem; transition: opacity 0.2s; }
   .list.busy { opacity: 0.55; }
   .line { display: flex; align-items: center; gap: 1rem; padding: 0.85rem 0; border-top: 1px solid var(--line); }

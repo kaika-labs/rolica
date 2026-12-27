@@ -3,6 +3,7 @@
   import Said from './Said.svelte'
   import Modal from './Modal.svelte'
   import Needs from './Needs.svelte'
+  import Recipe from './Recipe.svelte'
   import Sure from './Sure.svelte'
   import { tr } from './lang.svelte.js'
   import { KIND, clock } from './lib.js'
@@ -13,10 +14,23 @@
   let values = $state({})
   let tools = $state.raw(null)
   let only = $state([])
-  let trying = $state(false)
+  let trying = $state('')
   let skill = $state.raw(null)
   let edit = $state(null)
   let write = $state('')
+  let trial = $state('')
+  let deciding = $state(false)
+  const p = $derived(i.proof)
+  const able = $derived(p ? Object.values(p.tools).reduce((a, b) => a + b, 0) : 0)
+  async function check() {
+    if (await act('store.check', { name: i.name, what: i.what })) onchange()
+  }
+  async function fix(no) {
+    deciding = true
+    const ok = await act('store.fix', { name: i.name, what: i.what, no })
+    deciding = false
+    if (ok) onchange()
+  }
 
   $effect(() => {
     if (i.what === 'skill') get('skill.show', { name: i.name }).then((r) => (skill = r), () => {})
@@ -35,12 +49,13 @@
     const had = store.role(name)?.[LIST] ?? []
     if (await act('role.save', { name, [LIST]: on ? [...had, i.name] : had.filter((x) => x !== i.name) })) onchange()
   }
-  async function test() {
-    trying = true
-    const r = await act('store.try', { name: i.name })
-    trying = false
+  async function test(name) {
+    trying = name
+    const r = await act('store.try', { name })
+    trying = ''
     if (!r) return
     tools = r
+    trial = name
     if (!only.length) only = r.map((t) => t.name)
   }
   async function tune() {
@@ -53,12 +68,12 @@
       onchange()
     }
   }
-  async function login() {
-    const r = await act('store.login', { name: i.name })
+  async function login(name) {
+    const r = await act('store.login', { name })
     if (r) window.open(r.url, '_blank', 'noopener')
   }
-  async function logout() {
-    if (await act('store.logout', { name: i.name })) onchange()
+  async function logout(name) {
+    if (await act('store.logout', { name })) onchange()
   }
   let updating = $state(false)
   async function update() {
@@ -84,7 +99,6 @@
       onchange()
     }
   }
-  const web = $derived(i.what === 'mcp' && i.runs.some((r) => /^https?:/.test(r)))
 </script>
 
 <Modal title={i.title || i.name} {onclose} width="44rem">
@@ -96,15 +110,39 @@
   </div>
   {#if i.holds.length}<p class="small soft">{tr`Contains: ${i.holds.join(', ')}`}</p>{/if}
 
+  {#if p}
+    <div class="state {p.stage}">
+      {#if p.stage === 'checking'}<b><Icon name="refresh" size={17} />{tr`Being checked…`}</b>{#if p.why}<p>{p.why}</p>{/if}
+      {:else if p.stage === 'works'}<b><Icon name="check" size={18} />{able ? tr`It works and can do ${able} {0:thing|things}` : tr`It is ready to use`}</b><p class="dim small">{tr`Checked ${clock(p.at)}. This shows that it runs, not that it is safe: only keep what you trust.`}</p>
+      {:else if p.stage === 'fix'}<b><Icon name="warn" size={18} />{tr`It does not start yet. Repair it like this?`}</b>
+        <p>{p.fix.why}</p>
+        <div class="ba"><small>{tr`Now`}</small><code class="run">{p.fix.was}</code><small>{tr`After the repair`}</small><code class="run">{p.fix.now}{#each [...p.fix.env, ...p.fix.headers] as e}<br />{e}{/each}</code></div>
+        {#if p.fix.needs.length}<p class="small">{tr`After that it asks you for: ${p.fix.needs.map((n) => n.name).join(', ')}`}</p>{/if}
+        <p class="hint">{p.fix.by ? tr`Suggested by an AI (${p.fix.by}) from the error and the instructions. Nothing has been changed yet.` : tr`This is how it worked the last time. Nothing has been changed yet.`}</p>
+        <div class="row wrap"><button class="btn main" disabled={deciding} onclick={() => fix(false)}>{tr`Repair and try again`}</button><button class="btn quiet" disabled={deciding} onclick={() => fix(true)}>{tr`No`}</button></div>
+      {:else}<b><Icon name={p.stage === 'failed' ? 'warn' : 'key'} size={18} />{p.stage === 'failed' ? tr`It does not work, so nobody new gets it` : tr`One more step for you`}</b><p>{p.why}</p>{/if}
+      {#each p.notes as n}<p class="small">{n}</p>{/each}
+      {#if p.detail && p.stage !== 'checking'}<details><summary>{tr`What the program said`}</summary><pre>{p.detail}</pre></details>{/if}
+      {#if p.stage !== 'checking' && p.stage !== 'fix'}<button class="btn small" onclick={check}><Icon name="refresh" size={15} />{tr`Check again`}</button>{/if}
+    </div>
+  {:else}<button class="btn left" onclick={check}><Icon name="play" size={16} />{tr`Check whether it works`}</button>{/if}
+  {#if i.recipe}<Recipe recipe={i.recipe} onforget={onchange} />{/if}
+
   {#if i.needs.length}
     <form class="stack box" onsubmit={save}><b>{i.missing.length ? tr`Needs a key before it can be used` : tr`Keys and settings`}</b><Needs needs={i.needs} had={i.needs.map((n) => n.name).filter((n) => !i.missing.includes(n))} bind:values /><button class="btn {i.missing.length ? 'main' : ''}">{tr`Save`}</button></form>
   {/if}
-  {#if i.what === 'mcp'}
+  {#each i.servers as d (d.name)}
     <div class="row wrap">
-      <button class="btn" disabled={trying || i.missing.length} onclick={test}><Icon name="play" size={16} />{trying ? tr`Trying…` : tr`Try it`}</button>
-      {#if signed}<button class="btn" onclick={logout}>{tr`Sign out`}</button><span class="ok"><Icon name="check" size={17} />{tr`Signed in`}</span>
-      {:else if web && !i.needs.length}<button class="btn" onclick={login}><Icon name="key" size={17} />{tr`Sign in`}</button>{/if}
+      {#if i.what === 'plugin'}<span class="grow door"><b>{d.name.slice(i.name.length + 1)}</b><small>{d.runs}</small></span>{/if}
+      <button class="btn" disabled={!!trying || i.missing.length} onclick={() => test(d.name)}><Icon name="play" size={16} />{trying === d.name ? tr`Trying…` : tr`Try it`}</button>
+      {#if signed.includes(d.name)}<button class="btn" onclick={() => logout(d.name)}>{tr`Sign out`}</button><span class="ok"><Icon name="check" size={17} />{tr`Signed in`}</span>
+      {:else if d.web && (!i.needs.length || i.what === 'plugin')}<button class="btn" onclick={() => login(d.name)}><Icon name="key" size={17} />{tr`Sign in`}</button>{/if}
     </div>
+    {#if i.what === 'plugin' && tools && trial === d.name}
+      <div class="box stack"><p><b>{tr`Works well.`}</b> {tr`It can do ${tools.length} {0:thing|things}.`}</p><div class="tools">{#each tools as t (t.name)}<span><code>{t.name}</code><small>{t.about}</small></span>{/each}</div></div>
+    {/if}
+  {/each}
+  {#if i.what === 'mcp'}
     {#if tools}
       <div class="box stack"><p><b>{tr`Works well.`}</b> {tr`It can do ${tools.length} {0:thing|things}. Untick what the team should not use.`}</p>
         <div class="tools">{#each tools as t (t.name)}<label><input type="checkbox" checked={only.includes(t.name)} onchange={() => (only = only.includes(t.name) ? only.filter((x) => x !== t.name) : [...only, t.name])} /><span><code>{t.name}</code><small>{t.about}</small></span></label>{/each}</div>
@@ -135,6 +173,16 @@
   .chip { display: inline-flex; align-items: center; gap: 0.3rem; background: var(--lift); border-radius: 0.6rem; padding: 0.3rem 0.35rem 0.3rem 0.75rem; font-weight: 500; font-size: 0.94rem; }
   .chip button { padding: 0.3rem; border-radius: 0.4rem; color: var(--dim); }
   .chip button:hover { color: var(--bad); }
+  .state { background: var(--raise); border-radius: 0.9rem; padding: 1rem; display: grid; gap: 0.6rem; min-width: 0; overflow-wrap: anywhere; }
+  .state b { display: flex; gap: 0.5rem; align-items: center; }
+  .state .btn { justify-self: start; }
+  .state pre { white-space: pre-wrap; font-size: var(--tiny); color: var(--soft); max-height: 14rem; overflow: auto; margin: 0.4rem 0 0; }
+  .state.works b { color: var(--ok); }
+  .state.failed b { color: var(--bad); }
+  .state.fix, .state.key, .state.login { background: var(--you-soft); }
+  .state.checking b { color: var(--run); }
+  .ba { display: grid; gap: 0.35rem; }
+  .door { min-width: 12rem; overflow-wrap: anywhere; }
   .box { background: var(--raise); border-radius: 0.9rem; padding: 1rem; }
   .box .btn { justify-self: start; }
   .ok { display: flex; align-items: center; gap: 0.4rem; color: var(--ok); font-weight: 500; }

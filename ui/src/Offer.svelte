@@ -31,11 +31,12 @@
   <p>{p.reason}</p>
   {#if found}
     {#each found.offers as o}
-      <div class="it"><Icon name={KIND[o.what][2]} size={18} /><div class="grow"><b>{o.name}</b> <span class="dim">{KIND[o.what][0].toLowerCase()}</span><Said text={o.about}>{#snippet show([t])}<p class="soft">{t}</p>{/snippet}</Said>{#if o.runs.length}<details><summary>{tr`What it will run`}</summary>{#each o.runs as r}<code>{r}</code>{/each}</details>{/if}<Needs needs={o.needs} bind:values /></div></div>
+      <div class="it"><Icon name={KIND[o.what][2]} size={18} /><div class="grow"><b>{o.name}</b> <span class="dim">{KIND[o.what][0].toLowerCase()}</span><Said text={o.about}>{#snippet show([t])}<p class="soft">{t}</p>{/snippet}</Said>{#each o.warns ?? [] as w}<p class="small dim">{w}</p>{/each}{#if o.runs.length}<details open={o.runs.length < 7}><summary>{tr`What it will run`}</summary>{#each o.runs as r}<code>{r}</code>{/each}</details>{/if}<Needs needs={o.needs} bind:values /></div></div>
     {/each}
     {#if found.source.startsWith('{')}<details><summary>{tr`Configuration written by the leader`}</summary><pre>{found.source}</pre></details>{:else}<p class="small dim">{tr`Source: ${found.source}`}</p>{/if}
   {:else if p.kind === 'app_context'}<Said text={p.body} />
   {:else}<details><summary>{tr`Show all of it`}</summary><pre>{p.body}</pre></details>{/if}
+  {#if found}<p class="small dim">{tr`Right after installing, Rolica starts it once to see whether it works.`}</p>{/if}
   <div class="row"><button class="btn main" disabled={busy} onclick={() => decide(true)}>{busy ? tr`Working…` : tr`Agree`}</button><button class="btn quiet" disabled={busy} onclick={() => decide(false)}>{tr`No`}</button></div>
 </article>
 

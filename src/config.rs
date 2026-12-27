@@ -206,6 +206,8 @@ pub struct Config {
     pub archive_when_taken: bool,
     /// Improve roles after a mission that did not go smoothly.
     pub learn_roles: bool,
+    /// Let an AI read the instructions of what is installed, and suggest a change when it does not start.
+    pub read_guides: bool,
     pub idle_timeout_minutes: u64,
     pub run_timeout_minutes: u64,
     pub check_timeout_minutes: u64,
@@ -250,6 +252,7 @@ impl Default for Config {
             key_in_file: false,
             marketplaces: strings(&["anthropics/claude-plugins-official", "anthropics/skills"]),
             learn_roles: true,
+            read_guides: true,
             idle_timeout_minutes: 20,
             run_timeout_minutes: 90,
             check_timeout_minutes: 20,

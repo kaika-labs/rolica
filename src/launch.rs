@@ -255,11 +255,7 @@ impl Engine {
             std::fs::create_dir_all(&data)?;
             policy.reveal.extend([d.clone(), data.clone()]);
             policy.write.push(data);
-            for (k, v) in store.values(name) {
-                if let Some(k) = k.strip_prefix("user_config.") {
-                    env.push((format!("CLAUDE_PLUGIN_OPTION_{}", k.to_uppercase()), v));
-                }
-            }
+            env.extend(store.plugin_options(name));
             if parts.only.is_empty() {
                 servers.extend(parts.mcps.iter().map(|(n, d)| (format!("{name}-{n}"), d.clone())));
                 if !claude {

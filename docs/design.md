@@ -20,6 +20,7 @@ Một binary Rust chạy nền, giữ trạng thái trong SQLite, và phục v�
 | Model | `src/models.rs`, `src/choose.rs` | Model, phiên bản, mức suy nghĩ mà CLI có; danh sách của người dùng; chọn cho từng việc |
 | Cài đặt máy | `src/setup.rs`, `src/official.rs`, `src/fetch.rs` | Tải CLI từ nhà phát hành, đối chiếu chữ ký |
 | Kho | `src/store.rs`, `src/gate.rs`, `src/oauth.rs` | Skill, MCP server, plugin; cổng tới MCP server |
+| Cài và kiểm tra | `src/install.rs` | Thử sau khi cài, đọc hướng dẫn, sửa, ghi lại cách đã cài |
 | Hook và quy tắc công cụ | `src/hooks.rs` | Một cách gọi tên công cụ cho mọi CLI |
 | Giới hạn | `src/sandbox/`, `src/os/` | Một tệp cho mỗi hệ điều hành |
 | Đăng nhập, khoá | `src/vault.rs`, `src/logins.rs` | Kho mã hoá; chỗ đăng nhập riêng của từng CLI |
@@ -188,6 +189,14 @@ Trưởng nhóm tạo và sửa vai trò bằng `create_role`. `Role::widens` so
 ## Kho và cổng MCP
 
 Thêm một thứ vào kho có hai bước: `look` tải về chỗ chờ và nói bên trong có gì, sẽ chạy gì; `take` đưa vào kho. Không bước nào chạy thứ vừa tải.
+
+Sau đó `install.rs` kiểm tra trong nền (`check_soon`, hai món một lúc): có đủ chương trình, tải thư viện, đủ khoá, rồi khởi động từng server trong sandbox, hỏi danh sách công cụ và gọi thử một công cụ mà server khai là chỉ đọc. Kết quả là một `Proof`: `works`, `key`, `login`, `fix` hoặc `failed`. Món `failed` hay `fix` không được trao thêm cho ai.
+
+- **AI chỉ điền phiếu.** Mã gọi một mô hình nhỏ, không công cụ, với tài liệu của tác giả; khoá được che trước (`cover`). `understood` chỉ giữ tên khoá, liên kết và chương trình có thật trong tài liệu. `allowed` chỉ cho đổi tham số, phiên bản và biến môi trường; chương trình, gói và máy chủ phải giữ nguyên. Người dùng xem lệnh đầy đủ và đồng ý thì mới áp dụng. Lý do: tài liệu của người lạ có thể chứa lệnh nhằm điều khiển AI.
+- **Thư viện của plugin** theo quy tắc của Claude Code: có tệp khoá phiên bản, chỉ từ kho npm chính thức, có mã băm, chạy với `--ignore-scripts` trong sandbox.
+- **Chỗ đã sửa** nằm ở `config/fixes.toml`, tách khỏi thứ tải về. Bản mới có cùng định nghĩa thì được sửa như cũ; định nghĩa đã đổi thì cách sửa không áp dụng nữa.
+- **Cách đã cài** nằm ở `config/recipes/`, theo loại, tên và nguồn. Nó giữ định nghĩa đã chạy được, nên khi bản mới không khởi động thì Rolica đề nghị quay về bản đó trước khi hỏi AI.
+- Mọi chỗ đọc rồi ghi lại tệp của kho giữ khoá `one_at_a_time`.
 
 `update` gom các món theo nguồn. Kho Git được hỏi bằng `ls-remote` trước khi tải; thư mục và tệp không có phiên bản thì so bằng mã băm của nội dung (`mark`).
 

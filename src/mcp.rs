@@ -517,6 +517,7 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
                     more.join(", ")
                 ));
             }
+            e.can_be_given(&role)?;
             let r = e.roles.save(role)?;
             e.db.publish(json!({"type":"roles"}));
             let what = if old.is_some() {
@@ -534,6 +535,14 @@ async fn call(e: &Arc<Engine>, scope: &Scope, cwd: &str, name: &str, a: &Value) 
                 let more = [
                     i.holds.join(", "),
                     if i.missing.is_empty() { String::new() } else { format!("not usable until the user gives {}", i.missing.join(", ")) },
+                    match e.proof(i.what, &i.name) {
+                        Some(p) if p.stage == "works" => "checked: it works".into(),
+                        Some(p) if p.stage == "checking" => "being checked right now".into(),
+                        Some(p) if p.stage == "login" => "not usable until the user signs in to it in the toolbox".into(),
+                        Some(p) if p.stage == "fix" => "does not start; a repair waits for the user's yes in the toolbox".into(),
+                        Some(p) if p.stage == "failed" => format!("does NOT work, so give it to nobody: {}", clip(&lang::english(&p.why), 300)),
+                        _ => String::new(),
+                    },
                 ];
                 let more = more.iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join("; ");
                 s.push_str(&format!(

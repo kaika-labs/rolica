@@ -387,11 +387,32 @@ Install once; every CLI can use it. On the page **Toolbox**, search, or paste a 
 
 Before anything is installed, you see what it contains and what it will run. Only install what comes from places you trust.
 
+**Tried right after installing.** Rolica fetches missing programs (Node.js, uv) and the libraries a plugin lists, then starts the thing once within the safety limits. Its card shows the result:
+
+| Result | What you do |
+|---|---|
+| It works | Give it to the roles that need it |
+| One more step for you | Enter the key |
+| Needs you to sign in | Press sign in; the page of the service opens. This includes servers inside a plugin |
+| A repair waits for your yes | Compare the command before and after, then choose *Repair and try again* or *No* |
+| Does not work | Read the reason. The leader gives it to nobody |
+
+"It works" does not mean "it is safe".
+
+**An AI reads the instructions.** Before installing, press *Let an AI read the instructions* to learn what the thing does, which keys it needs, where to get them, and what to be careful about. When a server does not start, an AI reads the error and suggests a repair, twice at most. It only reads: it runs nothing, does not see your keys, and cannot switch to another program or package. This uses a little of your AI account's quota. Switch it off with `rolica settings set read_guides false`.
+
+**How it was installed.** When something works after installing, Rolica writes down the steps: version, programs needed, names of the keys, what was repaired and what went wrong. The next installation goes by them. See the button *How it was installed*. Keys are never written there, only their names.
+
 ```bash
 rolica store search notion
 rolica store look anthropics/skills                     # look, install nothing
 rolica store add anthropics/skills --names pdf xlsx     # only these
 rolica store add npm:@playwright/mcp
+rolica store read npm:@playwright/mcp                   # let an AI read the instructions, install nothing
+rolica store check playwright-mcp                       # see again whether it works
+rolica store fix playwright-mcp                         # agree to the repair; --no declines it
+rolica store recipes                                    # how things were installed
+rolica store forget playwright-mcp                      # forget that
 rolica store try playwright-mcp                         # start it and list its tools
 rolica store tune playwright-mcp --tools browser_navigate browser_click
 rolica store set github GITHUB_TOKEN=…                  # a key it needs
@@ -592,6 +613,7 @@ rolica settings set marketplaces '["anthropics/skills","my-team/skills"]'
 | `min_free_mb` | `500` | No work is handed out with less disk space |
 | `home_folder` | `Rolica` | Where new projects and general work go |
 | `marketplaces` | two lists by Anthropic | Lists the toolbox searches |
+| `read_guides` | `true` | Let an AI read instructions in the toolbox and suggest repairs for what does not start |
 | `official_only` | `true` | Run only unaltered CLIs |
 | `hidden_paths` | keys, browsers, password stores… | What agents may never read. Setting it replaces the list |
 | `cache_dirs` | package caches | Further folders agents may write to |
