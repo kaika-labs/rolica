@@ -368,7 +368,7 @@ async fn signed_in(State(e): S, Query(q): Query<HashMap<String, String>>) -> Res
         Err(er) => tr!("Not signed in: {0}", format!("{:#}", er)),
     };
     let safe = lang::local(&text).replace('&', "&amp;").replace('<', "&lt;");
-    axum::response::Html(format!("<!doctype html><meta charset=utf-8><title>Rolica</title><body style=\"font:20px system-ui;display:grid;place-items:center;height:90vh;text-align:center\"><p>{safe}</p>")).into_response()
+    axum::response::Html(format!("<!doctype html><html translate=no><meta charset=utf-8><meta name=google content=notranslate><title>Rolica</title><body style=\"font:20px system-ui;display:grid;place-items:center;height:90vh;text-align:center\"><p>{safe}</p>")).into_response()
 }
 
 async fn feed(State(e): S, up: WebSocketUpgrade) -> Response {
