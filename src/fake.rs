@@ -228,8 +228,10 @@ fn call(server: &Value, method: &str, params: Value) -> Result<Value> {
     Ok(req.send_json(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))?.body_mut().read_json()?)
 }
 
-/// A small MCP server for tests: `echo`, `env` and `write`.
-pub fn serve() -> Result<()> {
+/// A small MCP server for tests: `echo`, `env` and `write`. With `needs` it does not start without that variable,
+/// and has a tool `status` that tells whether its value is right.
+pub fn serve(needs: Option<String>) -> Result<()> {
+    let key = needs.map(|n| std::env::var(&n).with_context(|| format!("the environment variable {n} is required"))).transpose()?;
     for line in std::io::stdin().lock().lines() {
         let m: Value = serde_json::from_str(&line?)?;
         if m["id"].is_null() {
@@ -240,15 +242,21 @@ pub fn serve() -> Result<()> {
             "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}),
             "tools/list" => {
                 let tools = ["echo", "env", "write"].map(|n| json!({"name":n,"description":format!("the {n} tool"),"inputSchema":{"type":"object","properties":{"text":{"type":"string"},"path":{"type":"string"}}}}));
+                let mut tools = tools.to_vec();
+                if key.is_some() {
+                    tools.push(json!({"name":"status","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"}}));
+                }
                 json!({"tools":tools})
             }
             _ => {
                 let text = match m["params"]["name"].as_str().unwrap_or("") {
                     "env" => std::env::var(a["name"].as_str().unwrap_or("")).unwrap_or_else(|_| "unset".into()),
+                    "status" if key.as_deref().is_some_and(|k| !k.starts_with("right")) => "401 Unauthorized".into(),
+                    "status" => "all is well".into(),
                     "write" => format!("{:?}", std::fs::write(a["path"].as_str().unwrap_or(""), "x")),
                     _ => a["text"].as_str().unwrap_or("").to_string(),
                 };
-                json!({"content":[{"type":"text","text":text}]})
+                json!({"content":[{"type":"text","text":text}],"isError":text.starts_with("401")})
             }
         };
         send(&json!({"jsonrpc":"2.0","id":m["id"],"result":result}))?;

@@ -194,24 +194,30 @@ impl Engine {
 
     async fn ask_for_words(&self, texts: &[&str], to: &str) -> Result<Vec<String>> {
         let prompt = format!("Translate each string into {}:\n{}", lang::english_name(to), serde_json::to_string(texts)?);
+        match self.ask_small(SYSTEM, &prompt, |said| read_answer(said, texts.len())).await {
+            Ok((t, _)) => Ok(t),
+            Err(why) if why.is_empty() => bail!(tr!("No AI assistant is free to translate now. Sign in to one, or try again later.")),
+            Err(why) => bail!(tr!("Could not translate: {0}", why)),
+        }
+    }
+
+    /// Ask a small model for something that `read` understands, and tell whose it was. An error is empty when nobody is free.
+    pub async fn ask_small<T>(&self, system: &str, prompt: &str, read: impl Fn(&str) -> Option<T>) -> std::result::Result<(T, String), String> {
         let mut avoid: Vec<String> = vec![];
         let mut why = String::new();
         // One that fails is not worth more than a second try with another.
         for _ in 0..3 {
             let Some(name) = self.translator(&avoid) else { break };
-            match self.one_answer(&name, SYSTEM, &prompt).await {
-                Ok(said) => match read_answer(&said, texts.len()) {
-                    Some(t) => return Ok(t),
+            match self.one_answer(&name, system, prompt).await {
+                Ok(said) => match read(&said) {
+                    Some(t) => return Ok((t, name)),
                     None => why = tr!("{0} gave no usable answer", setup::title(&name)),
                 },
                 Err(e) => why = format!("{e:#}"),
             }
             avoid.push(name);
         }
-        if why.is_empty() {
-            bail!(tr!("No AI assistant is free to translate now. Sign in to one, or try again later."));
-        }
-        bail!(tr!("Could not translate: {0}", why))
+        Err(why)
     }
 
     /// The CLI that translates: the one from the settings, or the first with a small model and some quota left.
@@ -287,7 +293,9 @@ impl Engine {
             access: Access::Read,
             mcp: vec![],
             // Nothing it could want to use is needed for this.
-            guard: Some(std::sync::Arc::new(|_, _| Box::pin(async { Some("This work needs no tools. Answer with the JSON array.".to_string()) }))),
+            guard: Some(std::sync::Arc::new(|_, _| {
+                Box::pin(async { Some("This work needs no tools. Answer with the JSON that was asked for.".to_string()) })
+            })),
             hooks: vec![],
             resume: None,
             policy,
@@ -318,7 +326,7 @@ impl Engine {
                 bail!(tr!("{0} needs you to sign in", setup::title(name)))
             }
             End::Failed(e) => {
-                tracing::warn!("translating with {name}: {e}");
+                tracing::warn!("asking {name}: {e}");
                 bail!(plain::run(&e))
             }
             End::Stopped => bail!("stopped"),

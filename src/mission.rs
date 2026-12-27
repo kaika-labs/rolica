@@ -1360,7 +1360,9 @@ impl Engine {
                             }
                             r => r,
                         }
-                    })?;
+                    })?
+                    .iter()
+                    .for_each(|i| self.me().check_new(i.what, &i.name, &p.chat));
                 }
                 "app_context" => {
                     let mut s = self.app_context();

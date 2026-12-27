@@ -222,6 +222,48 @@ impl Engine {
         Ok(())
     }
 
+    /// Bring a tool that something in the store needs, and wait for it.
+    pub fn setup_now(self: &Arc<Self>, name: &'static str) -> Result<()> {
+        let busy = |s: &std::collections::HashMap<String, Progress>| {
+            s.get(name).is_some_and(|s| matches!(s.stage.as_str(), "wait" | "check" | "download" | "install"))
+        };
+        // Either somebody else brings it already, or it is ours from here on.
+        let ours = {
+            let mut s = self.setups.lock().unwrap();
+            let ours = !busy(&s);
+            if ours {
+                s.insert(name.into(), Progress { stage: "wait".into(), ..Default::default() });
+            }
+            ours
+        };
+        if !ours {
+            for _ in 0..1200 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let s = self.setups.lock().unwrap();
+                if !busy(&s) {
+                    let error = s.get(name).map(|p| p.error.clone()).unwrap_or_default();
+                    ensure!(error.is_empty(), "{error}");
+                    return Ok(());
+                }
+            }
+            bail!(tr!("this took too long"));
+        }
+        let r = self.install_piece(name).and_then(|new| {
+            // Some systems have Node.js without what comes with it elsewhere.
+            if !new && name == "node" && os::which("npx", &self.path()).is_none() {
+                let scratch = self.paths.data.join("setup").join(name);
+                std::fs::create_dir_all(&scratch)?;
+                let r = node().and_then(|t| self.fetch_tool(name, t, if cfg!(windows) { "" } else { "bin" }, &scratch, &|_, _| {}));
+                let _ = std::fs::remove_dir_all(&scratch);
+                return r;
+            }
+            Ok(new)
+        });
+        let error = r.as_ref().err().map(plain::error).unwrap_or_default();
+        self.progress(name, Progress { stage: if error.is_empty() { "done" } else { "failed" }.into(), error, ..Default::default() });
+        r.map(|_| ())
+    }
+
     fn progress(&self, name: &str, p: Progress) {
         self.db.publish(json!({"type":"setup","name":name,"progress":p}));
         self.setups.lock().unwrap().insert(name.into(), p);

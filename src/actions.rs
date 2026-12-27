@@ -9,6 +9,7 @@ use crate::{
     engine::Engine,
     harness::clip,
     hooks::{EVENTS, Hook},
+    install::Proof,
     mission::Who,
     model::*,
     models::{Level, Pick},
@@ -260,13 +261,34 @@ pub const ACTIONS: &[Action] = &[
         tr!("Set keys and settings of an MCP server or plugin"),
         &[must("name", tr!("Name")), Arg { name: "values", about: tr!("NAME=VALUE; an empty value removes it"), kind: Pairs, need: true }],
     ),
-    act("store.try", tr!("Try an MCP server and list its tools"), &[must("name", tr!("Name"))]),
+    act("store.try", tr!("Try an MCP server and list its tools"), &[must("name", tr!("Name, or PLUGIN-SERVER for one inside a plugin"))]),
+    act(
+        "store.check",
+        tr!("Get an item ready and see whether it works"),
+        &[must("name", tr!("Name")), may("what", Text, tr!("skill, mcp or plugin, when names are the same"))],
+    ),
+    act(
+        "store.fix",
+        tr!("Agree to the suggested repair of an item that does not start"),
+        &[
+            must("name", tr!("Name")),
+            may("no", Flag, tr!("Decline it instead")),
+            may("what", Text, tr!("skill, mcp or plugin, when names are the same")),
+        ],
+    ),
+    act(
+        "store.read",
+        tr!("Let an AI read the instructions before installing; it runs nothing"),
+        &[must("source", tr!("The source, or the stg_… id from store.look"))],
+    ),
+    act("store.recipes", tr!("How things were installed when they worked"), &[may("name", Text, tr!("Only this item"))]),
+    act("store.forget", tr!("Forget how an item was installed"), &[must("id", tr!("Id of the recipe, or the name of the item"))]),
     act(
         "store.tune",
         tr!("Limit the tools and folders of an MCP server"),
         &[must("name", tr!("Name")), may("tools", List, tr!("Only these tools")), may("write", List, tr!("Folders it may change"))],
     ),
-    act("store.login", tr!("Sign in to an MCP server on the web"), &[must("name", tr!("Name"))]),
+    act("store.login", tr!("Sign in to an MCP server on the web"), &[must("name", tr!("Name, or PLUGIN-SERVER for one inside a plugin"))]),
     act("store.logout", tr!("Sign out of an MCP server"), &[must("name", tr!("Name"))]),
     act("skill.show", tr!("The text of a skill"), &[must("name", tr!("Name"))]),
     act(
@@ -716,6 +738,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                 body: e.sections_in_english(&r.body).await,
                 ..r
             };
+            e.can_be_given(&r)?;
             let r = blocking(|| e.roles.save(r))?;
             e.roles_changed();
             Ok(json!(r))
@@ -736,7 +759,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             let s = store();
             let (items, errors) = slow(move || Ok(s.items())).await?;
             let signed: Vec<&str> =
-                items.iter().filter(|i| i.what == What::Mcp && oauth::has(&e.roles.store, &i.name)).map(|i| i.name.as_str()).collect();
+                items.iter().flat_map(|i| &i.servers).filter(|d| d.web && oauth::has(&e.roles.store, &d.name)).map(|d| d.name.as_str()).collect();
             let used = |i: &crate::store::Item| -> Vec<String> {
                 let has = |r: &Role| match i.what {
                     What::Skill => r.skills.contains(&i.name),
@@ -747,7 +770,13 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             };
             let used: std::collections::BTreeMap<String, Vec<String>> =
                 items.iter().map(|i| (format!("{}:{}", i.what, i.name), used(i))).filter(|(_, v)| !v.is_empty()).collect();
-            Ok(json!({"items":familiar(json!(items)),"errors":errors,"signed_in":signed,"used_by":used}))
+            let recipes = e.roles.store.recipes();
+            let mut shown = familiar(json!(items));
+            for (v, i) in shown.as_array_mut().into_iter().flatten().zip(&items) {
+                v["proof"] = e.proof(i.what, &i.name).map_or(Value::Null, |p| proof(&p));
+                v["recipe"] = json!(recipes.iter().find(|r| r.name == i.name && r.what == i.what.to_string() && r.source == i.origin.source));
+            }
+            Ok(json!({"items":shown,"errors":errors,"signed_in":signed,"used_by":used,"recipes":recipes.len()}))
         }
         "store.search" => {
             let (s, words, lists) = (store(), a.opt("words").unwrap_or("").to_string(), e.cfg.marketplaces.clone());
@@ -774,6 +803,9 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                 s.take(&id, &names, &values, "user", replace)
             })
             .await?;
+            for i in &got {
+                e.check_new(i.what, &i.name, "");
+            }
             e.roles_changed();
             Ok(json!(got))
         }
@@ -781,6 +813,7 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
             let name = a.text("name")?;
             let what = e.roles.store.kind_of(name, a.opt("what"))?;
             blocking(|| e.roles.store.remove(what, name))?;
+            e.db.delete::<Proof>(&format!("{what}:{name}"))?;
             e.roles_changed();
             ok()
         }
@@ -798,28 +831,79 @@ pub async fn run(e: &Arc<Engine>, name: &str, args: &Value) -> Result<Value> {
                         .map(|i| (i.what, i.name))
                         .collect(),
                 };
-                Ok(s.update(&all)
-                    .into_iter()
+                Ok(s.update(&all))
+            })
+            .await?;
+            for (w, n, _) in r.iter().filter(|(_, _, r)| matches!(r, Ok(true))) {
+                e.check_soon(*w, n, "", true);
+            }
+            e.roles_changed();
+            Ok(json!(
+                r.into_iter()
                     .map(|(w, n, r)| match r {
                         Ok(new) => json!({"what":w,"name":n,"updated":new}),
                         Err(e) => json!({"what":w,"name":n,"error":crate::plain::error(&e)}),
                     })
-                    .collect::<Vec<_>>())
-            })
-            .await?;
-            e.roles_changed();
-            Ok(json!(r))
+                    .collect::<Vec<_>>()
+            ))
         }
         "store.set" => {
             let name = a.text("name")?;
-            ensure!(e.roles.store.has(What::Mcp, name) || e.roles.store.has(What::Plugin, name), tr!("the store has no {0}", name));
-            blocking(|| e.roles.store.set_values(name, &a.pairs("values")))?;
+            let s = store();
+            let item = [What::Mcp, What::Plugin].into_iter().find(|w| s.has(*w, name)).map(|w| (w, name.to_string()));
+            // A server inside a plugin has a sign-in of its own.
+            let item = item.or_else(|| s.server(name).ok()?.1.map(|(_, p)| (What::Plugin, p.name)));
+            let (what, owner) = item.with_context(|| tr!("the store has no {0}", name))?;
+            let had = s.values(name);
+            blocking(|| s.set_values(name, &a.pairs("values")))?;
+            if s.values(name) != had {
+                e.check_soon(what, &owner, "", true);
+            }
             e.roles_changed();
             ok()
         }
         "store.try" => {
-            let tools = e.try_server(a.text("name")?).await?;
-            Ok(json!(tools.iter().map(|t| json!({"name":t["name"],"about":clip(t["description"].as_str().unwrap_or(""), 600)})).collect::<Vec<_>>()))
+            let name = a.text("name")?;
+            let r = e.try_server(name).await;
+            // What is written about it has to go with what just happened.
+            let what = if e.roles.store.has(What::Mcp, name) { What::Mcp } else { What::Plugin };
+            let owner = e.roles.store.owner(name);
+            if r.is_ok() != e.proof(what, &owner).is_some_and(|p| p.stage == "works") && e.roles.store.has(what, &owner) {
+                e.check_soon(what, &owner, "", true);
+            }
+            Ok(json!(
+                r?.tools.iter().map(|t| json!({"name":t["name"],"about":clip(t["description"].as_str().unwrap_or(""), 600)})).collect::<Vec<_>>()
+            ))
+        }
+        "store.check" => {
+            let name = a.text("name")?;
+            let what = e.roles.store.kind_of(name, a.opt("what"))?;
+            // Pressed again while it is under way, nothing more is to be done.
+            if e.proof(what, name).is_none_or(|p| p.stage != "checking") {
+                e.check_soon(what, name, "", true);
+            }
+            ok()
+        }
+        "store.fix" => {
+            let name = a.text("name")?;
+            let what = e.roles.store.kind_of(name, a.opt("what"))?;
+            blocking(|| e.decide_fix(what, name, !a.flag("no").unwrap_or(false)))?;
+            ok()
+        }
+        "store.read" => {
+            let (s, source) = (store(), a.text("source")?.to_string());
+            let id = slow(move || if s.waits(&source) { Ok(source) } else { Ok(s.look(&source)?.id) }).await?;
+            let read = e.read_guides(&id).await?;
+            Ok(json!({"id":id,"guides":read}))
+        }
+        "store.recipes" => {
+            let all = blocking(|| e.roles.store.recipes());
+            Ok(json!(all.into_iter().filter(|r| a.opt("name").is_none_or(|n| r.name == n)).map(|r| json!(r)).collect::<Vec<_>>()))
+        }
+        "store.forget" => {
+            blocking(|| e.roles.store.forget_recipe(a.text("id")?))?;
+            e.roles_changed();
+            ok()
         }
         "store.tune" => {
             blocking(|| e.roles.store.tune(a.text("name")?, a.list("tools"), a.list("write")))?;
@@ -1029,6 +1113,7 @@ const KNOWN: &[(&str, &str)] = &[
     ("archive_after_days", tr!("Put conversations away after this many days without a word (0: never)")),
     ("archive_when_taken", tr!("Put a conversation away once you took its result")),
     ("learn_roles", tr!("Improve roles after missions that did not go smoothly")),
+    ("read_guides", tr!("Let an AI read instructions in the toolbox and suggest repairs for what does not start")),
     ("quota_reserve_percent", tr!("Give an account no new work once this much of it is used (%)")),
     ("official_only", tr!("Only use genuine AI programs that nobody has altered")),
     ("key_in_file", tr!("Keep the key to the encrypted logins in a file instead of this computer's password store")),
@@ -1129,6 +1214,22 @@ async fn doctor(e: &Arc<Engine>) -> Result<Value> {
 }
 
 /// What Rolica suggests itself is described in the user's language.
+/// How something in the store fares, for people. The change that waits is shown as the lines before and after.
+fn proof(p: &Proof) -> Value {
+    let mut v = json!({"stage":p.stage,"why":p.why,"detail":p.detail,"tools":p.tools,"notes":p.notes,"at":p.at});
+    if let Some(f) = &p.fix {
+        let new = |a: &std::collections::BTreeMap<String, String>, b: &std::collections::BTreeMap<String, String>| -> Vec<String> {
+            b.iter().filter(|(k, v)| a.get(*k) != Some(v)).map(|(k, v)| format!("{k}={v}")).collect()
+        };
+        v["fix"] = json!({
+            "server":f.server,"why":f.why,"by":crate::setup::title(&f.by),"was":f.was.runs(),"now":f.now.runs(),
+            "env":new(&f.was.env, &f.now.env),"headers":new(&f.was.headers, &f.now.headers),
+            "needs":f.now.needs.iter().filter(|n| !f.was.needs.contains(n)).collect::<Vec<_>>(),
+        });
+    }
+    v
+}
+
 fn familiar(mut items: Value) -> Value {
     let say = |v: &mut Value| {
         for k in ["title", "about"] {

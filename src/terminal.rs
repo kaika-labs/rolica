@@ -251,6 +251,15 @@ impl Call {
         {
             args["project"] = p;
         }
+        // Whoever sits here sees what will be started before it is.
+        if action.name == "store.add" && !json && std::io::stdin().is_terminal() && !t(&args, "source").starts_with("stg_") {
+            let found = c.act("store.look", json!({"source":args["source"]}))?;
+            show("store.look", &found);
+            if found["offers"].as_array().is_none_or(Vec::is_empty) || !yes(tr!("Install it and start it once to see whether it works?"))? {
+                return Ok(());
+            }
+            args["source"] = found["id"].clone();
+        }
         let v = c.act(action.name, args.clone())?;
         if json {
             println!("{}", serde_json::to_string_pretty(&v)?);
@@ -258,6 +267,16 @@ impl Call {
         }
         match action.name {
             "setup.install" => follow(&c, &strings(&args["names"])),
+            "store.add" | "store.check" | "store.fix" | "store.update" | "store.set" if args["no"] != json!(true) => {
+                if action.name == "store.add" || action.name == "store.update" {
+                    show(action.name, &v);
+                }
+                let named: Vec<String> = match v.as_array() {
+                    Some(l) => l.iter().map(|x| t(x, "name").to_string()).collect(),
+                    None => vec![t(&args, "name").into()],
+                };
+                checked(&c, &named)
+            }
             "store.login" => {
                 let url = v["url"].as_str().unwrap_or("");
                 say!("Open this page to sign in:\n{0}", url);
@@ -700,13 +719,60 @@ fn show(name: &str, v: &Value) {
         }
         "store.look" => {
             println!("{} ({})", t(v, "source"), t(v, "id"));
-            for o in v["offers"].as_array().into_iter().flatten().chain(v["list"].as_array().into_iter().flatten()) {
+            let offers = v["offers"].as_array().cloned().unwrap_or_default();
+            // A list of many things is only of use where nothing was found directly.
+            let list = v["list"].as_array().filter(|_| offers.is_empty()).cloned().unwrap_or_default();
+            for o in offers.iter().chain(&list) {
                 println!("- {} {}: {}", t(o, "what"), t(o, "name"), cut(t(o, "about"), 160));
+                if !strings(&o["holds"]).is_empty() {
+                    say!("    contains: {0}", strings(&o["holds"]).join(", "));
+                }
+                // In full, whatever its length: this is what one agrees to.
+                strings(&o["runs"]).iter().for_each(|r| say!("    will run or connect to: {0}", r));
                 for n in o["needs"].as_array().into_iter().flatten() {
                     say!("    needs {0}: {1}", t(n, "name"), t(n, "about"));
                 }
+                strings(&o["warns"]).iter().for_each(|w| println!("    ! {w}"));
+                if o["known"].is_object() {
+                    say!("    It was installed before, like this:");
+                    strings(&o["known"]["steps"]).iter().enumerate().for_each(|(i, s)| println!("      {}. {s}", i + 1));
+                }
+            }
+            if !offers.is_empty() {
+                if offers.iter().any(|o| o["odd"] == json!(true)) {
+                    say!("Something here is out of the ordinary. Let an AI read its instructions first: rolica store read {0}", t(v, "id"));
+                }
+                say!("Install: rolica store add {0}", t(v, "id"));
+            }
+        }
+        "store.read" => {
+            for (k, g) in v["guides"].as_object().into_iter().flatten() {
+                println!("{k}: {}", t(g, "about"));
+                for s in g["software"].as_array().into_iter().flatten() {
+                    println!("  {} {}: {}", if s["here"] == json!(true) { "✓" } else { "✗" }, t(s, "name"), t(s, "why"));
+                }
+                for n in g["keys"].as_array().into_iter().flatten() {
+                    say!("    needs {0}: {1}", t(n, "name"), [t(n, "about"), t(n, "where")].join(" ").trim());
+                }
+                strings(&g["warnings"]).iter().for_each(|w| println!("  ! {w}"));
+                if !t(g, "test").is_empty() {
+                    say!("  How to see that it works: {0}", t(g, "test"));
+                }
             }
             say!("Install: rolica store add {0}", t(v, "id"));
+        }
+        "store.recipes" => {
+            for r in &all {
+                println!("{} {} ({})", t(r, "what"), t(r, "name"), t(r, "id"));
+                strings(&r["steps"]).iter().enumerate().for_each(|(i, s)| println!("  {}. {s}", i + 1));
+                if !strings(&r["trouble"]).is_empty() {
+                    say!("  What went wrong on the way:");
+                    strings(&r["trouble"]).iter().for_each(|s| println!("  - {s}"));
+                }
+            }
+            if all.is_empty() {
+                say!("(empty)");
+            }
         }
         "store.try" => table(&all.iter().map(|x| vec![t(x, "name").into(), cut(t(x, "about"), 120)]).collect::<Vec<_>>()),
         "hook.list" => {
@@ -739,10 +805,63 @@ fn show(name: &str, v: &Value) {
 fn items(list: &Value, errors: &Value) {
     let missing = |i: &Value| {
         let m = strings(&i["missing"]);
+        let p = &i["proof"];
+        if m.is_empty() && !matches!(t(p, "stage"), "" | "works") {
+            return stage(p, t(i, "name"));
+        }
         if m.is_empty() { cut(t(i, "about"), 90) } else { tr!("needs: {0} (rolica store set {1} NAME=VALUE)", m.join(", "), t(i, "name")) }
     };
     table(&list.as_array().into_iter().flatten().map(|i| vec![t(i, "what").into(), t(i, "name").into(), missing(i)]).collect::<Vec<_>>());
     strings(errors).iter().for_each(|e| say!("Error: {0}", e));
+}
+
+/// How something fares, in one line.
+fn stage(p: &Value, name: &str) -> String {
+    match t(p, "stage") {
+        "checking" => tr!("being checked… {0}", t(p, "why")),
+        "works" => tr!("works").into(),
+        "key" => tr!("{0} (rolica store set {1} NAME=VALUE)", t(p, "why"), name),
+        "login" => tr!("{0} (rolica store login SERVER)", t(p, "why")),
+        "fix" => tr!("does not start yet; a repair waits for you (rolica store fix {0})", name),
+        "failed" => tr!("does not work: {0}", t(p, "why")),
+        _ => String::new(),
+    }
+}
+
+/// Wait until things are checked and say how it went.
+fn checked(c: &Client, names: &[String]) -> Result<()> {
+    let begun = std::time::Instant::now();
+    let mut said = String::new();
+    loop {
+        let list = c.act("store.list", json!({}))?;
+        let mine: Vec<&Value> =
+            list["items"].as_array().into_iter().flatten().filter(|i| i["proof"].is_object() && names.iter().any(|n| n == t(i, "name"))).collect();
+        if let Some(i) = mine.iter().find(|i| t(&i["proof"], "stage") == "checking") {
+            let now = t(&i["proof"], "why").to_string();
+            if !now.is_empty() && now != said {
+                println!("{}: {now}", t(i, "name"));
+                said = now;
+            }
+            anyhow::ensure!(begun.elapsed() < Duration::from_secs(1200), tr!("The check goes on in the background: rolica store list"));
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        for i in mine {
+            let (p, name) = (&i["proof"], t(i, "name"));
+            println!("{} {name}: {}", if t(p, "stage") == "works" { "✓" } else { "✗" }, stage(p, name));
+            strings(&p["notes"]).iter().for_each(|n| println!("  {n}"));
+            let f = &p["fix"];
+            if f.is_object() {
+                println!("  {}", t(f, "why"));
+                say!("  now:   {0}", t(f, "was"));
+                say!("  after: {0}", t(f, "now"));
+                strings(&f["env"]).iter().chain(&strings(&f["headers"])).for_each(|e| println!("         {e}"));
+            } else if t(p, "stage") == "failed" && !t(p, "detail").is_empty() {
+                println!("{}", cut(t(p, "detail"), 800));
+            }
+        }
+        return Ok(());
+    }
 }
 
 // ---- setup ------------------------------------------------------------------

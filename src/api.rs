@@ -244,6 +244,8 @@ async fn attach(State(e): S, Query(q): Query<HashMap<String, String>>, body: Bod
 async fn shutdown(State(e): S) -> R {
     tokio::spawn(async move {
         e.shutdown().await;
+        // Whoever asked should still get the answer: with nothing running, this is quicker than sending it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
         std::process::exit(0);
     });
     done()
@@ -356,6 +358,10 @@ async fn signed_in(State(e): S, Query(q): Query<HashMap<String, String>>) -> Res
         Some(er) => Err(anyhow::anyhow!("{er} {}", get("error_description"))),
         None => tokio::task::spawn_blocking(move || crate::oauth::finish(&store, &state, &code)).await.unwrap_or_else(|e| Err(e.into())),
     };
+    if let Ok(name) = &r {
+        let what = if e.roles.store.has(crate::store::What::Mcp, name) { crate::store::What::Mcp } else { crate::store::What::Plugin };
+        e.check_soon(what, &e.roles.store.owner(name), "", true);
+    }
     e.db.publish(json!({"type":"roles"}));
     let text = match r {
         Ok(name) => tr!("Signed in to {0}. You can close this page and go back to Rolica.", name),

@@ -135,6 +135,38 @@ fn filled(d: &McpDef, values: &Values, more: &[(String, String)]) -> Result<McpD
     })
 }
 
+/// A server that wants to know who asks.
+#[derive(Debug)]
+pub struct Locked(pub String);
+impl std::fmt::Display for Locked {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Locked {}
+
+/// What a server did when it was tried.
+#[derive(Debug, Default)]
+pub struct Tried {
+    pub tools: Vec<Value>,
+    /// A tool that only reads was called: its name, whether that went well, and what it said.
+    pub called: Option<(String, bool, String)>,
+}
+
+/// A tool that changes nothing by its own word and can be called without telling it anything.
+fn harmless(tools: &[Value]) -> Option<String> {
+    let quiet = |t: &&Value| {
+        t["annotations"]["readOnlyHint"] == true
+            && t["annotations"]["destructiveHint"] != true
+            && t["inputSchema"]["required"].as_array().is_none_or(Vec::is_empty)
+    };
+    let name = |t: &Value| t["name"].as_str().unwrap_or("").to_string();
+    let first = |n: &String| !["whoami", "me", "status", "ping", "list", "get"].iter().any(|w| n.to_lowercase().contains(w));
+    let mut all: Vec<String> = tools.iter().filter(quiet).map(name).filter(|n| !n.is_empty()).collect();
+    all.sort_by_key(first);
+    all.into_iter().next()
+}
+
 type Input = Arc<tokio::sync::Mutex<ChildStdin>>;
 type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
@@ -321,7 +353,7 @@ impl Server {
                     continue;
                 }
                 if status == 401 {
-                    bail!(tr!("the user has to sign in to this MCP server first, in Rolica's toolbox: {0}", name));
+                    return Err(Locked(tr!("the user has to sign in to this MCP server first, in Rolica's toolbox: {0}", name)).into());
                 }
                 let sid = r.headers().get("mcp-session-id").and_then(|s| s.to_str().ok()).map(String::from);
                 let stream = r.headers().get("content-type").and_then(|s| s.to_str().ok()).is_some_and(|t| t.starts_with("text/event-stream"));
@@ -457,9 +489,10 @@ impl Engine {
         Some(r)
     }
 
-    /// Start a server once, outside any run, and list its tools: for the user, before a role gets it.
-    pub async fn try_server(self: &Arc<Self>, name: &str) -> Result<Vec<Value>> {
-        let def = self.roles.store.mcps()?.remove(name).with_context(|| tr!("there is no MCP server {0}", name))?;
+    /// Start a server once, outside any run, list its tools and call one that only reads.
+    /// `name` is a server of the store or PLUGIN-SERVER.
+    pub async fn try_server(self: &Arc<Self>, name: &str) -> Result<Tried> {
+        let (def, plugin) = crate::db::blocking(|| self.roles.store.server(name))?;
         let id = crate::model::new_id("try");
         let dir = self.paths.runs().join(&id);
         let (tmp, cwd) = (dir.join("tmp"), dir.join("work"));
@@ -469,6 +502,11 @@ impl Engine {
         let mut policy = self.plain_policy(&id);
         policy.reveal.extend([dir.clone(), self.roles.store.bundles()]);
         policy.write.extend([tmp.clone(), cwd.clone()]);
+        let mut env = self.env(&tmp, &id);
+        if let Some((at, p)) = &plugin {
+            policy.reveal.push(at.clone());
+            env.extend(self.roles.store.plugin_options(&p.name));
+        }
         let kit = Kit {
             run: id.clone(),
             project: String::new(),
@@ -479,9 +517,9 @@ impl Engine {
             tools: vec![],
             deny: vec![],
             servers: BTreeMap::from([(name.to_string(), McpDef { tools: vec![], ..def })]),
-            plugins: vec![],
+            plugins: plugin.into_iter().collect(),
             policy,
-            env: self.env(&tmp, &id),
+            env,
             cwd,
             dir: dir.clone(),
             data: self.paths.data.clone(),
@@ -495,7 +533,23 @@ impl Engine {
             ensure!(r["error"].is_null(), "{}", r["error"]["message"].as_str().unwrap_or("error"));
             s.tell(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await?;
             let r = s.ask(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})).await?;
-            Ok(r["result"]["tools"].as_array().cloned().unwrap_or_default())
+            let tools = r["result"]["tools"].as_array().cloned().unwrap_or_default();
+            let called = match harmless(&tools) {
+                Some(t) => {
+                    let ask = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":t,"arguments":{}}});
+                    let (ok, said) = match tokio::time::timeout(Duration::from_secs(40), s.ask(&ask)).await {
+                        Ok(Ok(r)) if r["error"].is_null() => {
+                            (r["result"]["isError"] != true, crate::harness::claude::flatten(&r["result"]["content"]))
+                        }
+                        Ok(Ok(r)) => (false, r["error"]["message"].as_str().unwrap_or("error").into()),
+                        Ok(Err(e)) => (false, format!("{e:#}")),
+                        Err(_) => (false, tr!("no answer").into()),
+                    };
+                    Some((t, ok, clip(&said, 500)))
+                }
+                None => None,
+            };
+            Ok(Tried { tools, called })
         };
         let r =
             tokio::time::timeout(Duration::from_secs(180), work).await.unwrap_or_else(|_| bail!(tr!("the server did not answer within 3 minutes")));
@@ -534,6 +588,14 @@ mod tests {
         d.args.push("${REQ_X}".into());
         d.needs.push(need("REQ_X", true, ""));
         assert!(filled(&d, &v, &[]).is_err());
+    }
+    #[test]
+    fn only_harmless_tools_are_tried() {
+        let t = |n: &str, a: Value, need: Value| json!({"name":n,"annotations":a,"inputSchema":{"required":need}});
+        let read = json!({"readOnlyHint":true});
+        assert_eq!(harmless(&[t("delete_all", Value::Null, json!([])), t("search", read.clone(), json!(["q"]))]), None);
+        assert_eq!(harmless(&[t("wipe", json!({"readOnlyHint":true,"destructiveHint":true}), json!([]))]), None);
+        assert_eq!(harmless(&[t("fetch", read.clone(), Value::Null), t("list_pages", read, json!([]))]).unwrap(), "list_pages");
     }
     #[test]
     fn servers_get_few_answers() {

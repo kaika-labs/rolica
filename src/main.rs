@@ -18,6 +18,7 @@ mod gate;
 mod git;
 mod harness;
 mod hooks;
+mod install;
 mod integrate;
 mod launch;
 mod leader;
@@ -104,7 +105,10 @@ enum Cmd {
     #[command(name = "__hook", hide = true)]
     Hook { event: String, call: PathBuf },
     #[command(name = "__fake-server", hide = true)]
-    FakeServer,
+    FakeServer {
+        #[arg(long)]
+        needs: Option<String>,
+    },
     #[command(name = "__fake-agent", hide = true)]
     Fake { script: PathBuf },
 }
@@ -156,7 +160,7 @@ fn start() -> Result<()> {
         }
         Some(Cmd::Hook { event, call }) => return hooks::forward(event, call),
         Some(Cmd::Fake { script }) => return fake::run(script),
-        Some(Cmd::FakeServer) => return fake::serve(),
+        Some(Cmd::FakeServer { needs }) => return fake::serve(needs.clone()),
         _ => {}
     }
     tracing_subscriber::fmt()
@@ -202,7 +206,7 @@ fn start() -> Result<()> {
         Cmd::Login { cli, way } => terminal::login(&paths, &cli, way.as_deref().unwrap_or("")),
         Cmd::Completions { shell } => Ok(std::io::Write::write_all(&mut std::io::stdout(), &shells::completions(&shell)?)?),
         Cmd::Mcp => terminal::bridge(&paths),
-        Cmd::Sandbox { .. } | Cmd::Probe { .. } | Cmd::Hook { .. } | Cmd::Fake { .. } | Cmd::FakeServer => unreachable!(),
+        Cmd::Sandbox { .. } | Cmd::Probe { .. } | Cmd::Hook { .. } | Cmd::Fake { .. } | Cmd::FakeServer { .. } => unreachable!(),
     }
 }
 

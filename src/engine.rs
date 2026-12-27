@@ -120,6 +120,8 @@ pub struct Engine {
     pub looked: Mutex<HashMap<String, Instant>>,
     /// CLIs whose origin is being looked up, and who writes down the answers.
     pub checking: Mutex<HashSet<String>>,
+    /// Things of the store that are being checked, and whether they have to be checked once more after that.
+    pub proving: Mutex<HashMap<String, bool>>,
     pub origins: Mutex<()>,
     stopping: AtomicBool,
 }
@@ -202,6 +204,7 @@ impl Engine {
             tickets: Default::default(),
             previews: Default::default(),
             setups: Default::default(),
+            proving: Default::default(),
             newest: Default::default(),
             looked: Default::default(),
             checking: Default::default(),
@@ -301,6 +304,7 @@ impl Engine {
             tracing::error!("the keys of the servers stay as they are: {e:#}");
         }
         self.recover()?;
+        self.resume_checks();
         let me = self.clone();
         tokio::spawn(async move {
             let mut pruned: Option<Instant> = None;
