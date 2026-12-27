@@ -244,6 +244,8 @@ async fn attach(State(e): S, Query(q): Query<HashMap<String, String>>, body: Bod
 async fn shutdown(State(e): S) -> R {
     tokio::spawn(async move {
         e.shutdown().await;
+        // Whoever asked should still get the answer: with nothing running, this is quicker than sending it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
         std::process::exit(0);
     });
     done()
