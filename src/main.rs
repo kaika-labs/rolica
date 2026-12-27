@@ -292,7 +292,9 @@ async fn serve(paths: Paths) -> Result<()> {
     e.start()?;
     config::write_private(&paths.daemon_file(), json!({"url":url,"pid":std::process::id()}).to_string().as_bytes())?;
     tracing::info!("Rolica {} at {url}", env!("CARGO_PKG_VERSION"));
-    change::proven(paths.clone());
+    // A window that is open already asks then how it ended.
+    let here = e.clone();
+    change::proven(paths.clone(), move || here.db.publish(serde_json::json!({"type":"update"})));
     let stop = e.clone();
     let signals = async move {
         os::asked_to_stop().await;

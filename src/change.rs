@@ -114,10 +114,18 @@ fn sync_dir(d: &Path) {
 }
 
 /// Copy a file and wait until it is on the disk.
+/// Down to the disk with it. Windows does that only for one that may write, which a read-only file does not allow.
+fn flush(f: &Path) -> Result<()> {
+    match File::options().write(true).open(f) {
+        Ok(f) => f.sync_all()?,
+        Err(_) if cfg!(windows) => {}
+        Err(_) => File::open(f)?.sync_all()?,
+    }
+    Ok(())
+}
 fn copy_file(from: &Path, to: &Path) -> Result<()> {
     std::fs::copy(from, to).with_context(|| format!("copy {}", from.display()))?;
-    File::options().write(true).open(to).or_else(|_| File::open(to))?.sync_all()?;
-    Ok(())
+    flush(to)
 }
 
 /// What a program calls its version. It has to run for that.
@@ -314,7 +322,7 @@ fn save(paths: &Paths, version: &str) -> Result<String> {
     // One file is easier to bring back than two. A damaged one stays as it is.
     if part.join("rolica.db-wal").exists() {
         let _ = rusqlite::Connection::open(part.join("rolica.db")).and_then(|c| c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())));
-        File::open(part.join("rolica.db"))?.sync_all()?;
+        flush(&part.join("rolica.db"))?;
     }
     let program = os::program(&paths.home);
     if program.is_file() {
@@ -496,8 +504,9 @@ pub fn install(paths: &Paths) -> Result<PathBuf> {
 }
 
 fn done(paths: &Paths, j: &Journal) -> Result<()> {
-    Journal::close(paths)?;
+    // First the note: whoever waits for the end of the journal reads it.
     note(paths, &j.from, &j.to, "");
+    Journal::close(paths)?;
     prune(paths, &j.backup);
     let _ = os::wipe(&paths.data.join("new"));
     Ok(())
@@ -508,22 +517,27 @@ fn back(paths: &Paths, mut j: Journal, why: &str) -> Result<()> {
     j.why = why.into();
     eprintln!("{}", local(&tr!("{0}\nGoing back to how it was…", why)));
     let to = os::program(&paths.home);
+    let went_back = tr!("Rolica {0} could not be used, so version {1} is back, with all data. The reason: {2}", j.to, j.from, why);
     let r = j.enter(paths, Stage::Back).and_then(|_| {
         let lock = stop(paths)?;
         let from = backups(paths).join(&j.backup);
         return_data(paths, &from, Some(&from.join("after")))?;
         return_program(paths, &mut j)?;
+        // Before it starts, so that its window can tell.
+        note(paths, &j.from, &j.to, &went_back);
         Journal::close(paths)?;
         drop(lock);
         wake(paths, &to, None)
     });
     let why = match &r {
-        Ok(()) => tr!("Rolica {0} could not be used, so version {1} is back, with all data. The reason: {2}", j.to, j.from, why),
+        Ok(()) => went_back,
         Err(e) => {
             tr!("Rolica {0} could not be used ({1}), and going back is not finished: {2}. Open Rolica again to go on.", j.to, why, format!("{e:#}"))
         }
     };
-    note(paths, &j.from, &j.to, &why);
+    if r.is_err() {
+        note(paths, &j.from, &j.to, &why);
+    }
     prune(paths, &j.backup);
     let _ = os::wipe(&paths.data.join("new"));
     bail!(why)
@@ -617,9 +631,11 @@ pub fn may_serve(paths: &Paths) -> Result<()> {
 }
 
 /// The server runs, so if whoever put it here is gone, there is nothing left to go back from.
-pub fn proven(paths: Paths) {
+pub fn proven(paths: Paths, told: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
+        let mut changed = false;
         while let Some(j) = Journal::read(&paths) {
+            changed = true;
             std::thread::sleep(Duration::from_secs(3));
             if !matches!(j.stage, Stage::Swap | Stage::Start) || j.to != MINE {
                 return;
@@ -629,6 +645,9 @@ pub fn proven(paths: Paths) {
             {
                 let _ = done(&paths, &j);
             }
+        }
+        if changed {
+            told();
         }
     });
 }

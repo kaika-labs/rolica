@@ -1,6 +1,6 @@
 #!/bin/sh
 # Pack a build the way the release does, install it into a home of its own, start it, run the installer once more,
-# and take it off again.
+# update it while it runs, and take it off again.
 #   tests/install.sh path/to/rolica[.exe]
 set -eu
 exe="$1"
@@ -20,7 +20,8 @@ case "$exe" in
         server=$!
         trap 'kill $server; rm -rf "$dir" 2>/dev/null || true' EXIT
         sleep 2
-        again() { ROLICA_FROM=http://127.0.0.1:8917 powershell -NoProfile -ExecutionPolicy Bypass -File "$top/install.ps1"; }
+        export ROLICA_FROM=http://127.0.0.1:8917
+        again() { powershell -NoProfile -ExecutionPolicy Bypass -File "$top/install.ps1"; }
         again
         rolica="$LOCALAPPDATA/Programs/Rolica/rolica.exe"
         ;;
@@ -34,7 +35,8 @@ case "$exe" in
         unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME DBUS_SESSION_BUS_ADDRESS ROLICA_HOME
         mkdir -m 700 "$dir/run"
         export HOME="$dir/home" XDG_RUNTIME_DIR="$dir/run" DISPLAY= WAYLAND_DISPLAY= ROLICA_PORT=8918
-        again() { ROLICA_FROM="file://$dir/pkg" sh "$top/install.sh"; }
+        export ROLICA_FROM="file://$dir/pkg"
+        again() { sh "$top/install.sh"; }
         again
         rolica="$HOME/.local/bin/rolica"
         # What the list of applications shows holds none of the marks that Rolica puts around its texts.
@@ -49,6 +51,12 @@ esac
 "$rolica" setup status
 "$rolica" rules set "always be kind"
 again | grep -Eq "is the newest version|la ban moi nhat|là bản mới nhất" || { echo "the second run does not say that it is the newest"; exit 1; }
+"$rolica" update | grep -Eq "is the newest version|là bản mới nhất" || { echo "update does not say that it is the newest"; exit 1; }
+# While it runs, its program is replaced and it starts again; the data is there, and a copy of it as well.
+"$rolica" update --again
+"$rolica" status | grep -q "Rolica .* http"
+"$rolica" rules show | grep -q "always be kind" || { echo "the update lost the data"; exit 1; }
+"$rolica" restore --list | grep -q rolica || "$rolica" restore --list | grep -q Rolica || { echo "the update kept no copy"; exit 1; }
 "$rolica" uninstall --dry-run
 [ -e "$rolica" ] || { echo "a dry run removed the program"; exit 1; }
 "$rolica" uninstall --keep-data --yes
