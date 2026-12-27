@@ -410,7 +410,12 @@ fn survives_a_crash() {
     assert!(live.contains("half.txt"), "work in progress is visible: {live}");
     w.kill();
     w.start();
-    assert!(!alive(pid), "the orphan was stopped");
+    // The signal was sent before the start was over; the system may take a moment to act on it.
+    let begun = std::time::Instant::now();
+    while alive(pid) {
+        assert!(begun.elapsed() < Duration::from_secs(5), "the orphan was not stopped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let m = w.review();
     let s = w.get("/api/state");
     assert_eq!(World::runs(&s, "one")[0]["status"], "interrupted");

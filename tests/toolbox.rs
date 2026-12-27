@@ -171,9 +171,6 @@ fn instructions_are_read_first() {
         "keys":[{"name":"WEATHER_KEY","about":"Key","where":"https://weather.example/keys"},{"name":"MADE_UP","about":"x"}],"warnings":["It sends your place."],"test":"Ask it."});
     let rules = vec![json!({"match":"named weather","times":1,"steps":[{"say":format!("Here:\n```json\n{guide}\n```")}]})];
     let w = World::new(vec![rules], "translator = \"fake1\"\n");
-    let ready =
-        |s: &Value, k: &str, by: &str, v: &str| s[k].as_array().unwrap().iter().any(|h| h[by] == v && (k == "project" || h["status"] == "ok"));
-    w.wait("the AI", |s| ready(s, "harness", "name", "fake1") && ready(s, "project", "id", "desk"));
     let d = w.path().join("weather");
     std::fs::create_dir_all(d.join(".claude-plugin")).unwrap();
     std::fs::write(
@@ -338,4 +335,27 @@ fn a_recipe_has_no_keys() {
     let r = w.act("store.recipes", json!({})).unwrap();
     assert_eq!(r.as_array().unwrap().len(), 1);
     assert!(!r.to_string().contains("zx81zx"), "{r}");
+}
+
+/// Right after the first start, the folder that an AI works in is still being made. What comes in then waits for it.
+#[cfg(unix)]
+#[test]
+fn an_ai_that_is_not_ready_yet() {
+    use std::os::unix::fs::PermissionsExt;
+    let rules = vec![json!({"match":"DEMO_TOKEN is required","steps":[{"say":json!({"cause":"It needs a key.",
+        "fix":{"env":{"DEMO_TOKEN":"${DEMO_TOKEN}"},"needs":[{"name":"DEMO_TOKEN","about":"Key","secret":true}]}}).to_string()}]})];
+    let w = World::prepare(vec![rules], "translator = \"fake1\"\n", |d| {
+        let git = std::process::Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout;
+        let slow = d.join("home/.local/bin/git");
+        std::fs::create_dir_all(slow.parent().unwrap()).unwrap();
+        let text = "#!/bin/sh\ncase \" $* \" in *\" init \"*) sleep 4 ;; esac\nexec 'GIT' \"$@\"\n";
+        std::fs::write(&slow, text.replace("GIT", String::from_utf8_lossy(&git).trim())).unwrap();
+        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    });
+    let desk = || w.get("/api/state")["project"].as_array().unwrap().iter().any(|p| p["id"] == "desk");
+    assert!(!desk(), "this test is about the time before");
+    w.act("store.add", json!({"source":server(json!(["__fake-server", "--needs", "DEMO_TOKEN"]))})).unwrap();
+    let p = proof(&w, "demo");
+    assert_eq!((&p["stage"], &p["why"]), (&json!("fix"), &json!("It needs a key.")), "{p}\n{}", w.log());
+    assert!(desk());
 }

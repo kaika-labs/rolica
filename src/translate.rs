@@ -220,6 +220,24 @@ impl Engine {
         Err(why)
     }
 
+    /// Wait for an AI while it is not known yet which ones are there: after the start, or while one is looked at.
+    pub async fn await_ai(&self) {
+        let unknown = || {
+            self.project(DESK).is_err()
+                || self
+                    .cfg
+                    .harness
+                    .iter()
+                    .any(|(n, h)| h.enabled && self.db.find::<HarnessState>(n).ok().flatten().is_none_or(|s| s.status == "checking"))
+        };
+        for _ in 0..240 {
+            if self.translator(&[]).is_some() || !unknown() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
     /// The CLI that translates: the one from the settings, or the first with a small model and some quota left.
     fn translator(&self, avoid: &[String]) -> Option<String> {
         let named = self.cfg.translator.split(':').next().unwrap_or("").to_string();

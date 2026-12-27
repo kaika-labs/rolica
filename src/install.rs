@@ -1100,6 +1100,7 @@ impl Engine {
             sheets(&papers),
         );
         let system = REPAIR.replace("LANGUAGE", lang::english_name(&lang::current()));
+        self.await_ai().await;
         match self.ask_small(&system, &prompt, |s| object(s).filter(|v| v["cause"].is_string())).await {
             Ok((v, by)) => {
                 let cause = plain_text(&v["cause"], 600);
@@ -1164,6 +1165,7 @@ impl Engine {
                 sheets(&papers)
             );
             let system = READ.replace("LANGUAGE", lang::english_name(&lang::current()));
+            self.await_ai().await;
             let read = self.ask_small(&system, &prompt, |s| object(s).filter(|v| v["about"].is_string())).await;
             let (v, by) = read.map_err(|why| {
                 anyhow::anyhow!(if why.is_empty() {
