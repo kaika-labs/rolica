@@ -175,7 +175,7 @@ fn difficulty_chooses_the_model() {
     w.act("cli.models", json!({"name":"fake1","picks":["easy other low","hard deep xhigh"]})).unwrap();
     w.act("cli.models", json!({"name":"fake2","picks":["easy house","normal other medium","hard deep max"]})).unwrap();
     w.say("plan it");
-    let s = w.wait("a plan", |s| s["mission"][0]["status"] == "awaiting_approval");
+    let s = w.wait("a plan with its tasks", |s| s["mission"][0]["status"] == "awaiting_approval" && s["task"].as_array().unwrap().len() == 3);
     let id = s["mission"][0]["id"].clone();
     let who = w.act("mission.show", json!({"id":id})).unwrap()["who"].clone();
     let of = |k: &str| {

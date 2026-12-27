@@ -21,8 +21,21 @@ use std::{
 };
 
 /// What Rolica puts into its two folders. Only where such a folder is a link to one of the user's is this asked.
-const SETTINGS: &[&str] =
-    &["bundles", "config.toml", "context.md", "hooks.toml", "mcps.toml", "plugins", "roles", "skills", "store.toml", "vault.key"];
+/// All that Rolica itself puts into its two folders, or how it begins. What is not here is not saved, and may be the user's.
+pub const SETTINGS: &[&str] = &[
+    "bundles",
+    "config.toml",
+    "context.md",
+    "fixes.toml",
+    "hooks.toml",
+    "mcps.toml",
+    "plugins",
+    "recipes",
+    "roles",
+    "skills",
+    "store.toml",
+    "vault.key",
+];
 const DATA: &[&str] = &[
     "attached",
     "backups",
@@ -190,7 +203,7 @@ pub fn look(paths: &Paths) -> Result<Value> {
     Ok(json!({
         "results":results,"open":open,"branches":branches,
         "program":program,"config":paths.config,"data":paths.data,
-        "program_bytes":size(&program),"data_bytes":config + data,"tools_bytes":tools,
+        "program_bytes":size(&program),"data_bytes":if paths.config == paths.data { data } else { config + data },"tools_bytes":tools,
         "links":links(paths),
     }))
 }
@@ -301,8 +314,13 @@ fn steps(paths: &Paths, erase: bool, lock: std::fs::File) -> Vec<String> {
     }
     drop(lock);
     let named = Paths::named().unwrap_or((paths.config.clone(), paths.data.clone()));
+    let links = [named.0.clone(), named.1.clone()];
     for (name, real, inside) in [(named.0, &paths.config, SETTINGS), (named.1, &paths.data, DATA)] {
         fail(real.display().to_string(), erase_folder(&name, real, inside));
+    }
+    // Links that lead nowhere any more, also when both led to the same place.
+    for name in links.iter().filter(|n| n.is_symlink() && !n.exists()) {
+        let _ = os::wipe(name);
     }
     if let Some(root) = std::env::var_os("ROLICA_HOME") {
         let _ = std::fs::remove_dir(root); // only when it is empty
@@ -311,6 +329,9 @@ fn steps(paths: &Paths, erase: bool, lock: std::fs::File) -> Vec<String> {
 }
 
 /// One of Rolica's own two folders. Where the user made it a link, only what is Rolica's goes from the folder behind it.
+fn listed(list: &[&str], name: &str) -> bool {
+    list.iter().any(|i| name == *i || i.ends_with('.') && name.starts_with(i) || name.strip_prefix(i).is_some_and(|r| r.starts_with(['.', '-'])))
+}
 fn erase_folder(name: &Path, real: &Path, inside: &[&str]) -> Result<()> {
     // The user chose this place, and may have other things there.
     let linked = name.is_symlink() || std::env::var_os("ROLICA_HOME").is_some();
@@ -320,8 +341,7 @@ fn erase_folder(name: &Path, real: &Path, inside: &[&str]) -> Result<()> {
         }
         for e in std::fs::read_dir(real)?.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            if inside.iter().any(|i| n == *i || i.ends_with('.') && n.starts_with(i) || n.strip_prefix(i).is_some_and(|r| r.starts_with(['.', '-'])))
-            {
+            if listed(inside, &n) {
                 os::wipe(&e.path())?;
             }
         }
@@ -340,18 +360,20 @@ fn erase_folder(name: &Path, real: &Path, inside: &[&str]) -> Result<()> {
     once()
 }
 
+/// Where settings and data are. On macOS that is one folder.
+fn places(paths: &Paths) -> String {
+    let mut all = vec![os::tilde(&paths.config, &paths.home), os::tilde(&paths.data, &paths.home)];
+    all.dedup();
+    all.join(", ")
+}
+
 /// What is said before and after, line by line.
 fn lines(paths: &Paths, v: &Value, erase: bool) -> Vec<String> {
     let mb = |k: &str| v[k].as_u64().unwrap_or(0).div_ceil(1 << 20);
     let home = |p: &Value| os::tilde(Path::new(p.as_str().unwrap_or("")), &paths.home);
     let mut out = vec![tr!("The program and its icon, and what was added for them to the files of your shells ({0} MB)", mb("program_bytes"))];
     if erase {
-        out.push(tr!(
-            "Conversations, settings, logins kept by Rolica, undo history and backups: {0} and {1} ({2} MB)",
-            home(&v["config"]),
-            home(&v["data"]),
-            mb("data_bytes")
-        ));
+        out.push(tr!("Conversations, settings, logins kept by Rolica, undo history and backups: {0} ({1} MB)", places(paths), mb("data_bytes")));
         out.extend(v["links"].as_array().into_iter().flatten().map(|l| tr!("The command {0}, which Rolica fetched", home(l))));
         out.push(tr!("Working copies and finished branches of Rolica in your projects").into());
     }
@@ -397,7 +419,7 @@ pub fn from_terminal(paths: &Paths, w: Wish) -> Result<()> {
         println!("  - {}", local(&l));
     }
     if !erase {
-        say!("This stays: {0} and {1}", os::tilde(&paths.config, &paths.home), os::tilde(&paths.data, &paths.home));
+        say!("This stays: {0}", places(paths));
     }
     say!("Your projects, the folder Rolica in your personal folder, and the AI programs with their own logins are never touched.");
     let branches = v["branches"].as_array().cloned().unwrap_or_default();
@@ -470,4 +492,29 @@ pub fn from_server(paths: &Paths, erase: bool) -> Result<()> {
     }
     let _ = std::fs::remove_file(&log);
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A name that is missing in the lists would not be in the copies before an update, and be left behind by an uninstallation.
+    #[test]
+    fn the_lists_name_everything() {
+        let name = regex::Regex::new(r#"(?:\.|\b)(config|data)(?:\(\))?\s*\.join\((?:format!\()?"([a-z][^"/{]*)"#).unwrap();
+        let mut seen = 0;
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().flatten().filter(|f| f.path().is_file()) {
+            // There it is the folder where every program has its settings.
+            if f.file_name() == "shells.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(f.path()).unwrap();
+            for c in name.captures_iter(text.split("#[cfg(test)]\nmod ").next().unwrap()) {
+                let list = if &c[1] == "config" { SETTINGS } else { DATA };
+                assert!(listed(list, &c[2]), "{} of {:?} is not in the list", &c[2], f.file_name());
+                seen += 1;
+            }
+        }
+        assert!(seen > 40, "{seen}");
+    }
 }

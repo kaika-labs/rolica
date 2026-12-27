@@ -5,7 +5,9 @@
 use crate::{
     config::Paths,
     lang::{self, local},
-    os, setup,
+    os,
+    remove::SETTINGS,
+    setup,
     terminal::{Client, Server},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -271,11 +273,13 @@ fn half_done(paths: &Paths) {
 }
 
 /// The settings with what links there lead to, except the key: next to the data it would open what is encrypted there.
+/// Of the folder with the settings only these: on macOS the data lies in the same one.
 fn copy_config(from: &Path, to: &Path, depth: usize) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)?.flatten() {
         let (p, name) = (e.path(), e.file_name());
-        if depth == 0 && name.to_string_lossy().starts_with("vault.") {
+        let name = name.to_string_lossy().into_owned();
+        if depth == 0 && (name == "vault.key" || !SETTINGS.contains(&&*name)) {
             continue;
         }
         if p.is_file() {
@@ -424,7 +428,8 @@ pub fn day(at: &Value) -> String {
 fn room(paths: &Paths, program: u64) -> Result<()> {
     let to = os::program(&paths.home);
     let data: u64 = ["", "-wal"].iter().map(|e| os::size_of(&paths.data.join(format!("rolica.db{e}")))).sum();
-    let need = ((program + os::size_of(&to) + 3 * data + os::size_of(&paths.config)) >> 20) + 30;
+    let settings: u64 = SETTINGS.iter().map(|s| os::size_of(&paths.config.join(s))).sum();
+    let need = ((program + os::size_of(&to) + 3 * data + settings) >> 20) + 30;
     let bin = to.ancestors().find(|d| d.exists()).unwrap_or(&to).to_path_buf();
     for (dir, need) in [(&paths.data, need), (&bin, (program >> 20) + 10)] {
         if let Some(free) = os::free_mb(dir) {

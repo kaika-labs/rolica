@@ -322,7 +322,7 @@ Nút trên trang, `rolica update` và `install.sh`/`install.ps1` chỉ khác nha
 3. Trước khi sao lưu phải lấy được `data/lock`, tức máy chủ cũ đã dừng hẳn. Khoá được giữ tới lúc khởi động bản mới, nên cầu `rolica mcp` không chen vào được.
 4. Bản mới đạt khi `/api/health` hai lần báo đúng phiên bản. Máy chủ chạy ổn cũng tự đóng nhật ký (`proven`).
 
-`Client::ensure` gọi `settle` khi thấy còn nhật ký, nên lần mở sau làm nốt việc dở. Bản sao lưu nằm ở `data/backups/<giây>-<phiên bản>/`, giữ hai bản, không có `vault.*` và `tools/`; vì vậy quay lại không đè đăng nhập mới bằng token cũ. Khi ổ đĩa hết chỗ giữa chừng, việc quay lại đổi tên tệp thay vì chép.
+`Client::ensure` gọi `settle` khi thấy còn nhật ký, nên lần mở sau làm nốt việc dở. Bản sao lưu nằm ở `data/backups/<giây>-<phiên bản>/`, giữ hai bản, không có `vault.*` và `tools/` (trên macOS cài đặt và dữ liệu chung một thư mục, nên chỉ những tên trong `remove::SETTINGS` được chép); vì vậy quay lại không đè đăng nhập mới bằng token cũ. Khi ổ đĩa hết chỗ giữa chừng, việc quay lại đổi tên tệp thay vì chép.
 
 Khi viết phần này, đừng quên: việc trong `change.rs` phải làm lại được từ đầu ở mọi bước, vì có thể mất điện ở bất kỳ dòng nào. `ROLICA_DIE_AT=<bước>` làm chương trình tự chết ở bước đó để thử.
 

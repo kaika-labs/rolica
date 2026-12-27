@@ -57,6 +57,11 @@ again | grep -Eq "is the newest version|la ban moi nhat|là bản mới nhất" 
 "$rolica" status | grep -q "Rolica .* http"
 "$rolica" rules show | grep -q "always be kind" || { echo "the update lost the data"; exit 1; }
 "$rolica" restore --list | grep -q rolica || "$rolica" restore --list | grep -q Rolica || { echo "the update kept no copy"; exit 1; }
+case "$exe" in
+    *.exe) ;;
+    # On macOS settings and data share a folder, and only the settings belong in the copy.
+    *) [ -z "$(find "$HOME" -path '*/backups/*/config/*' \( -name '*.token' -o -name tools -o -name backups -o -name 'rolica.db*' -o -name 'vault*' \))" ] || { echo "too much in the copy"; exit 1; } ;;
+esac
 "$rolica" uninstall --dry-run
 [ -e "$rolica" ] || { echo "a dry run removed the program"; exit 1; }
 "$rolica" uninstall --keep-data --yes

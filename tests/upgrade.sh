@@ -59,6 +59,8 @@ enter() {
     unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME XDG_DATA_HOME ZDOTDIR ROLICA_HOME ROLICA_EXE ROLICA_DIE_AT CODEX_HOME
     export ROLICA_FROM="file://$root/pkg/next" NO_PROXY=127.0.0.1
     r="$HOME/.local/bin/rolica" data="$HOME/.local/share/rolica" conf="$HOME/.config/rolica"
+    # As on macOS, where settings and data are in one folder.
+    if [ "$1" = onefolder ]; then mkdir -p "$data" "$HOME/.config"; ln -sfn "$data" "$conf"; fi
     if [ "$1" = portable ]; then export ROLICA_HOME="$HOME/box"; data="$ROLICA_HOME/data" conf="$ROLICA_HOME/config"; fi
     mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$root/$1/first"; chmod 700 "$XDG_RUNTIME_DIR"
     printf '#!/bin/sh\nexit 1\n' >"$root/$1/first/gh"; 
@@ -308,6 +310,19 @@ scene_keep() {
     ROLICA_DIE_AT=remove "$r" uninstall --yes --keep-data >/dev/null 2>&1 && die "it lives on"
     "$r" up --no-open >"$HOME/out" 2>&1 && die "it starts"; [ ! -e "$r" ] && [ ! -e "$data/change.json" ] || die "not finished: $(cat "$HOME/out")"
 }
+scene_onefolder() {
+    lived onefolder; mkdir -p "$data/tools/codex"; echo big >"$data/tools/codex/file"
+    refused migrate "bring older records up to date"; grep -q RENEWED "$data/vault.json" || die "the logins went back"
+    grep -v RENEWED "$data/vault.json" >"$HOME/v"; cat "$HOME/v" >"$data/vault.json"; same
+    ROLICA_FROM="file://$root/pkg/now" sh "$top/install.sh" >"$HOME/out" 2>&1 || die "$(cat "$HOME/out")"
+    running "$now"; same
+    b="$data/backups/$(ls "$data/backups" | sort -n | tail -1)"
+    [ "$(ls "$b/config" | tr '\n' ' ')" = "config.toml context.md roles skills " ] || die "in the backup: $(ls "$b/config")"
+    "$r" uninstall --yes --keep-data >/dev/null || die "keep"; [ -s "$data/rolica.db" ] && [ -s "$data/config.toml" ] || die "data is gone"
+    "$root/bin/now" install >/dev/null 2>&1; "$r" up --no-open >/dev/null; same
+    "$r" uninstall --yes --delete-data >"$HOME/out" 2>&1 || die "$(cat "$HOME/out")"
+    [ ! -e "$data" ] && [ ! -L "$conf" ] || die "left: $(ls -A "$data") $(ls -la "$conf")"
+}
 # Everything in one folder of the user's choice, where they have things of their own.
 scene_portable() {
     enter portable
@@ -351,7 +366,7 @@ PY
 }
 
 if [ "${INSIDE:-}" ]; then "$INSIDE"; exit; fi
-all="real torn dead falls migrate killed shot full agent bridge twice nowhere keep portable erase"
+all="real torn dead falls migrate killed shot full agent bridge twice nowhere keep onefolder portable erase"
 names="${*:-$all}"
 declare -A pid
 for n in $names; do
